@@ -1952,7 +1952,7 @@ def u_tailnet_guard():
     return "a stale publish doesn't run; no name, not ready; output and log bounded"
 
 
-@check("the phone link waits for a Tailscale account of its own: with other devices on it the public link stays off (nothing published, the card and the Doctor say why); Funnel's ingress isn't a device; Private says what it shares; Deep Cover's 'anyway' isn't offered until the user says")
+@check("the phone link waits for a Tailscale account of its own: with other devices on it the public link stays off (nothing published, the card and the Doctor say why); Funnel's ingress isn't a device; Private says what it shares; there's no 'anyway'")
 def u_tailnet_peers():
     from undercover.app import phone_api
     from undercover.core import doctor, tailnet
@@ -1967,7 +1967,7 @@ def u_tailnet_peers():
     tailnet._run_bg = lambda key, args: ran.append(key)
     tailnet._funnel_on = lambda s: False
     try:
-        tailnet.STATE.update(want=True, private=False, phase="starting", port=7871, peers=0, allow_shared=False)
+        tailnet.STATE.update(want=True, private=False, phase="starting", port=7871, peers=0)
         tailnet._P.update(funnel=None, serve=None, open=False)
         assert tailnet.tick() == "starting" and not ran and calls == [("set", "--shields-up=false")], "the look first"
         assert tailnet.tick() == "starting" and ran == ["funnel"], "an account of its own: the link goes ahead"
@@ -1982,14 +1982,10 @@ def u_tailnet_peers():
         st["BackendState"] = "Stopped"   # (down: off the tailnet, the sign-in kept)
         assert tailnet.tick() == "shared" and len(calls) == 3 and not ran, "the held node went up again by itself"
         snap = tailnet.snapshot()
-        assert snap["peers"] == 1 and snap["link"] is None and snap["override"] is False
+        assert snap["peers"] == 1 and snap["link"] is None and "override" not in snap
         rows = doctor.c_away({})
         assert rows[0]["state"] == "warn" and "other devices" in rows[0]["say"] and rows[0]["detail"] == "1 other device", rows
-        try:
-            tailnet.set_allow_shared(True)
-            raise AssertionError("'anyway' was taken before it's offered")
-        except ModelError:
-            pass
+        assert not hasattr(tailnet, "set_allow_shared") and "allow_shared" not in tailnet.STATE, "an 'anyway' is back"
         tailnet.recheck()   # Check again: up, and held again while the devices are still there
         st["BackendState"] = "Running"
         calls.clear()
@@ -2000,21 +1996,16 @@ def u_tailnet_peers():
         ran.clear()
         tailnet.STATE.update(private=False)
         tailnet._hold()
-        tailnet.SHARED_OVERRIDE = True   # (once the user says the choice should exist)
-        try:
-            tailnet.set_allow_shared(True)   # (lets the hold go)
-            assert not tailnet.STATE["held"] and tailnet.tick() == "starting" and not ran
-            assert tailnet.tick() == "starting" and ran == ["funnel"]
-        finally:
-            tailnet.SHARED_OVERRIDE = False
-        st["Peer"] = {}
-        tailnet.STATE["allow_shared"] = False
+        st["Peer"] = {}   # the other devices removed on Tailscale's site, then Check again: the link goes ahead
+        tailnet.recheck()
+        assert not tailnet.STATE["held"] and tailnet.tick() == "starting" and not ran
+        assert tailnet.tick() == "starting" and ran == ["funnel"]
     finally:
         (tailnet.have_binaries, tailnet.status, tailnet._cli, tailnet._run_bg, tailnet._funnel_on) = real
         tailnet.STATE.clear()
         tailnet.STATE.update(saved)
     src = inspect_src(tailnet.stop)
-    assert "peers=0, allow_shared=False, held=False" in src, "Off keeps the account's answers"
+    assert "peers=0, held=False" in src, "Off keeps the account's answers"
     assert "held=False" in inspect_src(tailnet.set_private) and '_P["open"] = False' in inspect_src(tailnet.set_private)
     for fn in (tailnet.stop, tailnet.at_exit, tailnet._hold, tailnet.set_private):   # the node is left with its shields up
         assert "SHIELDS_UP" in inspect_src(fn), fn.__name__
@@ -2024,8 +2015,8 @@ def u_tailnet_peers():
     js = (ROOT / "undercover" / "web" / "rooms.js").read_text(encoding="utf-8")
     html = (ROOT / "undercover" / "web" / "index.html").read_text(encoding="utf-8")
     assert "shared: \"This Tailscale account has other devices on it" in js and '$("#phone-shared").hidden = s.phase !== "shared";' in js
-    assert '$("#phone-shared-anyway").hidden = !s.override;' in js and 'phoneDo("/api/phone", { recheck: true }' in js
-    assert 'id="phone-shared-anyway" type="button" data-deep hidden' in html and 'id="phone-private-note" hidden' in html
+    assert "phone-shared-anyway" not in js + html and "allow_shared" not in js and 'phoneDo("/api/phone", { recheck: true }' in js
+    assert 'id="phone-private-note" hidden' in html
     return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
 
 

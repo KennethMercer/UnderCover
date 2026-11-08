@@ -39,12 +39,11 @@ BINS = dict(zip(platform.tailscale_names(), ("ae0195119cc8efbd88d11bff56394ff9f1
 CMD: dict = {}   # tests: {"tailscale": [...], "tailscaled": [...]} instead of the downloaded binaries
 URL_RX = re.compile(r"https://login\.tailscale\.com/\S+")
 STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "host": None, "error": "",
-         "progress": None, "port": None, "private": False, "peers": 0, "allow_shared": False, "held": False}
+         "progress": None, "port": None, "private": False, "peers": 0, "held": False}
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
       "public": False, "open": False}   # open: shields down this run, after a look that found the account alone
 SHIELDS_UP = ["set", "--shields-up=true"]   # no new connection from the tailnet: what the node is, except while open
 INGRESS_TAGS = ("tag:funnel-ingress-node",)   # peers that are Funnel's own way in, not devices (to check live)
-SHARED_OVERRIDE = False  # Deep Cover's "use this account anyway": not offered until the user says it should exist
 OUT_LINES = 200          # the CLI's output kept for its sign-in and approval links (the newest lines)
 LOG_MAX = 5 << 20        # tailscaled.log past this at a start: set aside as tailscaled.old.log
 EXPOSE = ("funnel", "serve")   # the CLI commands that publish the away listener: public, or the tailnet only
@@ -220,15 +219,9 @@ def peers(st: dict) -> int:
 
 def shared() -> bool:
     """Funnel mode on an account with other devices: they could reach programs on this PC through the hidden
-    Tailscale, so the link stays off (Private is shared by design and says so on the card)."""
-    return bool(STATE["peers"]) and not STATE["private"] and not (SHARED_OVERRIDE and STATE["allow_shared"])
-
-
-def set_allow_shared(on: bool):
-    if on and not SHARED_OVERRIDE:
-        raise ModelError("That choice isn't offered.")
-    STATE["allow_shared"] = bool(on)
-    recheck()
+    Tailscale, so the link stays off (Private is shared by design and says so on the card). There is no "anyway"
+    (the user, 2026-11-08): another account, or the other devices removed."""
+    return bool(STATE["peers"]) and not STATE["private"]
 
 
 def recheck():
@@ -392,7 +385,7 @@ def stop():
     """Switch off: nothing reaches this PC from outside any more (funnel reset, which clears Serve too; down); the
     sign-in is kept."""
     with _LOCK:
-        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, allow_shared=False, held=False)
+        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, held=False)
         _P["open"] = False
     for args in (SHIELDS_UP, *_resets(), ["down"]):
         try:
@@ -450,5 +443,4 @@ def snapshot() -> dict:
             "approve_url": STATE["approve_url"], "link": f"https://{STATE['host']}" if STATE["phase"] == "ready" else None,
             "host": STATE["host"], "error": STATE["error"], "progress": STATE["progress"],
             "downloaded": have_binaries(), "name": node_name() if state_dir().exists() else None,
-            "private": STATE["private"], "peers": STATE["peers"], "override": SHARED_OVERRIDE,
-            "allow_shared": STATE["allow_shared"]}
+            "private": STATE["private"], "peers": STATE["peers"]}

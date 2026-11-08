@@ -484,7 +484,6 @@ function renderPhone() {
   $("#phone-ct").hidden = !s.approve_url;
   $("#set-away-private").setAttribute("aria-checked", !!s.private);
   $("#phone-shared").hidden = s.phase !== "shared";
-  $("#phone-shared-anyway").hidden = !s.override;   // (Deep Cover, and only once the choice is offered)
   $("#phone-private-note").hidden = !s.private;
   // the phones asking in: a new one (it scanned the QR or typed the code) or one from before switching to the link
   phoneDraw("phone-asks", s.pending.map(d => `
@@ -566,9 +565,6 @@ $("#phone-reaccount").onclick = async () => {
   try { await api("/api/phone/forget", { json: {} }); PH.st = await api("/api/phone", { json: { on: true } }); renderPhone(); }
   catch (e) { showError(e.message, "Couldn't change the account"); loadPhone(); }
 };
-confirmClick($("#phone-shared-anyway"), "Other devices could reach this PC. Click again", async () => {
-  PH.st = await api("/api/phone", { json: { allow_shared: true } }); renderPhone();
-});
 // a phone from before, on the home Wi-Fi: Switch asks for its one-use move code and opens the link with it (app.js
 // shows #ph-move only on such a phone)
 $("#ph-move-go").onclick = async () => {
