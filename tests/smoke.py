@@ -1968,16 +1968,19 @@ def u_tailnet_peers():
     tailnet._funnel_on = lambda s: False
     try:
         tailnet.STATE.update(want=True, private=False, phase="starting", port=7871, peers=0, allow_shared=False)
-        tailnet._P.update(funnel=None, serve=None)
+        tailnet._P.update(funnel=None, serve=None, open=False)
+        assert tailnet.tick() == "starting" and not ran and calls == [("set", "--shields-up=false")], "the look first"
         assert tailnet.tick() == "starting" and ran == ["funnel"], "an account of its own: the link goes ahead"
         ran.clear()
+        calls.clear()
         st["Peer"] = {"k1": {"HostName": "laptop", "Tags": []},
                       "k2": {"HostName": "ingress", "Tags": list(tailnet.INGRESS_TAGS)}}
         assert tailnet.peers(st) == 1, "Funnel's ingress counted as a device"
-        assert tailnet.tick() == "shared" and not ran and calls == [("funnel", "reset"), ("down",)], (ran, calls)
+        assert tailnet.tick() == "shared" and not ran and calls == [("set", "--shields-up=true"), ("funnel", "reset"), ("down",)], (ran, calls)
+        assert not tailnet._P["open"], "the shields stayed down on a shared account"
         assert tailnet.STATE["held"], "the node stayed on the tailnet"
         st["BackendState"] = "Stopped"   # (down: off the tailnet, the sign-in kept)
-        assert tailnet.tick() == "shared" and len(calls) == 2 and not ran, "the held node went up again by itself"
+        assert tailnet.tick() == "shared" and len(calls) == 3 and not ran, "the held node went up again by itself"
         snap = tailnet.snapshot()
         assert snap["peers"] == 1 and snap["link"] is None and snap["override"] is False
         rows = doctor.c_away({})
@@ -1990,8 +1993,9 @@ def u_tailnet_peers():
         tailnet.recheck()   # Check again: up, and held again while the devices are still there
         st["BackendState"] = "Running"
         calls.clear()
-        assert tailnet.tick() == "shared" and calls == [("funnel", "reset"), ("down",)]
+        assert tailnet.tick() == "shared" and calls == [("set", "--shields-up=true"), ("funnel", "reset"), ("down",)]
         tailnet.STATE.update(private=True, held=False)   # Private: shared by design, the card says so
+        assert tailnet.tick() == "starting" and not ran   # (shields down first)
         assert tailnet.tick() == "starting" and ran == ["serve"]
         ran.clear()
         tailnet.STATE.update(private=False)
@@ -1999,7 +2003,8 @@ def u_tailnet_peers():
         tailnet.SHARED_OVERRIDE = True   # (once the user says the choice should exist)
         try:
             tailnet.set_allow_shared(True)   # (lets the hold go)
-            assert not tailnet.STATE["held"] and tailnet.tick() == "starting" and ran == ["funnel"]
+            assert not tailnet.STATE["held"] and tailnet.tick() == "starting" and not ran
+            assert tailnet.tick() == "starting" and ran == ["funnel"]
         finally:
             tailnet.SHARED_OVERRIDE = False
         st["Peer"] = {}
@@ -2010,7 +2015,10 @@ def u_tailnet_peers():
         tailnet.STATE.update(saved)
     src = inspect_src(tailnet.stop)
     assert "peers=0, allow_shared=False, held=False" in src, "Off keeps the account's answers"
-    assert "held=False" in inspect_src(tailnet.set_private)
+    assert "held=False" in inspect_src(tailnet.set_private) and '_P["open"] = False' in inspect_src(tailnet.set_private)
+    for fn in (tailnet.stop, tailnet.at_exit, tailnet._hold):   # the node is left with its shields up
+        assert "SHIELDS_UP" in inspect_src(fn), fn.__name__
+    assert '"--shields-up"])' in inspect_src(tailnet.tick) and '_P["open"] = False' in inspect_src(tailnet._start_daemon)
     import inspect
     assert '"peers": snap["peers"] if on else 0' in inspect.getsource(phone_api.state)
     js = (ROOT / "undercover" / "web" / "rooms.js").read_text(encoding="utf-8")

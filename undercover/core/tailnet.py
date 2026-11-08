@@ -41,7 +41,8 @@ URL_RX = re.compile(r"https://login\.tailscale\.com/\S+")
 STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "host": None, "error": "",
          "progress": None, "port": None, "private": False, "peers": 0, "allow_shared": False, "held": False}
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
-      "public": False}
+      "public": False, "open": False}   # open: shields down this run, after a look that found the account alone
+SHIELDS_UP = ["set", "--shields-up=true"]   # no new connection from the tailnet: what the node is, except while open
 INGRESS_TAGS = ("tag:funnel-ingress-node",)   # peers that are Funnel's own way in, not devices (to check live)
 SHARED_OVERRIDE = False  # Deep Cover's "use this account anyway": not offered until the user says it should exist
 OUT_LINES = 200          # the CLI's output kept for its sign-in and approval links (the newest lines)
@@ -140,6 +141,7 @@ def _daemon_alive() -> bool:
 
 def _start_daemon():
     state_dir().mkdir(parents=True, exist_ok=True)
+    _P["open"] = False   # (a new daemon: closed until its look)
     log_file = path("logs_dir") / "tailscaled.log"
     try:   # (the daemon's own log: the last run's kept beside it once it's past LOG_MAX)
         if log_file.stat().st_size > LOG_MAX:
@@ -247,7 +249,8 @@ def _hold():
                 p.terminate()
             _P[key] = None
         STATE.update(held=True, phase="shared", approve_url=None)
-    for args in (*_resets(), ["down"]):
+        _P["open"] = False
+    for args in (SHIELDS_UP, *_resets(), ["down"]):
         try:
             _cli(*args)
         except (OSError, subprocess.TimeoutExpired):
@@ -287,7 +290,7 @@ def tick():
     if bs in ("NeedsLogin", "Stopped", "NoState"):
         if _P["up"] is None:
             _run_bg("up", ["up", "--unattended", f"--hostname={node_name()}", "--accept-dns=false",
-                           "--accept-routes=false"])
+                           "--accept-routes=false", "--shields-up"])   # (up with shields: the look comes first)
         STATE["auth_url"] = st.get("AuthURL") or STATE["auth_url"]
         STATE["phase"] = "sign-in"
     elif bs == "Running":
@@ -296,6 +299,13 @@ def tick():
         STATE["peers"] = peers(st)
         if shared():   # other devices share the account: off the tailnet, said on the card
             _hold()
+        elif not _P["open"]:   # alone (or Private, or allowed): shields down, then publish on the next step
+            try:
+                _cli("set", "--shields-up=false")
+                _P["open"] = True
+            except (OSError, subprocess.TimeoutExpired) as e:
+                STATE["error"] = f"set: {e}"
+            STATE["phase"] = "starting"
         elif _funnel_on(st):
             STATE.update(phase="ready", approve_url=None)
         else:
@@ -343,6 +353,7 @@ def set_private(on: bool):
         if STATE["private"] == bool(on):
             return
         STATE.update(private=bool(on), approve_url=None, held=False)
+        _P["open"] = False   # (the next step looks again before it opens)
         if STATE["phase"] == "ready":
             STATE["phase"] = "starting"
         for key in EXPOSE:
@@ -381,7 +392,8 @@ def stop():
     sign-in is kept."""
     with _LOCK:
         STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, allow_shared=False, held=False)
-    for args in (*_resets(), ["down"]):
+        _P["open"] = False
+    for args in (SHIELDS_UP, *_resets(), ["down"]):
         try:
             _cli(*args)
         except (OSError, subprocess.TimeoutExpired):
@@ -397,7 +409,8 @@ def at_exit():
     if p is None or p.poll() is not None:
         return
     STATE["want"] = False
-    for args in _resets():
+    _P["open"] = False
+    for args in (SHIELDS_UP, *_resets()):   # (shields kept up, so the next start's node is closed until its look)
         try:
             _cli(*args, timeout=3)
         except (OSError, subprocess.TimeoutExpired):
