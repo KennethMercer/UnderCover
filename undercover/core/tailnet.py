@@ -362,10 +362,11 @@ def set_private(on: bool):
                 p.terminate()
             _P[key] = None
     if _daemon_alive():
-        try:
-            _cli("serve", "reset")
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        for args in (SHIELDS_UP, ["serve", "reset"]):   # (closed again until the next step's look)
+            try:
+                _cli(*args)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 def _resets() -> list:

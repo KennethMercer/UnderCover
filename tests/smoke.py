@@ -2016,7 +2016,7 @@ def u_tailnet_peers():
     src = inspect_src(tailnet.stop)
     assert "peers=0, allow_shared=False, held=False" in src, "Off keeps the account's answers"
     assert "held=False" in inspect_src(tailnet.set_private) and '_P["open"] = False' in inspect_src(tailnet.set_private)
-    for fn in (tailnet.stop, tailnet.at_exit, tailnet._hold):   # the node is left with its shields up
+    for fn in (tailnet.stop, tailnet.at_exit, tailnet._hold, tailnet.set_private):   # the node is left with its shields up
         assert "SHIELDS_UP" in inspect_src(fn), fn.__name__
     assert '"--shields-up"])' in inspect_src(tailnet.tick) and '_P["open"] = False' in inspect_src(tailnet._start_daemon)
     import inspect
