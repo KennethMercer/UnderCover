@@ -518,6 +518,10 @@ def c_away(ctx) -> list:
         return []
     if s["error"]:
         return [_r("away", "network", "warn", "Your phone's link", "Your phone's link hit a problem; it keeps trying.", s["error"][:300])]
+    if s["phase"] == "shared":
+        return [_r("away", "network", "warn", "Your phone's link", "Your phone's link is off: this PC's Tailscale account has "
+                   "other devices on it, and they could reach programs on this PC. Sign in with an account just for "
+                   "UnderCover (SafeHouse, Settings, Your phone).", f"{s['peers']} other device{'s' if s['peers'] != 1 else ''}")]
     if s["phase"] == "ready":
         return [_r("away", "network", "ok", "Your phone's link", "Phones you've connected reach UnderCover, at home or anywhere (SafeHouse, Settings, Your phone).", "")]
     step = {"fetching": "fetching its pieces", "starting": "starting", "sign-in": "waiting for the Tailscale sign-in",

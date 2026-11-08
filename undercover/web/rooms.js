@@ -457,8 +457,9 @@ setTimeout(loadDoctor, 4000);   // once after the page opens, so a problem shows
 const PH = { st: null, tick: null, poll: null, seen: null, drawn: {} };
 const phoneDraw = (id, html) => { if (PH.drawn[id] === html) return false; PH.drawn[id] = html; $(`#${id}`).innerHTML = html; return true; };
 const PHONE_STEP = { fetching: "Getting the secure-link piece (about 39 MB, once).", starting: "Starting the secure link…",
-  "sign-in": "Sign in to give your phone a link that works anywhere. It's free, and a Google, Microsoft, Apple or GitHub account works.",
-  approve: "One more click in the same tab: approve the link." };
+  "sign-in": "Sign in to give your phone a link that works anywhere. Use a Tailscale account just for UnderCover, with no other devices on it. It's free, and a Google, Microsoft, Apple or GitHub account works.",
+  approve: "One more click in the same tab: approve the link.",
+  shared: "This Tailscale account has other devices on it, and they could reach programs on this PC while the link is on. Sign in with an account just for UnderCover." };
 async function loadPhone(after) {
   if (document.body.dataset.client === "phone") return;
   try { PH.st = after || await api("/api/phone"); } catch (e) { $("#phone-step").hidden = false; $("#phone-step").textContent = e.message; return; }
@@ -482,6 +483,9 @@ function renderPhone() {
   ap.hidden = !s.approve_url; if (s.approve_url) ap.href = s.approve_url;
   $("#phone-ct").hidden = !s.approve_url;
   $("#set-away-private").setAttribute("aria-checked", !!s.private);
+  $("#phone-shared").hidden = s.phase !== "shared";
+  $("#phone-shared-anyway").hidden = !s.override;   // (Deep Cover, and only once the choice is offered)
+  $("#phone-private-note").hidden = !s.private;
   // the phones asking in: a new one (it scanned the QR or typed the code) or one from before switching to the link
   phoneDraw("phone-asks", s.pending.map(d => `
     <div class="sys" data-ask="${esc(d.id)}"><span><b>${esc(d.name)}</b> ${d.asks === "move" ? "wants to switch to the new link." : "wants to connect."} Allow only if your phone shows <b class="mono">${esc(d.match || "")}</b>.</span>
@@ -556,6 +560,14 @@ $("#set-away-private").onclick = async () => {   // Deep Cover: Serve on the tai
   await phoneDo("/api/phone", { private: priv }, "Couldn't change it")();
 };
 confirmClick($("#away-forget"), "Forget? Click again", async () => { PH.st = await api("/api/phone/forget", { json: {} }); renderPhone(); });
+// another Tailscale account: sign this one out, then set up again (the card shows the new sign-in)
+$("#phone-reaccount").onclick = async () => {
+  try { await api("/api/phone/forget", { json: {} }); PH.st = await api("/api/phone", { json: { on: true } }); renderPhone(); }
+  catch (e) { showError(e.message, "Couldn't change the account"); loadPhone(); }
+};
+confirmClick($("#phone-shared-anyway"), "Other devices could reach this PC. Click again", async () => {
+  PH.st = await api("/api/phone", { json: { allow_shared: true } }); renderPhone();
+});
 // a phone from before, on the home Wi-Fi: Switch asks for its one-use move code and opens the link with it (app.js
 // shows #ph-move only on such a phone)
 $("#ph-move-go").onclick = async () => {

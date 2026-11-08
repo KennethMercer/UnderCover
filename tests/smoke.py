@@ -1952,6 +1952,67 @@ def u_tailnet_guard():
     return "a stale publish doesn't run; no name, not ready; output and log bounded"
 
 
+@check("the phone link waits for a Tailscale account of its own: with other devices on it the public link stays off (nothing published, the card and the Doctor say why); Funnel's ingress isn't a device; Private says what it shares; Deep Cover's 'anyway' isn't offered until the user says")
+def u_tailnet_peers():
+    from undercover.app import phone_api
+    from undercover.core import doctor, tailnet
+    from undercover.core.voices import ModelError
+    saved = dict(tailnet.STATE)
+    real = (tailnet.have_binaries, tailnet.status, tailnet._cli, tailnet._run_bg, tailnet._funnel_on)
+    calls, ran = [], []
+    st = {"BackendState": "Running", "Self": {"DNSName": "uc-x.tail.ts.net."}, "Peer": {}}
+    tailnet.have_binaries = lambda: True
+    tailnet.status = lambda: st
+    tailnet._cli = lambda *a, **k: calls.append(a) or "{}"
+    tailnet._run_bg = lambda key, args: ran.append(key)
+    tailnet._funnel_on = lambda s: False
+    try:
+        tailnet.STATE.update(want=True, private=False, phase="starting", port=7871, peers=0, allow_shared=False)
+        tailnet._P.update(funnel=None, serve=None)
+        assert tailnet.tick() == "starting" and ran == ["funnel"], "an account of its own: the link goes ahead"
+        ran.clear()
+        st["Peer"] = {"k1": {"HostName": "laptop", "Tags": []},
+                      "k2": {"HostName": "ingress", "Tags": list(tailnet.INGRESS_TAGS)}}
+        assert tailnet.peers(st) == 1, "Funnel's ingress counted as a device"
+        assert tailnet.tick() == "shared" and not ran and calls == [("funnel", "reset")], (ran, calls)
+        assert tailnet.tick() == "shared" and calls == [("funnel", "reset")], "reset again on every step"
+        snap = tailnet.snapshot()
+        assert snap["peers"] == 1 and snap["link"] is None and snap["override"] is False
+        rows = doctor.c_away({})
+        assert rows[0]["state"] == "warn" and "other devices" in rows[0]["say"] and rows[0]["detail"] == "1 other device", rows
+        try:
+            tailnet.set_allow_shared(True)
+            raise AssertionError("'anyway' was taken before it's offered")
+        except ModelError:
+            pass
+        tailnet.STATE["private"] = True   # Private: shared by design, the card says so
+        assert tailnet.tick() == "starting" and ran == ["serve"]
+        ran.clear()
+        tailnet.STATE["private"] = False
+        tailnet.SHARED_OVERRIDE = True   # (once the user says the choice should exist)
+        try:
+            tailnet.set_allow_shared(True)
+            assert tailnet.tick() == "starting" and ran == ["funnel"]
+        finally:
+            tailnet.SHARED_OVERRIDE = False
+        st["Peer"] = {}
+        tailnet.STATE["allow_shared"] = False
+    finally:
+        (tailnet.have_binaries, tailnet.status, tailnet._cli, tailnet._run_bg, tailnet._funnel_on) = real
+        tailnet.STATE.clear()
+        tailnet.STATE.update(saved)
+    src = inspect_src(tailnet.stop)
+    assert "peers=0, allow_shared=False" in src, "Off keeps the account's answers"
+    import inspect
+    assert '"peers": snap["peers"] if on else 0' in inspect.getsource(phone_api.state)
+    js = (ROOT / "undercover" / "web" / "rooms.js").read_text(encoding="utf-8")
+    html = (ROOT / "undercover" / "web" / "index.html").read_text(encoding="utf-8")
+    assert "shared: \"This Tailscale account has other devices on it" in js and '$("#phone-shared").hidden = s.phase !== "shared";' in js
+    assert '$("#phone-shared-anyway").hidden = !s.override;' in js
+    assert 'id="phone-shared-anyway" type="button" data-deep hidden' in html and 'id="phone-private-note" hidden' in html
+    return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
+
+
 @check("away from home (phase 20): the hidden Tailscale walks starting -> sign-in -> approve -> ready on a fake CLI; Funnel only ever to the away listener (re-aimed after a restart); Private (1.2) is Serve to the same listener with Funnel off, and back; exit, off and forget clean up; a wrong download is refused")
 def u_tailnet():
     import re
@@ -15029,7 +15090,7 @@ def main():
     dirs = real_dirs()
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_tailnet_guard, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage,
+    for fn in (u_imports, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_tailnet_guard, u_tailnet_peers, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,

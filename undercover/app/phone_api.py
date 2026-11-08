@@ -305,6 +305,7 @@ def state() -> dict:
            "auth_url": snap["auth_url"] if on and snap["phase"] == "sign-in" else None,
            "approve_url": snap["approve_url"] if on and snap["phase"] == "approve" else None,
            "link": link, "private": phone.away_private(), "name": snap["name"],
+           "peers": snap["peers"] if on else 0, "override": snap["override"], "allow_shared": snap["allow_shared"],
            "listening": _A["srv"] is not None, "port": _A["port"], "problem": _A["problem"] if on else None,
            "lan": lan, "devices": phone.devices(), "pending": phone.pending(), "pairing": None}
     if p and link:
@@ -376,6 +377,15 @@ def _route(h, method, p):
     if method != "POST":
         raise LookupError("Not found")
     b = h._body()
+    if p == "/api/phone" and "allow_shared" in b and "on" not in b:   # Deep Cover, when offered: this account anyway
+        from ..core import tailnet
+        try:
+            tailnet.set_allow_shared(bool(b["allow_shared"]))
+        except Exception as e:   # noqa: BLE001 - ModelError: not offered
+            raise PhoneError(str(e), 403)
+        doctor_log("Your phone: the link is used on a Tailscale account with other devices on it." if b["allow_shared"]
+                   else "Your phone: the link waits for a Tailscale account with no other devices.")
+        return h._json(state())
     if p == "/api/phone" and "private" in b and "on" not in b:   # Deep Cover: "Private: my phone runs Tailscale"
         from ..core import tailnet
         phone.set_away_private(bool(b["private"]))

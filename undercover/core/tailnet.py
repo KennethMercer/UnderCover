@@ -39,9 +39,11 @@ BINS = dict(zip(platform.tailscale_names(), ("ae0195119cc8efbd88d11bff56394ff9f1
 CMD: dict = {}   # tests: {"tailscale": [...], "tailscaled": [...]} instead of the downloaded binaries
 URL_RX = re.compile(r"https://login\.tailscale\.com/\S+")
 STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "host": None, "error": "",
-         "progress": None, "port": None, "private": False}
+         "progress": None, "port": None, "private": False, "peers": 0, "allow_shared": False}
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
       "public": False}
+INGRESS_TAGS = ("tag:funnel-ingress-node",)   # peers that are Funnel's own way in, not devices (to check live)
+SHARED_OVERRIDE = False  # Deep Cover's "use this account anyway": not offered until the user says it should exist
 OUT_LINES = 200          # the CLI's output kept for its sign-in and approval links (the newest lines)
 LOG_MAX = 5 << 20        # tailscaled.log past this at a start: set aside as tailscaled.old.log
 EXPOSE = ("funnel", "serve")   # the CLI commands that publish the away listener: public, or the tailnet only
@@ -205,6 +207,27 @@ def _funnel_on(st: dict) -> bool:
     return allowed and (not targets or set(targets) == {funnel_target(STATE["port"])})
 
 
+def peers(st: dict) -> int:
+    """The other devices on this PC's Tailscale account (the peer list, without Funnel's ingress)."""
+    n = 0
+    for p in (st.get("Peer") or {}).values():
+        if isinstance(p, dict) and not set(p.get("Tags") or ()) & set(INGRESS_TAGS):
+            n += 1
+    return n
+
+
+def shared() -> bool:
+    """Funnel mode on an account with other devices: they could reach programs on this PC through the hidden
+    Tailscale, so the link stays off (Private is shared by design and says so on the card)."""
+    return bool(STATE["peers"]) and not STATE["private"] and not (SHARED_OVERRIDE and STATE["allow_shared"])
+
+
+def set_allow_shared(on: bool):
+    if on and not SHARED_OVERRIDE:
+        raise ModelError("That choice isn't offered.")
+    STATE["allow_shared"] = bool(on)
+
+
 def tick():
     """One step of the driver (every 2 s while wanted): -> the phase."""
     if not STATE["want"]:
@@ -240,7 +263,22 @@ def tick():
     elif bs == "Running":
         STATE["host"] = (st.get("Self") or {}).get("DNSName", "").rstrip(".") or None
         STATE["auth_url"] = None
-        if _funnel_on(st):
+        STATE["peers"] = peers(st)
+        if shared():   # nothing published while other devices share the account: off first, said on the card
+            if STATE["phase"] != "shared":
+                with _LOCK:
+                    for key in EXPOSE:
+                        p = _P.get(key)
+                        if p is not None and p.poll() is None:
+                            p.terminate()
+                        _P[key] = None
+                try:
+                    _cli("funnel", "reset")
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                _P["public"] = False
+            STATE.update(phase="shared", approve_url=None)
+        elif _funnel_on(st):
             STATE.update(phase="ready", approve_url=None)
         else:
             m = _mode()
@@ -324,7 +362,7 @@ def stop():
     """Switch off: nothing reaches this PC from outside any more (funnel reset, which clears Serve too; down); the
     sign-in is kept."""
     with _LOCK:
-        STATE.update(want=False, phase="off", auth_url=None, approve_url=None)
+        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, allow_shared=False)
     for args in (*_resets(), ["down"]):
         try:
             _cli(*args)
@@ -380,4 +418,5 @@ def snapshot() -> dict:
             "approve_url": STATE["approve_url"], "link": f"https://{STATE['host']}" if STATE["phase"] == "ready" else None,
             "host": STATE["host"], "error": STATE["error"], "progress": STATE["progress"],
             "downloaded": have_binaries(), "name": node_name() if state_dir().exists() else None,
-            "private": STATE["private"]}
+            "private": STATE["private"], "peers": STATE["peers"], "override": SHARED_OVERRIDE,
+            "allow_shared": STATE["allow_shared"]}
