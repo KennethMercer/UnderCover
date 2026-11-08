@@ -1974,8 +1974,10 @@ def u_tailnet_peers():
         st["Peer"] = {"k1": {"HostName": "laptop", "Tags": []},
                       "k2": {"HostName": "ingress", "Tags": list(tailnet.INGRESS_TAGS)}}
         assert tailnet.peers(st) == 1, "Funnel's ingress counted as a device"
-        assert tailnet.tick() == "shared" and not ran and calls == [("funnel", "reset")], (ran, calls)
-        assert tailnet.tick() == "shared" and calls == [("funnel", "reset")], "reset again on every step"
+        assert tailnet.tick() == "shared" and not ran and calls == [("funnel", "reset"), ("down",)], (ran, calls)
+        assert tailnet.STATE["held"], "the node stayed on the tailnet"
+        st["BackendState"] = "Stopped"   # (down: off the tailnet, the sign-in kept)
+        assert tailnet.tick() == "shared" and len(calls) == 2 and not ran, "the held node went up again by itself"
         snap = tailnet.snapshot()
         assert snap["peers"] == 1 and snap["link"] is None and snap["override"] is False
         rows = doctor.c_away({})
@@ -1985,14 +1987,19 @@ def u_tailnet_peers():
             raise AssertionError("'anyway' was taken before it's offered")
         except ModelError:
             pass
-        tailnet.STATE["private"] = True   # Private: shared by design, the card says so
+        tailnet.recheck()   # Check again: up, and held again while the devices are still there
+        st["BackendState"] = "Running"
+        calls.clear()
+        assert tailnet.tick() == "shared" and calls == [("funnel", "reset"), ("down",)]
+        tailnet.STATE.update(private=True, held=False)   # Private: shared by design, the card says so
         assert tailnet.tick() == "starting" and ran == ["serve"]
         ran.clear()
-        tailnet.STATE["private"] = False
+        tailnet.STATE.update(private=False)
+        tailnet._hold()
         tailnet.SHARED_OVERRIDE = True   # (once the user says the choice should exist)
         try:
-            tailnet.set_allow_shared(True)
-            assert tailnet.tick() == "starting" and ran == ["funnel"]
+            tailnet.set_allow_shared(True)   # (lets the hold go)
+            assert not tailnet.STATE["held"] and tailnet.tick() == "starting" and ran == ["funnel"]
         finally:
             tailnet.SHARED_OVERRIDE = False
         st["Peer"] = {}
@@ -2002,13 +2009,14 @@ def u_tailnet_peers():
         tailnet.STATE.clear()
         tailnet.STATE.update(saved)
     src = inspect_src(tailnet.stop)
-    assert "peers=0, allow_shared=False" in src, "Off keeps the account's answers"
+    assert "peers=0, allow_shared=False, held=False" in src, "Off keeps the account's answers"
+    assert "held=False" in inspect_src(tailnet.set_private)
     import inspect
     assert '"peers": snap["peers"] if on else 0' in inspect.getsource(phone_api.state)
     js = (ROOT / "undercover" / "web" / "rooms.js").read_text(encoding="utf-8")
     html = (ROOT / "undercover" / "web" / "index.html").read_text(encoding="utf-8")
     assert "shared: \"This Tailscale account has other devices on it" in js and '$("#phone-shared").hidden = s.phase !== "shared";' in js
-    assert '$("#phone-shared-anyway").hidden = !s.override;' in js
+    assert '$("#phone-shared-anyway").hidden = !s.override;' in js and 'phoneDo("/api/phone", { recheck: true }' in js
     assert 'id="phone-shared-anyway" type="button" data-deep hidden' in html and 'id="phone-private-note" hidden' in html
     return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
 

@@ -379,12 +379,17 @@ def _route(h, method, p):
     b = h._body()
     if p == "/api/phone" and "allow_shared" in b and "on" not in b:   # Deep Cover, when offered: this account anyway
         from ..core import tailnet
+        from ..core.voices import ModelError
         try:
             tailnet.set_allow_shared(bool(b["allow_shared"]))
-        except Exception as e:   # noqa: BLE001 - ModelError: not offered
+        except ModelError as e:   # (not offered)
             raise PhoneError(str(e), 403)
         doctor_log("Your phone: the link is used on a Tailscale account with other devices on it." if b["allow_shared"]
                    else "Your phone: the link waits for a Tailscale account with no other devices.")
+        return h._json(state())
+    if p == "/api/phone" and b.get("recheck") and "on" not in b:   # Check again: the account, after devices were removed
+        from ..core import tailnet
+        tailnet.recheck()
         return h._json(state())
     if p == "/api/phone" and "private" in b and "on" not in b:   # Deep Cover: "Private: my phone runs Tailscale"
         from ..core import tailnet

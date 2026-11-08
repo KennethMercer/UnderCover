@@ -39,7 +39,7 @@ BINS = dict(zip(platform.tailscale_names(), ("ae0195119cc8efbd88d11bff56394ff9f1
 CMD: dict = {}   # tests: {"tailscale": [...], "tailscaled": [...]} instead of the downloaded binaries
 URL_RX = re.compile(r"https://login\.tailscale\.com/\S+")
 STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "host": None, "error": "",
-         "progress": None, "port": None, "private": False, "peers": 0, "allow_shared": False}
+         "progress": None, "port": None, "private": False, "peers": 0, "allow_shared": False, "held": False}
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
       "public": False}
 INGRESS_TAGS = ("tag:funnel-ingress-node",)   # peers that are Funnel's own way in, not devices (to check live)
@@ -226,11 +226,41 @@ def set_allow_shared(on: bool):
     if on and not SHARED_OVERRIDE:
         raise ModelError("That choice isn't offered.")
     STATE["allow_shared"] = bool(on)
+    recheck()
+
+
+def recheck():
+    """Look at the account again (Check again, after devices were removed from it): the node comes back on the tailnet
+    for the next step, which holds it again if other devices are still there."""
+    with _LOCK:
+        if STATE["held"]:
+            STATE.update(held=False, phase="starting")
+
+
+def _hold():
+    """Other devices share the account: nothing published, and the node off the tailnet (`down`, the sign-in kept), so
+    none of them reaches anything on this PC. The driver stays here until Check again, another account, Private or Off."""
+    with _LOCK:
+        for key in EXPOSE + ("up",):
+            p = _P.get(key)
+            if p is not None and p.poll() is None:
+                p.terminate()
+            _P[key] = None
+        STATE.update(held=True, phase="shared", approve_url=None)
+    for args in (*_resets(), ["down"]):
+        try:
+            _cli(*args)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _P["public"] = False
 
 
 def tick():
     """One step of the driver (every 2 s while wanted): -> the phase."""
     if not STATE["want"]:
+        return STATE["phase"]
+    if STATE["held"]:   # (off the tailnet until the person acts)
+        STATE["phase"] = "shared"
         return STATE["phase"]
     if not have_binaries():
         STATE["phase"] = "fetching"
@@ -264,20 +294,8 @@ def tick():
         STATE["host"] = (st.get("Self") or {}).get("DNSName", "").rstrip(".") or None
         STATE["auth_url"] = None
         STATE["peers"] = peers(st)
-        if shared():   # nothing published while other devices share the account: off first, said on the card
-            if STATE["phase"] != "shared":
-                with _LOCK:
-                    for key in EXPOSE:
-                        p = _P.get(key)
-                        if p is not None and p.poll() is None:
-                            p.terminate()
-                        _P[key] = None
-                try:
-                    _cli("funnel", "reset")
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-                _P["public"] = False
-            STATE.update(phase="shared", approve_url=None)
+        if shared():   # other devices share the account: off the tailnet, said on the card
+            _hold()
         elif _funnel_on(st):
             STATE.update(phase="ready", approve_url=None)
         else:
@@ -324,7 +342,7 @@ def set_private(on: bool):
     with _LOCK:
         if STATE["private"] == bool(on):
             return
-        STATE.update(private=bool(on), approve_url=None)
+        STATE.update(private=bool(on), approve_url=None, held=False)
         if STATE["phase"] == "ready":
             STATE["phase"] = "starting"
         for key in EXPOSE:
@@ -362,7 +380,7 @@ def stop():
     """Switch off: nothing reaches this PC from outside any more (funnel reset, which clears Serve too; down); the
     sign-in is kept."""
     with _LOCK:
-        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, allow_shared=False)
+        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, allow_shared=False, held=False)
     for args in (*_resets(), ["down"]):
         try:
             _cli(*args)
