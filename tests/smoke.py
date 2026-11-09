@@ -2061,6 +2061,23 @@ def u_tailnet_peers():
     assert "shared: \"This Tailscale account has other devices on it" in js and '$("#phone-shared").hidden = s.phase !== "shared";' in js
     assert "phone-shared-anyway" not in js + html and "allow_shared" not in js and 'phoneDo("/api/phone", { recheck: true }' in js
     assert 'id="phone-private-note" hidden' in html
+    # Tailscale's sign-in as a QR code too (signed in on the phone), and the one line on which sign-in to pick
+    from undercover.app import phone_api as PA
+    from undercover.core import phone, tailnet as T
+    saved_t, was = dict(T.STATE), phone.enabled
+    try:
+        phone.enabled = lambda: True
+        T.STATE.update(want=True, phase="sign-in", auth_url="https://login.tailscale.com/a/abc123def456")
+        s = PA.state()
+        assert s["auth_url"] and s["auth_qr"].startswith("<svg") and s["auth_qr"] == PA._QR["auth_svg"]
+        T.STATE.update(phase="approve", auth_url=None)
+        assert PA.state()["auth_qr"] is None, "the sign-in's QR outlived the sign-in"
+    finally:
+        phone.enabled = was
+        T.STATE.clear()
+        T.STATE.update(saved_t)
+    assert 'id="phone-signin-qr" hidden' in html and 'phoneDraw("phone-signin-qr", s.auth_qr)' in js
+    assert "Pick a sign-in you don't use for Tailscale already." in js
     return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
 
 

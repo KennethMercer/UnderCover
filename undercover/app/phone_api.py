@@ -302,12 +302,16 @@ def state() -> dict:
     p = phone.pairing()
     out = {"enabled": on, "supported": snap["supported"], "why": snap["why"], "phase": snap["phase"] if on else "off",
            "progress": snap["progress"] if on else None, "error": snap["error"] if on else "",
-           "auth_url": snap["auth_url"] if on and snap["phase"] == "sign-in" else None,
+           "auth_url": snap["auth_url"] if on and snap["phase"] == "sign-in" else None, "auth_qr": None,
            "approve_url": snap["approve_url"] if on and snap["phase"] == "approve" else None,
            "link": link, "private": phone.away_private(), "name": snap["name"],
            "peers": snap["peers"] if on else 0,
            "listening": _A["srv"] is not None, "port": _A["port"], "problem": _A["problem"] if on else None,
            "lan": lan, "devices": phone.devices(), "pending": phone.pending(), "pairing": None}
+    if out["auth_url"]:   # Tailscale's sign-in as a QR code too: signed in on the phone, where the person already is
+        if _QR.get("auth") != out["auth_url"]:
+            _QR.update(auth=out["auth_url"], auth_svg=qr.svg(out["auth_url"]))
+        out["auth_qr"] = _QR["auth_svg"]
     if p and link:
         plink = f"{link}/pair#{p['code']}"
         if _QR.get("link") != plink:   # the card asks every few seconds while a code is shown
