@@ -305,7 +305,7 @@ def state() -> dict:
            "auth_url": snap["auth_url"] if on and snap["phase"] == "sign-in" else None, "auth_qr": None,
            "approve_url": snap["approve_url"] if on and snap["phase"] == "approve" else None,
            "link": link, "private": phone.away_private(), "name": snap["name"],
-           "peers": snap["peers"] if on else 0,
+           "peers": snap["peers"] if on else 0, "account": snap["account"] if on else None,
            "listening": _A["srv"] is not None, "port": _A["port"], "problem": _A["problem"] if on else None,
            "lan": lan, "devices": phone.devices(), "pending": phone.pending(), "pairing": None}
     if out["auth_url"]:   # Tailscale's sign-in as a QR code too: signed in on the phone, where the person already is

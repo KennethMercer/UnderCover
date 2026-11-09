@@ -2077,6 +2077,12 @@ def u_tailnet_peers():
         T.STATE.clear()
         T.STATE.update(saved_t)
     assert 'id="phone-signin-qr" hidden' in html and 'phoneDraw("phone-signin-qr", s.auth_qr)' in js
+    assert '$("#phone-signin-qr").hidden = !(s.auth_qr && PH.qrAsked)' in js and 'id="phone-signin-phone"' in html, "the QR shows unasked"
+    # the card names the account it's signed in to (someone else's sign-in would show)
+    st = {"Self": {"UserID": 42}, "User": {"42": {"LoginName": "uc-only@example.com"}, "7": {"LoginName": "x"}}}
+    assert T.account(st) == "uc-only@example.com" and T.account({"Self": {}}) is None and T.account({}) is None
+    assert 'Signed in to Tailscale as <b>${esc(s.account)}</b>. Not you?' in js and 'id="phone-account" hidden' in html
+    assert "account=None" in inspect_src(T.stop) and '"account": snap["account"] if on else None' in inspect.getsource(PA.state)
     assert "Pick a sign-in you don't use for Tailscale already." in js
     return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
 

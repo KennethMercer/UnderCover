@@ -457,7 +457,7 @@ setTimeout(loadDoctor, 4000);   // once after the page opens, so a problem shows
 const PH = { st: null, tick: null, poll: null, seen: null, drawn: {} };
 const phoneDraw = (id, html) => { if (PH.drawn[id] === html) return false; PH.drawn[id] = html; $(`#${id}`).innerHTML = html; return true; };
 const PHONE_STEP = { fetching: "Getting the secure-link piece (about 39 MB, once).", starting: "Starting the secure link…",
-  "sign-in": "Sign in to Tailscale to give your phone a link that works anywhere: scan this with your phone and sign in there, or sign in on this PC. Pick a sign-in you don't use for Tailscale already. It's free, and a Google, Microsoft, Apple or GitHub account works.",
+  "sign-in": "Sign in to Tailscale to give your phone a link that works anywhere. Pick a sign-in you don't use for Tailscale already. It's free, and a Google, Microsoft, Apple or GitHub account works.",
   approve: "One more click in the same tab: approve the link.",
   shared: "This Tailscale account has other devices on it (even ones that are off), and they could reach programs on this PC while the link is on, so it's off. Sign in with an account just for UnderCover, or remove the other devices on Tailscale's site and check again." };
 async function loadPhone(after) {
@@ -480,7 +480,13 @@ function renderPhone() {
   $("#phone-step").hidden = !say; $("#phone-step").textContent = say;
   const si = $("#phone-signin"), ap = $("#phone-approve");
   si.hidden = !s.auth_url; if (s.auth_url) si.href = s.auth_url;
-  $("#phone-signin-qr").hidden = !s.auth_qr; if (s.auth_qr) phoneDraw("phone-signin-qr", s.auth_qr);   // (an SVG the server made)
+  // the sign-in as a QR code only when asked for (a code on screen can be read by any camera or screen share)
+  if (!s.auth_qr) PH.qrAsked = false;
+  $("#phone-signin-phone").hidden = !s.auth_qr || PH.qrAsked;
+  $("#phone-signin-qr").hidden = !(s.auth_qr && PH.qrAsked); if (s.auth_qr && PH.qrAsked) phoneDraw("phone-signin-qr", s.auth_qr);   // (an SVG the server made)
+  // which Tailscale account this PC is signed in to: someone else's sign-in would show here
+  $("#phone-account").hidden = !s.account;
+  if (s.account) phoneDraw("phone-account", `Signed in to Tailscale as <b>${esc(s.account)}</b>. Not you? <button class="linkbtn" id="phone-notme" type="button">Sign in with another account</button>`) && ($("#phone-notme").onclick = () => $("#phone-reaccount").click());
   ap.hidden = !s.approve_url; if (s.approve_url) ap.href = s.approve_url;
   $("#phone-ct").hidden = !s.approve_url;
   $("#set-away-private").setAttribute("aria-checked", !!s.private);
@@ -561,6 +567,7 @@ $("#set-away-private").onclick = async () => {   // Deep Cover: Serve on the tai
 };
 confirmClick($("#away-forget"), "Forget? Click again", async () => { PH.st = await api("/api/phone/forget", { json: {} }); renderPhone(); });
 $("#phone-recheck").onclick = phoneDo("/api/phone", { recheck: true }, "Couldn't check");
+$("#phone-signin-phone").onclick = () => { PH.qrAsked = true; renderPhone(); };
 // another Tailscale account: sign this one out, then set up again (the card shows the new sign-in)
 $("#phone-reaccount").onclick = async () => {
   try { await api("/api/phone/forget", { json: {} }); PH.st = await api("/api/phone", { json: { on: true } }); renderPhone(); }

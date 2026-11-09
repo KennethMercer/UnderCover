@@ -39,7 +39,7 @@ BINS = dict(zip(platform.tailscale_names(), ("ae0195119cc8efbd88d11bff56394ff9f1
 CMD: dict = {}   # tests: {"tailscale": [...], "tailscaled": [...]} instead of the downloaded binaries
 URL_RX = re.compile(r"https://login\.tailscale\.com/\S+")
 STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "host": None, "error": "",
-         "progress": None, "port": None, "private": False, "peers": 0, "held": False}
+         "progress": None, "port": None, "private": False, "peers": 0, "held": False, "account": None}
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
       "public": False, "open": False}   # open: shields down this run, after a look that found the account alone
 SHIELDS_UP = ["set", "--shields-up=true"]   # no new connection from the tailnet: what the node is, except while open
@@ -217,6 +217,14 @@ def peers(st: dict) -> int:
     return n
 
 
+def account(st: dict) -> str | None:
+    """The Tailscale account this PC is signed in to, by its login name (the card says it: "Not you? Forget")."""
+    me = str((st.get("Self") or {}).get("UserID") or "")
+    u = (st.get("User") or {}).get(me) if me else None
+    name = u.get("LoginName") if isinstance(u, dict) else None
+    return str(name)[:120] if name else None
+
+
 def shared() -> bool:
     """Funnel mode on an account with other devices: they could reach programs on this PC through the hidden
     Tailscale, so the link stays off (Private is shared by design and says so on the card). There is no "anyway"
@@ -290,6 +298,7 @@ def tick():
         STATE["host"] = (st.get("Self") or {}).get("DNSName", "").rstrip(".") or None
         STATE["auth_url"] = None
         STATE["peers"] = peers(st)
+        STATE["account"] = account(st)
         if shared():   # other devices share the account: off the tailnet, said on the card
             _hold()
         elif not _P["open"]:   # alone (or Private, or allowed): shields down, then publish on the next step
@@ -385,7 +394,7 @@ def stop():
     """Switch off: nothing reaches this PC from outside any more (funnel reset, which clears Serve too; down); the
     sign-in is kept."""
     with _LOCK:
-        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, held=False)
+        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, held=False, account=None)
         _P["open"] = False
     for args in (SHIELDS_UP, *_resets(), ["down"]):
         try:
@@ -443,4 +452,4 @@ def snapshot() -> dict:
             "approve_url": STATE["approve_url"], "link": f"https://{STATE['host']}" if STATE["phase"] == "ready" else None,
             "host": STATE["host"], "error": STATE["error"], "progress": STATE["progress"],
             "downloaded": have_binaries(), "name": node_name() if state_dir().exists() else None,
-            "private": STATE["private"], "peers": STATE["peers"]}
+            "private": STATE["private"], "peers": STATE["peers"], "account": STATE["account"]}
