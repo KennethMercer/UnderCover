@@ -660,9 +660,8 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
     # unless asked ("check"); the plan offers the training (voice_choice "train": prefer_train above). Never a training
     # nobody asked for (rc-fix2): without either, the job says so and stops
     failed = None if prefer_train or choice == "check" or community else check_failed(person)
-    if failed:
-        raise ModelError(f"The last check of {person}'s voices couldn't be done ({failed}). Add clips of {person} in "
-                         "DoubleAgent, or pick Train a new voice.")
+    if failed:   # (the same clips again: the check isn't tried again; the best shared voice is used unchecked, said so)
+        return no_check(person, failed, [], plan, push, online=online_for(person), job=job, remember=False)
     online = [] if prefer_train else online_for(person)
     have = {slug(v.name) for v in community} | {v.source for v in community if v.source}
     seen, uniq = set(), []
@@ -694,7 +693,7 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         proj = reference_clips(job, person, control, push, plan.get("subject"), left=until)
         why = clips_missing(proj, plan.get("subject"))
         if why:   # rc-fix2: no clips to judge by is said plainly, never a failed check that goes on to train
-            return no_check(person, why, community, plan, push, proj)
+            return no_check(person, why, community, plan, push, proj, online=online, job=job)
         t_voices = time.time()
         conv, emb = gpu.MODELS.converter, SpeakerEmbedder()
 
@@ -775,7 +774,8 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         plan["checked"] = checked
         if checked and all(c.get("verdict") in ("unknown", "broken") for c in checked) and any(c.get("verdict") == "unknown" for c in checked):
             drop_downloads()
-            return no_check(person, f"the clips of {person} had no other voices to test against", community, plan, push, proj)
+            return no_check(person, f"the clips of {person} had no other voices to test against", community, plan, push, proj,
+                            online=online, job=job)
         tested = [c for c in checked if c.get("verdict") not in (None, "broken", "unknown")]
         if tested:
             _record_check("per_voice", (time.time() - t_voices) / len(tested))
@@ -877,13 +877,17 @@ def clips_missing(proj, subject: dict | None) -> str | None:
     return None
 
 
-def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None):
+def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None, online: list | None = None, job=None,
+             remember: bool = True):
     """The check couldn't be done: said plainly. With a voice of theirs installed, it's used as it is (the quick cover
-    the user was promised, marked unchecked); with none, the job stops and says what to do. Never a training the user
-    didn't ask for (rc-fix2: a failed check trained for "about 104 min" after "about 8-9 min"). Remembered on these
-    clips (check_failed): the next plan offers training or adding clips instead of the same check."""
+    the user was promised, marked unchecked); with none, the best shared voice found is downloaded and used unchecked,
+    said so (MasterPlan, 2026-11-11: a first cover in minutes; it still passes every safety check a download does); with
+    nothing found either, the job stops and says what to do. Never a training the user didn't ask for (rc-fix2: a failed
+    check trained for "about 104 min" after "about 8-9 min"). Remembered on these clips (check_failed): the next plan
+    doesn't try the same check again."""
     from ..core import ear
-    _remember_failed(person, why, proj)
+    if remember:
+        _remember_failed(person, why, proj)
     plan["checked"] = [{"name": "-", "verdict": "unknown", "note": f"couldn't check: {why}"}]
     if installed:
         v = ear.prefer(list(installed), name=lambda x: x.name)[0]   # the liked one first, else installed_for's order
@@ -891,8 +895,52 @@ def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None
                          "checked": f"not checked: {why}"}
         push("voice", 1.0, f"Couldn't check the voices ({why}), so “{display_name(v)}” is used as it is")
         return v
+    v = _use_unchecked(person, why, online or [], plan, push, job)
+    if v is not None:
+        return v
     raise ModelError(f"Couldn't check any voice of {person}: {why}. Add clips of {person} in DoubleAgent, or pick "
                      "Train a new voice.")
+
+
+def _use_unchecked(person: str, why: str, online: list, plan: dict, push, job=None):
+    """The best shared voice found, downloaded and used without a likeness check (no clips of the person to check it
+    against), said plainly. Safety is unchanged: the same staged download (size, hashes, no pickles, the config's
+    bounds), then it joins the voices. A broken file is skipped for the next one. -> the voice, or None (none usable)."""
+    from ..core import voices as V
+    from ..core import voicepreview
+    from ..core.voices import get_voice
+    for r in online:
+        if job is not None and job.cancel:
+            raise jobs.Cancelled()
+        owner = (r.repo or "").split("/")[0] or None
+        push("voice", 0.5, f"Downloading a shared voice of {person}" + (f" (from {owner})" if owner else ""))
+        try:
+            staged = V.download_staged(r)
+        except ModelError as e:   # broken/unsafe/unloadable: the next one
+            _remember_broken(person, r.repo + "/" + r.file, r.name, str(e))
+            continue
+        try:
+            v = V.promote(staged.name)
+        except BaseException:
+            V.discard_staged(staged.name)
+            raise
+        _remember_person(v, person)
+        v = get_voice(v.name)
+        push("voice", 0.98, f"Making “{display_name(v)}”'s preview line")
+        voicepreview.after_add(v, job)
+        v = get_voice(v.name)
+        tr = plan.get("train_est_s") or train_estimate_s(person)
+        plan["voice"] = {"name": v.name, "display": display_name(v), "how": "online", "repo": r.repo, "unchecked": True,
+                         "quick": True, "checked": f"not checked: {why}"}
+        plan["voice"]["quality"] = {
+            "ok": False, "quick": True, "unchecked": True,
+            "summary": f"Quick: using “{display_name(v)}”, a shared voice of {person} that couldn't be checked against "
+                       f"their own clips. One trained here from their own clips takes {jobs.eta_words(tr)}.",
+            "advice": f"Train a proper voice for {person} tonight",
+            "action": {"kind": "new", "target": person, "now": False}}
+        push("voice", 1.0, plan["voice"]["quality"]["summary"])
+        return v
+    return None
 
 
 def voice_f0(v) -> tuple[float | None, bool]:

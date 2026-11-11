@@ -4414,7 +4414,37 @@ def u_oneshot_rough():
     run = inspect.getsource(OS.run)
     assert "switch = prefer_train and not n" in run and 'spec["prefer_train"], spec["voice_choice"] = True, "train"' in run
     assert '"voice_choice": spec.get("voice_choice")' in inspect.getsource(OS)
-    return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good; all wrong: a plain end with next"
+    # no clips to check against (MasterPlan, 2026-11-11): the best shared voice is downloaded and used unchecked, said so;
+    # a broken one is skipped for the next; nothing found: None (the job stops, as before)
+    from undercover.core import voicepreview
+    R1 = SimpleNamespace(name="Plankton broken", repo="a/broken", file="b.zip")
+    R2 = SimpleNamespace(name="Plankton good", repo="a/good", file="g.zip")
+    broken, plan_, said = [], {"train_est_s": 10800}, []
+    def staged(r, *a, **k):
+        if r is R1:
+            raise V.ModelError("not a loadable voice model")
+        return SimpleNamespace(name="plankton-good")
+    saved = (V.download_staged, V.promote, V.get_voice, V.discard_staged, service._remember_person, service._remember_broken,
+             service.display_name, voicepreview.after_add)
+    try:
+        V.download_staged, V.promote = staged, (lambda name: SimpleNamespace(name=name))
+        V.get_voice = lambda name: SimpleNamespace(name=name, display="Plankton", extra={})
+        V.discard_staged = lambda *a, **k: None
+        service._remember_person, service.display_name = (lambda v, person: None), (lambda v: v.display)
+        service._remember_broken = lambda person, ident, name, why: broken.append(ident)
+        voicepreview.after_add = lambda v, job=None: None
+        v = service._use_unchecked("Plankton", "no clean clips of Plankton came through", [R1, R2], plan_,
+                                   lambda *a, **k: said.append(a))
+        assert v.name == "plankton-good" and broken == ["a/broken/b.zip"], (v, broken)
+        pv = plan_["voice"]
+        assert pv["unchecked"] and pv["how"] == "online" and pv["checked"] == "not checked: no clean clips of Plankton came through"
+        assert pv["quality"]["summary"].startswith("Quick: using “Plankton”, a shared voice of Plankton that couldn't be checked") and "about 3 hours" in pv["quality"]["summary"]
+        assert service._use_unchecked("Plankton", "x", [], {}, lambda *a, **k: None) is None
+    finally:
+        (V.download_staged, V.promote, V.get_voice, V.discard_staged, service._remember_person, service._remember_broken,
+         service.display_name, voicepreview.after_add) = saved
+    assert "v = _use_unchecked(person, why, online or [], plan, push, job)" in inspect.getsource(service.no_check)
+    return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good; all wrong: a plain end with next; no clips: the best one unchecked, said"
 
 
 @check("the one-shot plan says its path before anything starts (the user, 2026-11-10): voice.path download / train / installed, both paths' times (download_s, train_s) so the switch can say the other's, can_download, and total_s for the chosen one; with Train switched on, the download's time is still there one click back")
@@ -7011,12 +7041,13 @@ def u_rcpolish1():
     assert 'failed = None if prefer_train or choice == "check" or community else check_failed(person)' in rv
     # never a training nobody asked for (rc-fix2): without the plan's "train", a held failure stops the job and says so
     fl = rv[rv.index("failed = None if prefer_train"):]
-    assert fl.index("if failed:\n        raise ModelError(") < fl.index("online = [] if prefer_train else online_for(person)") and "_remember_failed(person, None)" in rv
+    assert fl.index("if failed:") < fl.index("return no_check(person, failed, [], plan, push, online=online_for(person), job=job, remember=False)") \
+        < fl.index("online = [] if prefer_train else online_for(person)") and "_remember_failed(person, None)" in rv   # (unchecked, said: oneshotfast)
     assert rv.index('if choice == "train":\n        prefer_train = True') < rv.index("failed = None if prefer_train")
     assert 'voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined' in page
-    assert "_remember_failed(person, why, proj)" in inspect.getsource(service.no_check) and rv.count("community, plan, push, proj)") == 2
+    assert "_remember_failed(person, why, proj)" in inspect.getsource(service.no_check) and rv.count("community, plan, push, proj, online=online, job=job)") == 1 and rv.count("community, plan, push, proj,\n                            online=online, job=job)") == 1
     ap = inspect.getsource(FA._auto_plan)
-    assert 'found = [] if (failed and not inst) else service.online_for(person)' in ap and 'online = [] if prefer_train else found' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
+    assert 'found = service.online_for(person)' in ap and '"unchecked": failed' in ap and 'online = [] if prefer_train else found' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
     assert "if (v.after_failed)" in page
     # 4. left out for a reason: stays out, the reason shown; a training short of voice tops up only from the rest
     S = lambda note: types.SimpleNamespace(note=note)

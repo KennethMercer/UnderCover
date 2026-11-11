@@ -476,14 +476,14 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         prefer_train = prefer_train and not inst   # (the switch only passes a download, never a voice that's here: Q)
         failed = None if prefer_train else service.check_failed(person)
         # (looked up with Train switched on too: the switch says the download's own time, one click back)
-        found = [] if (failed and not inst) else service.online_for(person)
+        found = service.online_for(person)   # (a check that couldn't be done: the best one is used unchecked, said so)
         online = [] if prefer_train else found
         community = [] if prefer_train else inst
         cands = {}   # id -> what people read; an online result already installed is listed once
         for k, d in [(v.name, display_name(v)) for v in community] + [(r.name, r.name) for r in online]:
             cands.setdefault(k, d)
         voice = ({"how": "check", "candidates": list(cands.values()), "candidate_ids": list(cands),
-                  "name": f"{slug(person)}-uc", "display": person}
+                  "name": f"{slug(person)}-uc", "display": person, **({"unchecked": failed} if failed and not inst else {})}
                  if community or online else {"how": "train", "name": f"{slug(person)}-uc", "display": person,
                                               **({"after_failed": failed} if failed else {})})
     out = {"song_query": f"{song} by {artist}" if artist else song, "song": song, "artist": artist, "person": person,
