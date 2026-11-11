@@ -153,5 +153,7 @@ elif args[:1] == ["funnel"]:
     update(funnel_on=True, serve_on=False, funnel_target=target)
 elif args[:1] == ["down"]:
     update(backend="Stopped")
+elif args[:1] == ["set"]:
+    update(shields_up=any(a in ("--shields-up", "--shields-up=true") for a in args[1:]))
 elif args[:1] == ["logout"]:
     update(backend="NeedsLogin", logged_out=True, signed_in=False)

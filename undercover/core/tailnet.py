@@ -29,10 +29,10 @@ from .config import path
 from .voices import ModelError
 
 # A release ships the phone link's setup only once it has been checked live with Tailscale (the maintainers' notes,
-# release-1.2-plan; the user, 2026-11-08: 1.2 ships without it). False: no Set up on the card, no Phone link in the tray,
-# the link never starts, and Forget never starts the daemon; phones paired on the home Wi-Fi before keep working there.
-# The release that offers the link sets this to True (and its test with it).
-OFFERED = False
+# release-1.2-plan, phone-live-test: 1.2 shipped without it; the live test passed 2026-11-10, so 1.2.1 offers it).
+# False hides it again: no Set up on the card, no Phone link in the tray, the link never starts, and Forget never starts
+# the daemon; phones paired on the home Wi-Fi before keep working there. Flip it only with its test (u_link_offered).
+OFFERED = True
 if os.environ.get("UNDERCOVER_TEST_LINK") == "1" and os.environ.get("UNDERCOVER_TEST_ROOTS"):
     OFFERED = True   # (smoke's sandbox server, in test mode only: the phone's own checks run with the link)
 NOT_OFFERED_WHY = "Your phone's link comes in a later UnderCover. Phones connected on the home Wi-Fi before keep working there."
@@ -47,9 +47,16 @@ BINS = dict(zip(platform.tailscale_names(), ("ae0195119cc8efbd88d11bff56394ff9f1
 CMD: dict = {}   # tests: {"tailscale": [...], "tailscaled": [...]} instead of the downloaded binaries
 URL_RX = re.compile(r"https://login\.tailscale\.com/\S+")
 STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "host": None, "error": "",
-         "progress": None, "port": None, "private": False}
+         "progress": None, "port": None, "private": False, "peers": 0, "held": False, "account": None}
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
-      "public": False}
+      "public": False, "open": False}   # open: shields down this run, after a look that found the account alone
+SHIELDS_UP = ["set", "--shields-up=true"]   # no new connection from the tailnet: what the node is, except while open
+# peers that are Funnel's own way in, not devices. A fresh account showed 23 of them, named funnel-ingress-node, tagged
+# tag:ingress, with no DNS name and no OS (the live test, 2026-11-10, the maintainers' notes, phone-live-test). A peer is
+# left out only with both, the tag and that look: a tag alone would let an admin's tagged laptop past the hold. If
+# Tailscale changes those fields, the hold fires when it needn't (safe: the card says why)
+INGRESS_TAGS = ("tag:ingress", "tag:funnel-ingress-node")
+INGRESS_HOST = "funnel-ingress-node"
 OUT_LINES = 200          # the CLI's output kept for its sign-in and approval links (the newest lines)
 LOG_MAX = 5 << 20        # tailscaled.log past this at a start: set aside as tailscaled.old.log
 EXPOSE = ("funnel", "serve")   # the CLI commands that publish the away listener: public, or the tailnet only
@@ -169,20 +176,23 @@ def _end_orphans():
 
 
 def end_leftovers() -> int:
-    """At startup, while this release doesn't offer the link: a tailscaled still running from this install's own
-    models folder is a leftover from an older UnderCover (a crash, End task, an update over a running copy), which kept
-    no record of it, so _end_orphans can't find it. It's ended, so nothing keeps the PC on the tailnet after the update.
-    Only our own program, matched by its full path and again (with the start time read at the listing) just before it's
-    ended; never another Tailscale. Logged once. -> how many were ended."""
-    if OFFERED or CMD:
+    """At startup, before this copy starts a daemon of its own: a tailscaled still running from this install's own
+    models folder is a leftover from an older UnderCover (a crash, End task, an update over a running copy), which may
+    have kept no record of it (1.1 didn't), so _end_orphans can't find it. It's ended, so nothing keeps the PC on the
+    tailnet unwatched after the update, and two daemons never share the state folder. Only our own program, matched by
+    its full path and again (with the start time read at the listing) just before it's ended; never another Tailscale,
+    never this copy's own daemon. Never in a sandbox or test server (UNDERCOVER_TEST_ROOTS / UNDERCOVER_CONFIG): it can
+    share the real models folder, and the user's own daemon isn't its to end. Logged once. -> how many were ended."""
+    if CMD or os.environ.get("UNDERCOVER_TEST_ROOTS") or os.environ.get("UNDERCOVER_CONFIG"):
         return 0
     prog = bin_dir() / platform.tailscale_names()[0]
     try:
         if not prog.is_file():
             return 0
-        want = {os.path.normcase(str(prog.absolute())), os.path.normcase(str(prog.resolve()))}   # (a folder reached by a link: either name)
+        want = {os.path.normcase(str(prog.absolute())), os.path.normcase(str(prog.resolve()))}
+        mine = _P["daemon"].pid if _P["daemon"] is not None and _P["daemon"].poll() is None else None   # (a folder reached by a link: either name)
         found = {pid: platform.process_started(pid) for pid, p in platform.processes().items()
-                 if pid != os.getpid() and os.path.normcase(p) in want}
+                 if pid not in (os.getpid(), mine) and os.path.normcase(p) in want}
     except (platform.NotOnThisOS, OSError):
         return 0
     ended = 0
@@ -251,6 +261,7 @@ def _daemon_alive() -> bool:
 
 def _start_daemon():
     state_dir().mkdir(parents=True, exist_ok=True)
+    _P["open"] = False   # (a new daemon: closed until its look)
     log_file = path("logs_dir") / "tailscaled.log"
     try:   # (the daemon's own log: the last run's kept beside it once it's past LOG_MAX)
         if log_file.stat().st_size > LOG_MAX:
@@ -317,12 +328,69 @@ def _funnel_on(st: dict) -> bool:
     targets = _proxies(f.get("Web") or {})
     if STATE["private"]:
         return not allowed and set(targets) == {funnel_target(STATE["port"])}
-    return allowed and (not targets or set(targets) == {funnel_target(STATE["port"])})
+    return allowed and set(targets) == {funnel_target(STATE["port"])}   # (with its target, as the live CLI writes it)
+
+
+def _ingress(p: dict) -> bool:
+    """One of Funnel's ingress peers, as they look live: an ingress tag, the ingress host name, no DNS name, no OS."""
+    return (bool(set(p.get("Tags") or ()) & set(INGRESS_TAGS)) and p.get("HostName") == INGRESS_HOST
+            and not p.get("DNSName") and not p.get("OS"))
+
+
+def peers(st: dict) -> int:
+    """The other devices on this PC's Tailscale account (the peer list, without Funnel's ingress). Anything that isn't a
+    dict entry shaped like ingress counts: the count fails closed."""
+    return sum(1 for p in (st.get("Peer") or {}).values() if not (isinstance(p, dict) and _ingress(p)))
+
+
+def account(st: dict) -> str | None:
+    """The Tailscale account this PC is signed in to, by its login name (the card says it: "Not you? Forget")."""
+    me = str((st.get("Self") or {}).get("UserID") or "")
+    u = (st.get("User") or {}).get(me) if me else None
+    name = u.get("LoginName") if isinstance(u, dict) else None
+    return str(name)[:120] if name else None
+
+
+def shared() -> bool:
+    """Funnel mode on an account with other devices: they could reach programs on this PC through the hidden
+    Tailscale, so the link stays off (Private is shared by design and says so on the card). There is no "anyway"
+    (the user, 2026-11-08): another account, or the other devices removed."""
+    return bool(STATE["peers"]) and not STATE["private"]
+
+
+def recheck():
+    """Look at the account again (Check again, after devices were removed from it): the node comes back on the tailnet
+    for the next step, which holds it again if other devices are still there."""
+    with _LOCK:
+        if STATE["held"]:
+            STATE.update(held=False, phase="starting")
+
+
+def _hold():
+    """Other devices share the account: nothing published, and the node off the tailnet (`down`, the sign-in kept), so
+    none of them reaches anything on this PC. The driver stays here until Check again, another account, Private or Off."""
+    with _LOCK:
+        for key in EXPOSE + ("up",):
+            p = _P.get(key)
+            if p is not None and p.poll() is None:
+                p.terminate()
+            _P[key] = None
+        STATE.update(held=True, phase="shared", approve_url=None)
+        _P["open"] = False
+    for args in (SHIELDS_UP, *_resets(), ["down"]):
+        try:
+            _cli(*args)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _P["public"] = False
 
 
 def tick():
     """One step of the driver (every 2 s while wanted): -> the phase."""
     if not STATE["want"]:
+        return STATE["phase"]
+    if STATE["held"]:   # (off the tailnet until the person acts)
+        STATE["phase"] = "shared"
         return STATE["phase"]
     if not have_binaries():
         STATE["phase"] = "fetching"
@@ -349,13 +417,24 @@ def tick():
     if bs in ("NeedsLogin", "Stopped", "NoState"):
         if _P["up"] is None:
             _run_bg("up", ["up", "--unattended", f"--hostname={node_name()}", "--accept-dns=false",
-                           "--accept-routes=false"])
+                           "--accept-routes=false", "--shields-up"])   # (up with shields: the look comes first)
         STATE["auth_url"] = st.get("AuthURL") or STATE["auth_url"]
         STATE["phase"] = "sign-in"
     elif bs == "Running":
         STATE["host"] = (st.get("Self") or {}).get("DNSName", "").rstrip(".") or None
         STATE["auth_url"] = None
-        if _funnel_on(st):
+        STATE["peers"] = peers(st)
+        STATE["account"] = account(st)
+        if shared():   # other devices share the account: off the tailnet, said on the card
+            _hold()
+        elif not _P["open"]:   # alone (or Private, or allowed): shields down, then publish on the next step
+            try:
+                _cli("set", "--shields-up=false")
+                _P["open"] = True
+            except (OSError, subprocess.TimeoutExpired) as e:
+                STATE["error"] = f"set: {e}"
+            STATE["phase"] = "starting"
+        elif _funnel_on(st):
             STATE.update(phase="ready", approve_url=None)
         else:
             m = _mode()
@@ -403,7 +482,8 @@ def set_private(on: bool):
     with _LOCK:
         if STATE["private"] == bool(on):
             return
-        STATE.update(private=bool(on), approve_url=None)
+        STATE.update(private=bool(on), approve_url=None, held=False)
+        _P["open"] = False   # (the next step looks again before it opens)
         if STATE["phase"] == "ready":
             STATE["phase"] = "starting"
         for key in EXPOSE:
@@ -412,10 +492,11 @@ def set_private(on: bool):
                 p.terminate()
             _P[key] = None
     if _daemon_alive():
-        try:
-            _cli("serve", "reset")
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        for args in (SHIELDS_UP, ["serve", "reset"]):   # (closed again until the next step's look)
+            try:
+                _cli(*args)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 def _resets() -> list:
@@ -441,8 +522,9 @@ def stop():
     """Switch off: nothing reaches this PC from outside any more (funnel reset, which clears Serve too; down); the
     sign-in is kept."""
     with _LOCK:
-        STATE.update(want=False, phase="off", auth_url=None, approve_url=None)
-    for args in (*_resets(), ["down"]):
+        STATE.update(want=False, phase="off", auth_url=None, approve_url=None, peers=0, held=False, account=None)
+        _P["open"] = False
+    for args in (SHIELDS_UP, *_resets(), ["down"]):
         try:
             _cli(*args)
         except (OSError, subprocess.TimeoutExpired):
@@ -459,7 +541,8 @@ def at_exit():
     if p is None or p.poll() is not None:
         return
     STATE["want"] = False
-    for args in _resets():
+    _P["open"] = False
+    for args in (SHIELDS_UP, *_resets()):   # (shields kept up, so the next start's node is closed until its look)
         try:
             _cli(*args, timeout=3)
         except (OSError, subprocess.TimeoutExpired):
@@ -508,4 +591,4 @@ def snapshot() -> dict:
             "approve_url": STATE["approve_url"], "link": f"https://{STATE['host']}" if STATE["phase"] == "ready" else None,
             "host": STATE["host"], "error": STATE["error"], "progress": STATE["progress"],
             "downloaded": have_binaries(), "name": node_name() if state_dir().exists() else None,
-            "private": STATE["private"]}
+            "private": STATE["private"], "peers": STATE["peers"], "account": STATE["account"]}
