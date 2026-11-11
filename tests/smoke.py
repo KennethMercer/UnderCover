@@ -14929,7 +14929,7 @@ def u_token_ratios():
     # download first (the brief oneshot-download): Deep Cover's checkbox is gone; a duet's switch says "instead"; shared voices that
     # don't hold up end the job asking, in ExteriorDesign's words, the job's own message in Deep; it never trains by itself
     osj = (web / "oneshot.js").read_text(encoding="utf-8")
-    assert 'id="os-train-row"' not in ix and '$("#os-train").checked' not in osj and "prefer_train: OS.train," in osj
+    assert 'id="os-train-row"' not in ix and '$("#os-train").checked' not in osj and "prefer_train: OS.train && trainOffered(last.plan)," in osj
     assert "`Train my own ${who} instead`" in osj and "`Train my own ${who} too`" not in osj
     assert "No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online." in osj
     assert '<p class="meta" data-deep>${esc(said)}</p>' in osj and 'prefer_train: true, choice: OS.choice' in osj

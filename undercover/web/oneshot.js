@@ -202,9 +202,11 @@ $("#os-text").addEventListener("keydown", e => { if (e.key === "Enter") $("#os-g
 // ("Train my own voice instead", with the other path's time); none for a voice of yours, a pick, or a server without the plan's
 // path. With nothing to download: no switch, a line, and "Train it tonight instead ›" (tonight's new-voice item). A duet: only
 // the first singer can be downloaded or trained (a second singer is a voice here, BackEnd's note), so the switch names them.
+// the switch is offered (and so means anything) only for a voice to get, never one of yours: a remembered "on" never trains past one
+const trainOffered = p => !!(p?.voice?.path && !p.voice_ask && p.voice.path !== "installed" && !p.voice.after_failed);
 function trainSwitchHtml(p) {
   const v = p.voice;
-  if (!v?.path || p.voice_ask || v.path === "installed" || v.after_failed) return "";
+  if (!trainOffered(p)) return "";
   const who = esc(p.person || v.display || v.name || "");
   if (!v.can_download) return `<p class="meta os-tonight" id="os-tonight-line">Nobody has shared a voice of ${who} yet, so UnderCover trains one from clips found online.
     <button class="linkbtn" type="button" id="os-tonight">Train it tonight instead ›</button> The voice is ready in the morning; make the cover then.</p>`;
@@ -276,7 +278,7 @@ $("#os-go").onclick = async () => {
     if (planPath(last.plan) === "train") store.set("uc-person-warned", true);   // the line was on the card; said once
     const picked = last.plan.voice_ask ? pickedVoice(last.plan) : null;
     OS.pathEta = picked ? (picked.eta_s.low + picked.eta_s.high) / 2 : null; OS.pathAt = performance.now();   // the countdown starts from the whole picked path
-    const r = await api("/api/auto", { json: { text, prefer_train: OS.train, choice: OS.choice || undefined, subject: OS.subject || undefined, voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined } });   // (after a check that couldn't be done, the plan's training is what's asked for: rc-polish1)
+    const r = await api("/api/auto", { json: { text, prefer_train: OS.train && trainOffered(last.plan), choice: OS.choice || undefined, subject: OS.subject || undefined, voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined } });   // (after a check that couldn't be done, the plan's training is what's asked for: rc-polish1)
     osFollow(r.job, text);
   } catch (e) { showError(e.message, "Can't make that cover"); }
   finally { btn.disabled = false; }
