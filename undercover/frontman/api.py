@@ -474,7 +474,9 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         # the last check couldn't be done on these clips (rc-polish1): not offered again as it was; with no voice of
         # theirs here the plan trains, and says why and how a check can work (adding clips)
         failed = None if prefer_train else service.check_failed(person)
-        online = [] if prefer_train or (failed and not inst) else service.online_for(person)
+        # (looked up with Train switched on too: the switch says the download's own time, one click back)
+        found = [] if (failed and not inst) else service.online_for(person)
+        online = [] if prefer_train else found
         community = [] if prefer_train else inst
         cands = {}   # id -> what people read; an online result already installed is listed once
         for k, d in [(v.name, display_name(v)) for v in community] + [(r.name, r.name) for r in online]:
@@ -516,6 +518,28 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
             out["train_s"] = round(service.train_estimate_s(person) + oneshot.cover_eta("", here)["high"])
         except Exception:   # noqa: BLE001 - the page asks the estimator itself, as before
             pass
+    # the path it takes, said before anything starts (the user, 2026-11-10: a first track in minutes; the maintainers'
+    # notes, oneshot-fastest), with the other path's time for the switch: download (check the voices found, the cover)
+    # or train (hours), or a voice that's here
+    if voice["how"] == "installed":
+        voice.update(path="installed", can_download=False, download_s=None, train_s=None)
+        out["total_s"] = out["cover_s"] = (out.get("eta_s") or {}).get("high")
+    else:
+        others = len(set(v.name for v in inst) | set(r.name for r in found))
+        voice["can_download"] = bool(others)
+        voice["path"] = "train" if voice["how"] == "train" else "installed" if community else "download"
+        voice["download_s"] = out.get("check_s")
+        if voice["download_s"] is None and others:   # (Train switched on: the download path's time all the same)
+            try:
+                voice["download_s"] = round(service.check_estimate_s(person, others) + oneshot.cover_eta("", here)["high"])
+            except Exception:   # noqa: BLE001 - the switch then says no time
+                pass
+        voice["train_s"] = out.get("train_s")
+        out["total_s"] = voice["train_s"] if voice["path"] == "train" else voice["download_s"]
+        try:   # the cover alone (the song and its conversion): the page takes it off either path for the voice's own time
+            out["cover_s"] = round(oneshot.cover_eta("", here)["high"])
+        except Exception:   # noqa: BLE001
+            out["cover_s"] = None
     if (voice["how"] != "installed" or not voice["quality"]["ok"] or subject) and not demo:
         # what the request names, in plain words (phase 15): a person, a singer, a character, a band; asked when it
         # can't tell ("Which Chris Evans?"), correctable either way (subject=person / character / role:<role>)

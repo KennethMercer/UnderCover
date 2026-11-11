@@ -4390,7 +4390,68 @@ def u_oneshot_rough():
     assert 'for tier in ("weak", "rough"):' in rv and "voicecheck.usable(c) == tier" in rv and '"only a little like"' in rv
     assert rv.index('if any(c.get("verdict") == "good" for c in checked):') < rv.index("V.download_staged(r"), "the check doesn't stop at the first good one"
     assert "online_for(person)" in rv and "online_for(person, 2)" not in rv
-    return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good"
+    # every candidate wrong or broken: a plain end with the training as the next step, never hours started unasked
+    from undercover.core import jobs as J
+    e = service.NothingToUse("None of the 4 voices of X found sounded like X", {"train_s": 10800, "others": 4, "target": "X"})
+    assert isinstance(e, V.ModelError) and J.is_plain(e)
+    j = J.Job("auto", title="a one-shot")
+    J.fail(j, e, "voice")
+    last = j.events[-1]
+    assert last["state"] == "error" and last["plain"] and last["next"] == {"train_s": 10800, "others": 4, "target": "X"}
+    assert j.snapshot()["next"] == last["next"] and last["message"].startswith("None of the 4 voices")
+    J.fail(J.Job("auto", title="x"), V.ModelError("no"))   # (an ordinary refusal: no next)
+    assert "raise NothingToUse(" in rv and rv.index("raise NothingToUse(") < rv.index("train_new_voice(job")
+    assert "not voicecheck.usable(cached)" in rv, "a weak or rough candidate judged before on these clips is skipped"
+    return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good; all wrong: a plain end with next"
+
+
+@check("the one-shot plan says its path before anything starts (the user, 2026-11-10): voice.path download / train / installed, both paths' times (download_s, train_s) so the switch can say the other's, can_download, and total_s for the chosen one; with Train switched on, the download's time is still there one click back")
+def u_oneshot_path():
+    from types import SimpleNamespace
+    from undercover.doubleagent import service
+    from undercover.frontman import ambiguity, oneshot
+    from undercover.frontman import api as fm_api
+
+    class H:
+        def _json(self, o, status=200):
+            self.out = o
+
+        def _error(self, m, status=400):
+            self.out = {"error": m}
+
+    def plan(train):
+        h = H()
+        fm_api._auto_plan(h, "Pink Pony Club by Chappell Roan as Plankton", train)
+        assert "error" not in h.out, h.out
+        return h.out
+    found = [SimpleNamespace(name="Plankton one", repo="a/one", file="one.zip"), SimpleNamespace(name="Plankton two", repo="a/two", file="two.zip")]
+    names = ("installed_for", "online_for", "check_failed", "check_estimate_s", "train_estimate_s", "subject_of")
+    saved = ({k: getattr(service, k) for k in names}, oneshot.cover_eta, ambiguity.recall, ambiguity.choices_for)
+    with isolated_data():
+        try:
+            service.installed_for = lambda person: []
+            service.online_for = lambda person, n=4: list(found)
+            service.check_failed = lambda person: None
+            service.check_estimate_s = lambda person, n: 150.0 * n
+            service.train_estimate_s = lambda person: 10000.0
+            service.subject_of = lambda person, subject=None: None
+            oneshot.cover_eta = lambda voice, song=None: {"low": 60, "high": 120, "song_here": False}
+            ambiguity.recall, ambiguity.choices_for = (lambda key: None), (lambda song: [])
+            o = plan(False)
+            v = o["voice"]
+            assert (v["path"], v["can_download"], v["download_s"], v["train_s"], o["total_s"]) == ("download", True, 420, 10120, 420), (v, o.get("total_s"))
+            assert o["cover_s"] == 120, "the cover alone (the voice row's own time is the path's minus it)"
+            o = plan(True)   # Train switched on: it trains, and the switch still says the download's time
+            v = o["voice"]
+            assert (v["path"], v["can_download"], v["download_s"], v["train_s"], o["total_s"]) == ("train", True, 420, 10120, 10120), (v, o.get("total_s"))
+            found.clear()   # nothing to download: it trains, no switch
+            v = (o := plan(False))["voice"]
+            assert (v["path"], v["can_download"], v["download_s"], o["total_s"]) == ("train", False, None, 10120), (v, o.get("total_s"))
+        finally:
+            for k, f in saved[0].items():
+                setattr(service, k, f)
+            oneshot.cover_eta, ambiguity.recall, ambiguity.choices_for = saved[1:]
+    return "download 7 min (train 2.8 h one click away); Train on: 2.8 h, download 7 min back; nothing found: trains, no switch"
 
 
 @check("a one-shot asks which voice when downloaded voices match (smallfix3, 'Ask me each time'): use one now / check against real clips / train a better one, each with its time; /api/auto takes voice_choice and does exactly that; candidate ids listed once; the check's own countdown")
@@ -18911,7 +18972,7 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard,
+    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,

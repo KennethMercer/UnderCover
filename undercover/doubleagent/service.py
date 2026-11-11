@@ -600,6 +600,14 @@ def demo_for(person: str, cands: list | None = None):
     return next((v for v in cands if (v.extra or {}).get("demo") and slug(person) in (v.name, slug(display_name(v)))), None)
 
 
+class NothingToUse(ModelError):
+    """Every voice of the person a one-shot found and checked is the wrong person or broken. `next`: what the page offers
+    instead ({train_s, others, target}: Train one now, or tonight); the job carries it (jobs.fail)."""
+    def __init__(self, message: str, next_step: dict):
+        super().__init__(message)
+        self.next = next_step
+
+
 def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dict, choice: str | None = None):
     """-> installed Voice to use (training one if nothing measured good enough).
     choice: the user's answer to the plan's voice question ("Ask me each time"): "use:<voice>" uses that installed
@@ -727,9 +735,10 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                     raise jobs.Cancelled()
                 ident = r.repo + "/" + r.file
                 cached = _quality_cache().get(_qkey(person, ident))
-                if cached and (cached["verdict"] == "broken" or (cached["verdict"] != "good" and cached.get("clips") == clips)):
+                if cached and (cached["verdict"] == "broken" or (cached.get("clips") == clips and not voicecheck.usable(cached))):
                     one_done()
-                    continue   # judged on these clips already (a broken file stays broken whatever the clips)
+                    continue   # found unusable on these clips already (a broken file stays broken whatever the clips); a
+                    # weak or rough one is fetched again, its check reused (test: the same clips), for a cover now
                 owner = (r.repo or "").split("/")[0] or None
                 until(0.0)
                 push("voice", 0.16 + 0.04 * len(checked), f"Downloading a community voice of {person}"
@@ -814,7 +823,14 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                 return v
             push("voice", 1.0, f"Using “{display_name(v)}”: it sounds like {person} ({good[0]['score']:.2f})")
             return v
-        push("voice", 0.2, "None of the existing voices sounded enough like " + person + ", so UnderCover will train one")
+        if weak_trained is None:
+            # every voice found is the wrong person or broken: the plan promised minutes, so the job doesn't turn into
+            # hours by itself (rc-fix2); it ends plainly with the training as the next step (now, or tonight)
+            n = len([c for c in checked if c.get("name") != "-"])
+            tr = plan.get("train_est_s") or train_estimate_s(person)
+            raise NothingToUse(f"None of the {n} voice{'s' if n != 1 else ''} of {person} found sounded like {person}, "
+                               f"so no cover was made yet. A new voice of {person} takes {jobs.eta_words(tr)} to train: "
+                               "now, or tonight.", {"train_s": round(tr), "others": n, "target": person})
     if weak_trained is not None:   # nothing better: the weak voice makes a quick cover, said plainly (the gate)
         tq = voice_quality(weak_trained)
         plan["voice"] = {"name": weak_trained.name, "display": display_name(weak_trained), "how": "installed",
