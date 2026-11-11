@@ -18720,7 +18720,7 @@ def _users_server_training(since: float | None = None) -> set:
             and (j.get("state") in ("queued", "running", "pausing") or during(j))}
 
 
-@check("1.2 ships without the phone link's setup (tailnet.OFFERED False in the tree; the suite turns it on for the phone's checks): the card has no Set up, the tray no Phone link; Set up, a stored phone.json, the old /api/away paths and Forget can't start it; a copy that had it on keeps its phones on the home Wi-Fi and is told once")
+@check("the phone link's setup is offered (tailnet.OFFERED True in the tree since 1.2.1, after the live test; 1.2 shipped without it), and a release can still hide it: the card has no Set up, the tray no Phone link; Set up, a stored phone.json, the old /api/away paths and Forget can't start it; a copy that had it on keeps its phones on the home Wi-Fi and is told once")
 def u_link_offered():
     from types import SimpleNamespace
     from undercover.app import phone_api
@@ -18729,7 +18729,7 @@ def u_link_offered():
     from undercover.core.voices import ModelError
     import re as _re
     src = (ROOT / "undercover" / "core" / "tailnet.py").read_text(encoding="utf-8")
-    assert _re.search(r"^OFFERED = False$", src, _re.M), "the phone link is offered in the tree: only the release that offers it flips this (and this check)"
+    assert _re.search(r"^OFFERED = True$", src, _re.M), "the phone link is hidden in the tree: only a release that hides it flips this (and this check)"
     assert 'os.environ.get("UNDERCOVER_TEST_LINK") == "1" and os.environ.get("UNDERCOVER_TEST_ROOTS")' in src   # (test mode only)
     with isolated_data():
         phone._FILE[0], phone.PAIRING, phone._UNREADABLE[0] = None, None, None

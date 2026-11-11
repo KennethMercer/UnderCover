@@ -29,10 +29,10 @@ from .config import path
 from .voices import ModelError
 
 # A release ships the phone link's setup only once it has been checked live with Tailscale (the maintainers' notes,
-# release-1.2-plan; the user, 2026-11-08: 1.2 ships without it). False: no Set up on the card, no Phone link in the tray,
-# the link never starts, and Forget never starts the daemon; phones paired on the home Wi-Fi before keep working there.
-# The release that offers the link sets this to True (and its test with it).
-OFFERED = False
+# release-1.2-plan, phone-live-test: 1.2 shipped without it; the live test passed 2026-11-10, so 1.2.1 offers it).
+# False hides it again: no Set up on the card, no Phone link in the tray, the link never starts, and Forget never starts
+# the daemon; phones paired on the home Wi-Fi before keep working there. Flip it only with its test (u_link_offered).
+OFFERED = True
 if os.environ.get("UNDERCOVER_TEST_LINK") == "1" and os.environ.get("UNDERCOVER_TEST_ROOTS"):
     OFFERED = True   # (smoke's sandbox server, in test mode only: the phone's own checks run with the link)
 NOT_OFFERED_WHY = "Your phone's link comes in a later UnderCover. Phones connected on the home Wi-Fi before keep working there."
