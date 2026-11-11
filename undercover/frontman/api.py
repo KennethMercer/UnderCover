@@ -455,8 +455,9 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
     except ModelError as e:
         return h._error(str(e))
     song, person, artist = req["song"], req["person"], req["artist"]
+    want_train = prefer_train   # (the switch as sent: the first singer's rule below narrows it for them alone)
     asked = person   # the voices as written ("Barry White and Michael Jackson"): what the plan's notes say back
-    duet = oneshot.split_duet(person)   # "... as A and B" (duets.py): A as below, B a voice here
+    duet = oneshot.split_duet(person, req["by_only"])   # "... as A and B" (duets.py): A as below, B taking turns
     if duet:
         person = duet["person"]
     inst = service.installed_for(person)
@@ -492,7 +493,7 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         from .duets import DUET_DEFAULT
         out["duet"] = {"with": duet["with"], "voice": duet["voice"], "way": DUET_DEFAULT,
                        "display": display_name(get_voice(duet["voice"])) if duet["voice"] else duet["with"]}
-        if not duet["voice"] or duet["voice"] == voice["name"]:   # one voice sings it: said before anything starts
+        if duet["voice"] and duet["voice"] == voice["name"]:   # one voice sings it: said before anything starts
             out["duet"]["alone"] = oneshot.duet_alone(duet["with"], duet["voice"], voice.get("display") or person)
     sample = None if req["style"] else oneshot.sample_song(song, artist)   # the first run's song, on the desk
     here = (path("uploads_dir") / sample["file"]) if sample else None if req["style"] else oneshot.library_song(song, artist)
@@ -543,6 +544,25 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
             out["cover_s"] = round(oneshot.cover_eta("", here)["high"])
         except Exception:   # noqa: BLE001
             out["cover_s"] = None
+    if duet and not duet["voice"]:
+        # the second singer isn't a voice here: found the way the first is (duetdl), its own path and times on the card;
+        # the one switch trains whichever singers would otherwise be downloaded (never past a voice that's here)
+        d, who, cover = out["duet"], duet["with"], out.get("cover_s") or 0
+        failed_b = None if want_train else service.check_failed(who)
+        found_b = service.online_for(who)
+        d.update(can_download=bool(found_b), path="train" if want_train or not found_b else "download",
+                 candidates=[r.name for r in found_b], download_s=None, train_s=None)
+        if failed_b and found_b:
+            d["unchecked"] = failed_b
+        try:
+            if found_b:
+                d["download_s"] = round(service.check_estimate_s(who, min(len(found_b), service.ONLINE_TYPICAL)) + cover)
+            d["train_s"] = round(service.train_estimate_s(who) + cover)
+        except Exception:   # noqa: BLE001 - the card then says no time for it
+            pass
+        b = d["train_s"] if d["path"] == "train" else d["download_s"]
+        if out.get("total_s") is not None and b is not None:   # the whole duet: both voices' work, then one cover
+            out["total_s"] = round(out["total_s"] + b - cover)
     if (voice["how"] != "installed" or not voice["quality"]["ok"] or subject) and not demo:
         # what the request names, in plain words (phase 15): a person, a singer, a character, a band; asked when it
         # can't tell ("Which Chris Evans?"), correctable either way (subject=person / character / role:<role>)
