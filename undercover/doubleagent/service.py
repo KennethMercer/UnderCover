@@ -73,6 +73,7 @@ def find_online(person: str):
 
 ONLINE_MAX = 4   # community voices a one-shot downloads and checks at most (stopping at the first good one): a first
 # cover from a download takes minutes, a training hours (the user, 2026-11-10; the maintainers' notes, oneshot-fastest)
+ONLINE_TYPICAL = 2   # ...and how many a plan's time counts on (the first is usually good; the countdown follows the work)
 
 
 def online_for(person: str, n: int = ONLINE_MAX) -> list:
@@ -717,7 +718,7 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         # it's the one chosen (promote); every other one, and all of them when the check fails or stops, is discarded.
         # (A failed check once left a community voice installed, unchecked, offered next time: the same person twice.)
         V.discard_staged()   # what a check that stopped before (the app closed mid-check) left there
-        downloaded = []
+        downloaded, skipped = [], [0]   # (skipped: found unusable on these clips before, still counted as found)
 
         def drop_downloads(keep=None):
             for name in downloaded:
@@ -736,6 +737,7 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                 ident = r.repo + "/" + r.file
                 cached = _quality_cache().get(_qkey(person, ident))
                 if cached and (cached["verdict"] == "broken" or (cached.get("clips") == clips and not voicecheck.usable(cached))):
+                    skipped[0] += 1
                     one_done()
                     continue   # found unusable on these clips already (a broken file stays broken whatever the clips); a
                     # weak or rough one is fetched again, its check reused (test: the same clips), for a cover now
@@ -826,7 +828,7 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         if weak_trained is None:
             # every voice found is the wrong person or broken: the plan promised minutes, so the job doesn't turn into
             # hours by itself (rc-fix2); it ends plainly with the training as the next step (now, or tonight)
-            n = len([c for c in checked if c.get("name") != "-"])
+            n = len([c for c in checked if c.get("name") != "-"]) + skipped[0]
             tr = plan.get("train_est_s") or train_estimate_s(person)
             raise NothingToUse(f"None of the {n} voice{'s' if n != 1 else ''} of {person} found sounded like {person}, "
                                f"so no cover was made yet. A new voice of {person} takes {jobs.eta_words(tr)} to train: "

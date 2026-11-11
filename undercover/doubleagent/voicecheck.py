@@ -63,13 +63,13 @@ def usable(q) -> str | None:
     broken, silent, or can't hold the melody: never used)."""
     g = q if isinstance(q, dict) else q.to_json()
     verdict, score = g.get("verdict"), g.get("score")
-    if verdict in ("good", "weak"):
+    if verdict == "good":
         return verdict
-    if verdict != "bad" or not isinstance(score, (int, float)):
-        return None
     cents = g.get("pitch_cents")
-    if cents is not None and cents > ROUGH_CENTS:
-        return None
+    if verdict not in ("weak", "bad") or not isinstance(score, (int, float)) or (cents is not None and cents > ROUGH_CENTS):
+        return None   # (a voice that can't hold the melody isn't used, whatever its likeness)
+    if verdict == "weak":
+        return verdict
     if g.get("test") == "sung":
         return "rough" if score >= SUNG_ROUGH else None
     return "rough" if score >= ROUGH and score - (g.get("baseline") or 0.0) >= ROUGH_MARGIN else None

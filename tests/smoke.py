@@ -4364,7 +4364,8 @@ def u_oneshot_rough():
     for got, want in ((q("good", 0.6), "good"), (q("weak", 0.33), "weak"), (q("bad", 0.22, 0.05), "rough"),
                       (q("bad", 0.22, 0.15), None), (q("bad", -0.02), None), (q("bad", 0.14), None),
                       (q("broken", 0.0), None), (q("bad", 0.20, 0.36, "sung"), "rough"), (q("bad", 0.05, 0.3, "sung"), None),
-                      (q("bad", 0.30, 0.36, "sung", 150.0), None), (q("unknown", None), None)):
+                      (q("bad", 0.30, 0.36, "sung", 150.0), None), (q("unknown", None), None),
+                      (q("weak", 0.33, 0.0, "speech", 250.0), None)):   # (weak but off the melody: not used either)
         assert VC.usable(got) == want, (got, want)
     assert VC.usable(VC.Quality("v", 0.2, 0.0, 8, 30.0, "bad")) == "rough"   # (a Quality as well as its JSON)
     R = lambda name, repo, version="v2", size=60e6: SimpleNamespace(name=name, file=f"{name}.zip", repo=repo, version=version, size=size)
@@ -4402,6 +4403,7 @@ def u_oneshot_rough():
     J.fail(J.Job("auto", title="x"), V.ModelError("no"))   # (an ordinary refusal: no next)
     assert "raise NothingToUse(" in rv and rv.index("raise NothingToUse(") < rv.index("train_new_voice(job")
     assert "not voicecheck.usable(cached)" in rv, "a weak or rough candidate judged before on these clips is skipped"
+    assert "skipped[0] += 1" in rv and "+ skipped[0]" in rv, "the all-wrong end can say 'None of the 0 voices'"
     return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good; all wrong: a plain end with next"
 
 
@@ -4440,6 +4442,9 @@ def u_oneshot_path():
             o = plan(False)
             v = o["voice"]
             assert (v["path"], v["can_download"], v["download_s"], v["train_s"], o["total_s"]) == ("download", True, 420, 10120, 420), (v, o.get("total_s"))
+            found.extend([SimpleNamespace(name=f"Plankton {i}", repo=f"a/{i}", file=f"{i}.zip") for i in (3, 4)])
+            assert plan(False)["voice"]["download_s"] == 420, "4 found: the time counts all 4, not the usual 2 (it stops at the first good)"
+            del found[2:]
             assert o["cover_s"] == 120, "the cover alone (the voice row's own time is the path's minus it)"
             o = plan(True)   # Train switched on: it trains, and the switch still says the download's time
             v = o["voice"]
@@ -6898,7 +6903,7 @@ def u_rcpreview():
     assert 'if os.environ.get("UNDERCOVER_NO_BACKFILL"):' in st and "jobs.JOBS.pop(j.id, None)" in st
     assert '"UNDERCOVER_NO_BACKFILL": "1"' in inspect.getsource(sys.modules[__name__])
     assert 'pack["ready"] = _pack_ready(' in inspect.getsource(VP.key) and "bool(pack_ready(" in inspect.getsource(VP._pack_ready) and "wait=20.0)" in inspect.getsource(srv.Handler._voice_upload)
-    assert 'out["check_s"] = round(service.check_estimate_s(person, len(cands))' in inspect.getsource(FA._auto_plan)
+    assert 'out["check_s"] = round(service.check_estimate_s(person, n_est)' in inspect.getsource(FA._auto_plan)
     page = {f: (web / f).read_text(encoding="utf-8") for f in ("app.js", "oneshot.js", "speakeasy.js", "doubleagent.js")}
     assert "const chk = p.check_s != null ? etaWords" in page["oneshot.js"]
     # the ▶: one player, in the five lists, never picking the card it sits on
