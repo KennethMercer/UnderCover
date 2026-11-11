@@ -2438,7 +2438,19 @@ def u_tailnet_peers():
     assert 'Signed in to Tailscale as <b>${esc(s.account)}</b>. Not you?' in js and 'id="phone-account" hidden' in html
     assert "account=None" in inspect_src(T.stop) and '"account": snap["account"] if on else None' in inspect.getsource(PA.state)
     assert "Pick one sign-in you don't use for Tailscale already" in js and "and finish with that one. Switching partway through" in js
-    return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
+    # Private (the phone on the tailnet, where every device on it reaches the PC's programs) stays out of the basic path:
+    # Deep Cover only, off by default, set from the PC only; Funnel is what Set up gives
+    assert '<div class="setting" data-deep id="set-away-private-row"' in html, "Private left Deep Cover"
+    assert any(r[1] == r"/api/phone" and r[2] == "pc" for r in PA.ROUTES), "a phone can switch Private"
+    with isolated_data():
+        phone._FILE[0] = None
+        phone._STATE.clear()
+        try:
+            assert phone.away_private() is False, "a fresh copy starts Private"
+        finally:
+            phone._FILE[0] = None
+            phone._STATE.clear()
+    return "other devices: off, said; ingress not a device; Private goes on (Deep Cover only, off by default); 'anyway' only when offered"
 @check("hardening: a release without the link ends, at startup, a tailscaled an older UnderCover left running from this install's own models folder (matched by its full path and the start time it had, so never another Tailscale and never a later process given that pid; not this process); logged once; nothing when the link is offered or on another OS")
 def u_link_leftovers():
     import inspect
