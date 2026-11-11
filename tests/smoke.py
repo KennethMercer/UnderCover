@@ -4364,7 +4364,8 @@ def u_oneshot_rough():
     for got, want in ((q("good", 0.6), "good"), (q("weak", 0.33), "weak"), (q("bad", 0.22, 0.05), "rough"),
                       (q("bad", 0.22, 0.15), None), (q("bad", -0.02), None), (q("bad", 0.14), None),
                       (q("broken", 0.0), None), (q("bad", 0.20, 0.36, "sung"), "rough"), (q("bad", 0.05, 0.3, "sung"), None),
-                      (q("bad", 0.30, 0.36, "sung", 150.0), None), (q("unknown", None), None)):
+                      (q("bad", 0.30, 0.36, "sung", 150.0), None), (q("unknown", None), None),
+                      (q("weak", 0.33, 0.0, "speech", 250.0), None)):   # (weak but off the melody: not used either)
         assert VC.usable(got) == want, (got, want)
     assert VC.usable(VC.Quality("v", 0.2, 0.0, 8, 30.0, "bad")) == "rough"   # (a Quality as well as its JSON)
     R = lambda name, repo, version="v2", size=60e6: SimpleNamespace(name=name, file=f"{name}.zip", repo=repo, version=version, size=size)
@@ -4402,6 +4403,17 @@ def u_oneshot_rough():
     J.fail(J.Job("auto", title="x"), V.ModelError("no"))   # (an ordinary refusal: no next)
     assert "raise NothingToUse(" in rv and rv.index("raise NothingToUse(") < rv.index("train_new_voice(job")
     assert "not voicecheck.usable(cached)" in rv, "a weak or rough candidate judged before on these clips is skipped"
+    assert "skipped[0] += 1" in rv and "+ skipped[0]" in rv, "the all-wrong end can say 'None of the 0 voices'"
+    assert "The one shared voice of {person} didn't sound like them" in rv and "None of the {n} shared voices of {person}" in rv
+    assert "a shared voice that sounds {like} {person}. One trained here" in rv and "({good[0]['score']:.2f})" not in rv.split('"summary"')[1][:300], "a score in the basic view's note"
+    # the Train switch never trains past a voice of theirs that's here (Q): plan, run and resolve agree; the plan's own
+    # "train a better one" (voice_choice train) still does, and a paused training resumes as one
+    from undercover.frontman import api as FA, oneshot as OS
+    assert "prefer_train and cands and not any(v.extra.get(\"trained\") for v in cands)" in rv and rv.index("prefer_train = False") < rv.index('if choice == "train":')
+    assert "prefer_train = prefer_train and not inst" in inspect.getsource(FA._auto_plan)
+    run = inspect.getsource(OS.run)
+    assert "switch = prefer_train and not n" in run and 'spec["prefer_train"], spec["voice_choice"] = True, "train"' in run
+    assert '"voice_choice": spec.get("voice_choice")' in inspect.getsource(OS)
     return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good; all wrong: a plain end with next"
 
 
@@ -4440,6 +4452,9 @@ def u_oneshot_path():
             o = plan(False)
             v = o["voice"]
             assert (v["path"], v["can_download"], v["download_s"], v["train_s"], o["total_s"]) == ("download", True, 420, 10120, 420), (v, o.get("total_s"))
+            found.extend([SimpleNamespace(name=f"Plankton {i}", repo=f"a/{i}", file=f"{i}.zip") for i in (3, 4)])
+            assert plan(False)["voice"]["download_s"] == 420, "4 found: the time counts all 4, not the usual 2 (it stops at the first good)"
+            del found[2:]
             assert o["cover_s"] == 120, "the cover alone (the voice row's own time is the path's minus it)"
             o = plan(True)   # Train switched on: it trains, and the switch still says the download's time
             v = o["voice"]
@@ -6509,7 +6524,7 @@ def u_rcfix7():
     assert 'out["train_s"] = round(service.train_estimate_s(person) + oneshot.cover_eta("", here)["high"])' in inspect.getsource(FA._auto_plan)
     assert "if (p.train_s != null) return etaWords({ low: p.train_s, high: p.train_s });" in (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
     run = inspect.getsource(oneshot.run)
-    assert 'trains = prefer_train or voice_choice == "train" or not (n or online)' in run
+    assert 'trains = switch or voice_choice == "train" or not (n or online)' in run
     assert 'job.after_eta_s = plan.get("cover_s", 60.0) + 60.0' in run
     # the job's countdown during the song step: past runs say a voice step takes 5 min (quick checks); this one-shot's
     # own estimate says 2 hours of training, and that's what the countdown carries
@@ -6898,7 +6913,7 @@ def u_rcpreview():
     assert 'if os.environ.get("UNDERCOVER_NO_BACKFILL"):' in st and "jobs.JOBS.pop(j.id, None)" in st
     assert '"UNDERCOVER_NO_BACKFILL": "1"' in inspect.getsource(sys.modules[__name__])
     assert 'pack["ready"] = _pack_ready(' in inspect.getsource(VP.key) and "bool(pack_ready(" in inspect.getsource(VP._pack_ready) and "wait=20.0)" in inspect.getsource(srv.Handler._voice_upload)
-    assert 'out["check_s"] = round(service.check_estimate_s(person, len(cands))' in inspect.getsource(FA._auto_plan)
+    assert 'out["check_s"] = round(service.check_estimate_s(person, n_est)' in inspect.getsource(FA._auto_plan)
     page = {f: (web / f).read_text(encoding="utf-8") for f in ("app.js", "oneshot.js", "speakeasy.js", "doubleagent.js")}
     assert "const chk = p.check_s != null ? etaWords" in page["oneshot.js"]
     # the ▶: one player, in the five lists, never picking the card it sits on
@@ -8435,7 +8450,7 @@ def u_paused():
             import inspect
             from undercover.frontman import oneshot
             src = inspect.getsource(oneshot.run)
-            assert 'spec["song_url"]' in src and 'spec["prefer_train"] = True' in src
+            assert 'spec["song_url"]' in src and 'spec["prefer_train"], spec["voice_choice"] = True, "train"' in src
         finally:
             worklist.PAUSABLE.discard("zz-smoke")
             jobs.PORT, worklist._STATE = old_port, old_state

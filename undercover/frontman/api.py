@@ -473,6 +473,7 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
     else:
         # the last check couldn't be done on these clips (rc-polish1): not offered again as it was; with no voice of
         # theirs here the plan trains, and says why and how a check can work (adding clips)
+        prefer_train = prefer_train and not inst   # (the switch only passes a download, never a voice that's here: Q)
         failed = None if prefer_train else service.check_failed(person)
         # (looked up with Train switched on too: the switch says the download's own time, one click back)
         found = [] if (failed and not inst) else service.online_for(person)
@@ -509,7 +510,8 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
                                                      failed=failed)
     if voice["how"] == "check":   # the check's own time from the work it'll do, then the cover (IA pass 13: "a few minutes")
         try:
-            out["check_s"] = round(service.check_estimate_s(person, len(cands)) + oneshot.cover_eta("", here)["high"])
+            n_est = len(community) + min(len([k for k in cands if k not in {v.name for v in community}]), service.ONLINE_TYPICAL)
+            out["check_s"] = round(service.check_estimate_s(person, n_est) + oneshot.cover_eta("", here)["high"])
         except Exception:   # noqa: BLE001 - the page says "a few minutes", as before
             pass
     if voice["how"] != "installed" and not demo:
@@ -531,7 +533,8 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         voice["download_s"] = out.get("check_s")
         if voice["download_s"] is None and others:   # (Train switched on: the download path's time all the same)
             try:
-                voice["download_s"] = round(service.check_estimate_s(person, others) + oneshot.cover_eta("", here)["high"])
+                n_est = len(inst) + min(len(found), service.ONLINE_TYPICAL)
+                voice["download_s"] = round(service.check_estimate_s(person, n_est) + oneshot.cover_eta("", here)["high"])
             except Exception:   # noqa: BLE001 - the switch then says no time
                 pass
         voice["train_s"] = out.get("train_s")
