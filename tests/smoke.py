@@ -10576,20 +10576,30 @@ def u_duets():
     def inst(person):
         key = "-".join(person.lower().replace("&", "and").split())
         return [SimpleNamespace(name=n) for n, who in vs.items() if who == person.lower().strip() or n.startswith(key + "-")]
-    OS.installed_for = inst
+    real_listed = V.listed_voices
+    OS.installed_for, V.listed_voices = inst, (lambda: [])   # (never the real library: names alone decide here)
     try:
         for text in ("Michael Jackson and Barry White", "Michael Jackson with Barry White", "a duet of Michael Jackson & Barry White",
                      "Michael Jackson and Barry White duet"):
             assert OS.split_duet(text) == {"person": "Michael Jackson", "with": "Barry White", "voice": "barry-white-uc"}, text
         assert OS.split_duet("Michael Jackson and Prince") == {"person": "Michael Jackson", "with": "Prince", "voice": None}
-        assert OS.split_duet("Simon and Garfunkel") is None and OS.split_duet("Hall and Oates") is None
-        # neither here: two singers only as two full names, never a band's ("the ...", a list with commas, one-word names)
-        assert OS.split_duet("Daryl Hall and John Oates") == {"person": "Daryl Hall", "with": "John Oates", "voice": None}
-        for band in ("Glenn Miller and His Orchestra", "Tom Petty and the Heartbreakers", "Peter, Paul and Mary", "Earth, Wind and Fire", "Sly and the Family Stone", "Mumford & Sons"):
-            assert OS.split_duet(band) is None, band
+        assert OS.split_duet("Simon and Garfunkel") is None and OS.split_duet("Simon and Garfunkel", by_only=True) is None
+        # after "as", neither here: always two singers (user 2026-11-10, "Pink Pony Club as Plankton and Spongebob" trained
+        # one voice of both), one-word names too; a list with commas stays one act (a duet is two)
+        assert OS.split_duet("Plankton and Spongebob") == {"person": "Plankton", "with": "Spongebob", "voice": None}
+        assert OS.split_duet("Hall and Oates") == {"person": "Hall", "with": "Oates", "voice": None}
+        assert OS.split_duet("Tom Petty and the Heartbreakers") == {"person": "Tom Petty", "with": "the Heartbreakers", "voice": None}
+        assert OS.split_duet("Peter, Paul and Mary") is None and OS.split_duet("Earth, Wind and Fire") is None
+        # "<song> by <name>" (no "as"): may be the artist, so two singers only as two full names, never a band's
+        assert OS.split_duet("Daryl Hall and John Oates", by_only=True) == {"person": "Daryl Hall", "with": "John Oates", "voice": None}
+        for band in ("Hall and Oates", "Glenn Miller and His Orchestra", "Tom Petty and the Heartbreakers", "Peter, Paul and Mary", "Earth, Wind and Fire", "Sly and the Family Stone", "Mumford & Sons"):
+            assert OS.split_duet(band, by_only=True) is None, band
+        # the whole name one voice by its display name alone (any case): that voice, not two singers
+        V.listed_voices = lambda: [SimpleNamespace(name="pas-v2", display="Plankton And SpongeBob", extra={})]
+        assert OS.split_duet("Plankton and Spongebob") is None
         assert OS.split_duet("Michael Jackson") is None and OS.split_duet("Michael Jackson and Michael Jackson") is None
     finally:
-        OS.installed_for = real_inst
+        OS.installed_for, V.listed_voices = real_inst, real_listed
     assert OS.parse_request("Hello by Adele as Michael Jackson and Barry White")["person"] == "Michael Jackson and Barry White"
     from undercover.frontman.pipeline import CoverOptions
     handed = OS.cover_options_of(CoverOptions(voice="a", duet_voice="b", duet_plan=[[0.0, 9.0, "A"]]))
@@ -11125,6 +11135,13 @@ def u_duet_oneshot_names():
             q = plan_of("Hold On as Barry White and Prince")
             assert q["duet"]["voice"] is None and q["duet"]["alone"] == ("Prince isn't one of your voices yet, so Barry White sings it alone. "
                                                                            "Get their voice in DoubleAgent, then ask again."), q
+            vs.update({"plankton-uc": "Plankton", "spongebob-uc": "Spongebob"})   # both here: a duet of the two
+            d = plan_of("Pink Pony Club as Plankton and Spongebob")
+            assert d["person"] == "Plankton" and d["voice"]["name"] == "plankton-uc" and d["duet"]["voice"] == "spongebob-uc", d
+            assert "alone" not in d["duet"], d
+            vs["plankton-and-spongebob-uc"] = "Plankton and Spongebob"   # a voice of that whole name: that one voice
+            w = plan_of("Pink Pony Club as Plankton and Spongebob")
+            assert w["person"] == "Plankton and Spongebob" and w["voice"]["name"] == "plankton-and-spongebob-uc" and "duet" not in w, w
     finally:
         service.installed_for, OS.installed_for, service.voice_quality, V.get_voice, A.choices_for, A.recall, service.online_for = keep
     # the page: the plan's rows, the voice step and the done line, run in headless Chrome
@@ -11164,8 +11181,17 @@ want("done, same voice", doneLine({song: {title: "x"}, voice: {...bw, name: "mic
     try:
         with isolated_data():
             p = plan_of(ex)
+            r = plan_of("Pink Pony Club as Plankton and Spongebob")
+            g = plan_of("Rich Girl by Daryl Hall and John Oates")
         assert p["person"] == "Barry White" and p["artist"] == "Adele" and p["voice"]["how"] == "train" and p["voice"]["display"] == "Barry White", p
-        assert p["duet"]["with"] == "Michael Jackson" and p["duet"]["alone"].startswith("Michael Jackson isn't one of your voices yet, so Barry White sings it alone."), p
+        assert p["duet"]["with"] == "Michael Jackson" and p["duet"]["alone"].startswith("Neither Barry White nor Michael Jackson is one of your voices yet. Barry White comes first"), p
+        # the user's sentence on a new install: a duet of two singers, which comes first said before anything starts
+        assert r["person"] == "Plankton" and r["voice"]["how"] == "train" and r["voice"]["display"] == "Plankton", r
+        assert r["duet"]["with"] == "Spongebob" and r["duet"]["voice"] is None, r
+        assert r["duet"]["alone"] == ("Neither Plankton nor Spongebob is one of your voices yet. Plankton comes first and sings it "
+                                      "alone; then get Spongebob's voice in DoubleAgent and ask again for the duet."), r
+        # "<song> by <artist>" with no "as" is untouched: the song by its artist, the voice question said as before
+        assert g["song"] == "Rich Girl" and g["artist"] is None and "I read “by Daryl Hall and John Oates” as the voice." in g["note"], g
     finally:
         service.installed_for, OS.installed_for, service.online_for, service.check_failed, service.subject_of, A.settle, A.choices_for, A.recall = keep
     return "the cover's own key; both names in the say line; the alone line; a duet of two new voices; " + (

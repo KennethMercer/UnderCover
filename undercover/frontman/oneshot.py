@@ -104,22 +104,36 @@ def parse_request(text: str) -> dict:
 _DUET_JOIN = re.compile(r"\s+(?:and|&|with)\s+", re.I)
 
 
-def split_duet(person: str) -> dict | None:
+def _one_voice(p: str) -> bool:
+    """The whole "A and B" is already one voice in the library: its name (or a name built from it) or its display name,
+    matched without case ("Simon and Garfunkel" trained as one act)."""
+    from ..core.voices import display_name, listed_voices, slug
+    key = slug(p)
+    if any(v.name == key or v.name.startswith(key + "-") for v in installed_for(p) or []):
+        return True
+    try:
+        return any(v.name == key or display_name(v).strip().lower() == p.strip().lower() for v in listed_voices())
+    except Exception:   # noqa: BLE001 - an unreadable library: the names alone decide
+        return False
+
+
+def split_duet(person: str, by_only: bool = False) -> dict | None:
     """"<song> as <one singer> and <another>" (also "with", "&", "a duet of ..."): two singers taking turns, in the order
-    written (1.2, duets.py). Only when the second one is a voice here, or the first is and the second isn't (then the
-    first sings alone, said plainly); never when the whole name is one voice ("Simon and Garfunkel"). Two names neither of
-    which is here are two singers only when each is a full name and the second isn't "the ..." or "his ..." ("Barry
-    White and Michael Jackson" on a new install: the first is made, the second said to need its voice); otherwise they're
-    a band's name ("Hall and Oates", "Tom
-    Petty and the Heartbreakers", "Peter, Paul and Mary"). -> {person, with, voice (the second's, or None)} or None."""
+    written (1.2, duets.py), never one voice trained from clips of two people (user, 2026-11-10: "Pink Pony Club as
+    Plankton and Spongebob" on a new install planned one voice called "Plankton and Spongebob"). After "as" (or "sung
+    by", "... sings"), "A and B" is always two singers, here or not; the one exception is a whole name that is already
+    one voice here ("Simon and Garfunkel" in the library). A list with commas ("Peter, Paul and Mary") stays one act: a
+    duet is two. by_only ("<song> by <name>", no "as"): the name may be the song's artist, so the old reading holds: two
+    singers when one is a voice here, or when neither is but each is a full name and the second isn't "the ..." or
+    "his ..." ("Hall and Oates", "Tom Petty and the Heartbreakers" stay one name).
+    -> {person, with, voice (the second's, or None)} or None."""
     from ..core.voices import slug
     p = re.sub(r"^(?:an?\s+)?duet\s+(?:of|by|between|with)?\s*", "", (person or "").strip(), flags=re.I)
     p = re.sub(r"\s+(?:as\s+)?(?:an?\s+)?duet$", "", p, flags=re.I)
     parts = [x.strip(" \"'") for x in _DUET_JOIN.split(p, maxsplit=1)]
     if len(parts) != 2 or not all(parts):
         return None
-    key = slug(p)
-    if any(v.name == key or v.name.startswith(key + "-") for v in installed_for(p) or []):
+    if _one_voice(p):
         return None   # the whole name is one voice
     a, b = parts
     if slug(a) == slug(b):   # the same name twice is one singer
@@ -127,8 +141,11 @@ def split_duet(person: str) -> dict | None:
     va, vb = installed_for(a) or [], installed_for(b) or []
     vb = [v for v in vb if not va or v.name != va[0].name]
     full = lambda n: len(n.split()) >= 2 and "," not in n   # (a first and last name; a list with commas is a band's)
-    if not (va or vb) and not (full(a) and full(b) and not re.match(r"(?:the|his|her|their)\s", b, re.I)):
-        return None
+    if not (va or vb):
+        if "," in a or "," in b:
+            return None
+        if by_only and not (full(a) and full(b) and not re.match(r"(?:the|his|her|their)\s", b, re.I)):
+            return None
     return {"person": a, "with": b, "voice": vb[0].name if vb else None}
 
 
@@ -302,7 +319,7 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
 
     req = ambiguity.settle(parse_request(text))
     title_q, person, style, artist = req["song"], req["person"], req["style"], req["artist"]
-    duet = split_duet(person)   # "... as A and B": A as usual, B a voice here taking turns (duets.py)
+    duet = split_duet(person, req["by_only"])   # "... as A and B": A as usual, B taking turns (duets.py)
     if duet:
         person = duet["person"]
     search_q = f"{title_q} {artist}" if artist else title_q
@@ -696,10 +713,15 @@ def duet_settings(plan: dict, used: dict, notes: list) -> None:
     plan.pop("settings_fit", None)   # (the first voice's alone: no octave pick between two of its fits on a duet)
 
 
-def duet_alone(with_: str, voice: str | None, first: str) -> str:
-    """Why a duet asked for is sung by one voice: the second isn't a voice here, or it's the same voice as the first."""
-    return (f"{with_} is the same voice as {first} here, so {first} sings it alone." if voice else
-            f"{with_} isn't one of your voices yet, so {first} sings it alone. Get their voice in DoubleAgent, then ask again.")
+def duet_alone(with_: str, voice: str | None, first: str, first_new: bool = False) -> str:
+    """Why a duet asked for is sung by one voice: the second isn't a voice here, or it's the same voice as the first.
+    first_new: neither singer is a voice here yet, so the plan says which comes first (one voice per one-shot)."""
+    if voice:
+        return f"{with_} is the same voice as {first} here, so {first} sings it alone."
+    if first_new:
+        return (f"Neither {first} nor {with_} is one of your voices yet. {first} comes first and sings it alone; "
+                f"then get {with_}'s voice in DoubleAgent and ask again for the duet.")
+    return f"{with_} isn't one of your voices yet, so {first} sings it alone. Get their voice in DoubleAgent, then ask again."
 
 
 VOICE_CHOICE = re.compile(r"check|train|use:[a-z0-9][a-z0-9-]*")

@@ -456,7 +456,7 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         return h._error(str(e))
     song, person, artist = req["song"], req["person"], req["artist"]
     asked = person   # the voices as written ("Barry White and Michael Jackson"): what the plan's notes say back
-    duet = oneshot.split_duet(person)   # "... as A and B" (duets.py): A as below, B a voice here
+    duet = oneshot.split_duet(person, req["by_only"])   # "... as A and B" (duets.py): A as below, B taking turns
     if duet:
         person = duet["person"]
     inst = service.installed_for(person)
@@ -490,7 +490,8 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         out["duet"] = {"with": duet["with"], "voice": duet["voice"], "way": DUET_DEFAULT,
                        "display": display_name(get_voice(duet["voice"])) if duet["voice"] else duet["with"]}
         if not duet["voice"] or duet["voice"] == voice["name"]:   # one voice sings it: said before anything starts
-            out["duet"]["alone"] = oneshot.duet_alone(duet["with"], duet["voice"], voice.get("display") or person)
+            out["duet"]["alone"] = oneshot.duet_alone(duet["with"], duet["voice"], voice.get("display") or person,
+                                                      first_new=not inst and not demo)   # (neither here: which comes first)
     sample = None if req["style"] else oneshot.sample_song(song, artist)   # the first run's song, on the desk
     here = (path("uploads_dir") / sample["file"]) if sample else None if req["style"] else oneshot.library_song(song, artist)
     if sample:
