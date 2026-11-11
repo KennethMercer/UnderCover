@@ -763,7 +763,10 @@ no service; its CLI pipe is named after its state folder and a random key kept t
 two copies on one PC never share a daemon; one this folder left running is ended at the next start) whose Funnel points only at a dedicated listener on 127.0.0.1 (7870-7879). Never plain port forwarding, and
 never the PC's own listener. Windows-only for now (`platform.supports("away")`). A release can ship without the link's setup (`tailnet.OFFERED`; off in 1.2, on from 1.2.1 after a live test, the user's
 call): no Set up, no tray item, the link never starts and Forget never starts the daemon; a PC that had it on keeps its home-Wi-Fi phones and is told once
-(web/whatsnew.js). Set up, on the PC, is the switch: it
+(web/whatsnew.js). The public link needs a Tailscale account of its own (`tailnet.peers`, `shared`): while any other device is on
+it, even one that's off, the node is held off the tailnet (`down`, shields up, nothing published) until Check again finds it alone;
+Funnel's own ingress peers aren't devices (an ingress tag and the ingress look together, as seen live), and the account is looked
+at with shields up. The link counts as ready only when Funnel proxies to the away listener. Set up, on the PC, is the switch: it
 fetches the piece, then waits for Tailscale's sign-in and its one approval (`/api/phone`'s `phase`, with the two links,
 which never reach a phone). Turn off the phone link resets Funnel and stops the daemon, so nothing reaches the PC from a
 phone. Private (Deep Cover, `phone.away_private`): Serve instead of Funnel, to the same listener and name, so only
