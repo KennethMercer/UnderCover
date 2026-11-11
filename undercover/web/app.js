@@ -74,7 +74,17 @@ function setDeep(on) {
   const first = $("#deep-first");
   if (first) { if (on && !store.get("uc-deep-seen", false)) first.hidden = false; else first.hidden = true; }
   $("#set-deep")?.setAttribute("aria-checked", on);   // the switch in SafeHouse's Settings room
+  if (typeof findRun === "function") findRun();   // Find a setting shows (or only counts) Deep Cover's rows (findset.js)
+  if (typeof jfNotify === "function") jfNotify();   // the strip and Running show (or stop showing) the app's own housekeeping (jobs.js)
+  sayStartAgain();
 }
+// How UnderCover is started again, said wherever it stops or can't be reached: an installed copy from the Start menu; a source
+// checkout's scripts\UnderCover.bat only in Deep Cover (/api/status's `launcher`, kept on body[data-launcher])
+function startAgain(tail = "") {
+  const bat = document.body.dataset.launcher === "bat" && document.body.classList.contains("deep");
+  return `Start it again ${bat ? "with scripts\\UnderCover.bat" : "from the Start menu"}${tail}.`;
+}
+function sayStartAgain() { const el = $("#sys-quit-say"); if (el) el.textContent = `Quit stops it on this PC. ${startAgain()}`; }
 setDeep(!!store.get("uc-deep", false));
 $("#deep-toggle")?.addEventListener("click", () => setDeep(!document.body.classList.contains("deep")));
 $("#deep-first-ok")?.addEventListener("click", () => { store.set("uc-deep-seen", true); $("#deep-first").hidden = true; });
@@ -123,7 +133,7 @@ async function api(path, opts = {}) {
   if (opts.json !== undefined) { init.method = init.method || "POST"; init.body = JSON.stringify(opts.json); init.headers["Content-Type"] = "application/json"; }
   let r;
   try { r = await fetch(path, init); }
-  catch (e) { throw new Error("Lost contact with UnderCover. Is the UnderCover window still open? Start it again with UnderCover.bat."); }
+  catch (e) { throw new Error(`Lost contact with UnderCover. Is it still running? If not, ${startAgain().replace(/^S/, "s")}`); }
   if (r.status === 401) { location.replace("/pair"); throw new Error("This phone isn't paired any more."); }   // only phones get 401 (phase 11)
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.error || `Request failed (${r.status}).`), { status: r.status, data });   // the body rides along (a 409 can say more)
@@ -132,6 +142,15 @@ async function api(path, opts = {}) {
 // action: optional { label, run } shown as a button in the banner; info: accent stripe instead of red
 // No command lines in the page (IA P8-7): "... Search for one with: python -m undercover.core.voices search x" is for developers, so the sentence goes.
 const plainMsg = m => String(m ?? "").replace(/\s*(?:Search for one with|Run|Try|Use):?\s*(?:python|py|pip)\s+-m\s.*$/i, "").trim();
+// A cover's notes when it's done (IA pass 15 S1: a duet's six, numbers and all, in a banner gone in 15 s). Deep Cover: every one. Basic:
+// the plain ones, two at most, and where the rest are; the fit and who-sings-when lines (numbers) stay in Deep Cover and under Notes
+const NOTE_DEEP = /^(Fit for two|Fit to voice|Duet):/;
+function coverNotes(notes) {
+  notes = notes.filter(n => typeof n === "string" && n.trim());
+  if (document.body.classList.contains("deep")) return notes.join(" ");
+  const plain = notes.filter(n => !NOTE_DEEP.test(n));
+  return plain.slice(0, 2).join(" ") + (plain.length > 2 ? " More under this cover's Notes, in SafeHouse." : "");
+}
 function showError(msg, title = "Something went wrong", action = null, info = false) {
   msg = plainMsg(msg);
   if (/^One is already waiting/.test(msg || "")) title = "One is already waiting";   // a retrained voice waits to be heard first
@@ -205,9 +224,10 @@ async function pollStatus() {
     document.body.dataset.client = s.client || "pc";   // "phone": a paired phone (phase 11); [data-pc] controls hide
     if (typeof phoneApp === "function") phoneApp(s);   // 1.2: the away app's service worker and its alerts (phonealerts.js)
     $("#ph-move").hidden = !s.move;   // 1.2.1: a phone from before, on the home Wi-Fi ("ready": Switch; "waiting": the PC's step)
-    if (s.move) { $("#ph-move-say").textContent = s.move === "ready" ? "UnderCover has a new link for this phone." : "Your PC needs one step to keep this phone connected."; $("#ph-move-go").hidden = s.move !== "ready"; }
-    if (s.device) $("#set-phone-me").textContent = `This phone is connected as ${s.device}. Your phone is managed on the PC.`;
+    if (s.move) { $("#ph-move-say").textContent = s.move === "ready" ? "UnderCover has a new link for this phone." : "On the PC, set up Your phone in SafeHouse's Settings to keep this phone connected."; $("#ph-move-go").hidden = s.move !== "ready"; }
+    if (s.device) $("#set-phone-me").textContent = `This phone is connected as ${s.device}. Phones are added and removed on the PC.`;
     sysStatus(s);
+    if (s.launcher && document.body.dataset.launcher !== s.launcher) { document.body.dataset.launcher = s.launcher; sayStartAgain(); }
     if (typeof renderLowProfile === "function") renderLowProfile(s.low_profile, s);
     if (typeof tourStatus === "function") tourStatus(s.tour);   // the First assignment's tour: a fresh install's first visit to FrontMan (firstrun.js)   // the top bar's Low profile (lowprofile.js; hidden until the backend has it)
     if (typeof firstReady === "function") firstReady(s);   // the first start's download in the one-shot card (oneshot.js)
@@ -280,7 +300,7 @@ async function restartServer(now = false) {
     }
     // A server from before this feature has no restart endpoint (404); anything else (e.g. busy) is explained by e.message.
     const old = /not found/i.test(e.message);
-    showError(old ? "This copy of UnderCover is too old to restart itself. Start it again with UnderCover.bat or the desktop shortcut." : e.message,
+    showError(old ? `This copy of UnderCover is too old to restart itself. ${startAgain()}` : e.message,
               "Couldn't restart", old ? null : { label: "Try again", run: () => restartServer() }, !old);
     return;
   }
@@ -298,8 +318,7 @@ async function restartServer(now = false) {
       if (s.started && s.started !== before) { location.reload(); return; }
     } catch (e) { /* down or timed out while it restarts */ }
   }
-  showError("UnderCover didn't come back after restarting. Start it again with UnderCover.bat or the desktop shortcut. " +
-            "If that fails, logs/server.log has the details.", "Restart failed");
+  showError(`UnderCover didn't come back after restarting. ${startAgain()} If that fails, logs/server.log has the details.`, "Restart failed");
 }
 // Look (SafeHouse's Settings room): follow Windows (the default), or always dark / light. uc-theme = "system" | "dark" | "light",
 // read before first paint by the script in index.html's head
@@ -382,7 +401,7 @@ async function installFile(file) {
     await loadVoices(data.voice);
   } catch (e) {
     $("#online-h").hidden = $("#online").hidden = true;
-    showError(e.message, "That voice couldn't be installed");
+    showError(e instanceof TypeError ? await uploadLost(e.message) : e.message, "That voice couldn't be installed");   // (TypeError: the connection dropped)
   }
 }
 
@@ -409,8 +428,15 @@ function presep() {
     });
   }).catch(() => {});
 }
+// An upload the PC refused before reading it (a Storage move runs) can arrive as a dropped connection instead of its
+// sentence: ask the status, and say the move when that's what it is. -> the message to show
+async function uploadLost(fallback) {
+  try { if ((await api("/api/status")).moving) return "UnderCover's files are being moved (SafeHouse → Storage). Try again when that's done."; }
+  catch (e) {}
+  return fallback;
+}
 function upload(file) {
-  if (S.job || S.osBusy) return showError("Wait for the current cover to finish (or cancel it) before loading another song.", "Busy");
+  if (S.job || S.osBusy) return showError("Wait for the current cover to finish (or cancel it) before loading another song.", "One cover at a time");
   setDrop("uploading");
   $("#up-name").textContent = file.name; $("#up-pct").textContent = "0%"; $("#up-bar").style.width = "0%";
   $("#up-note").textContent = "Loading…";
@@ -423,11 +449,11 @@ function upload(file) {
     if (xhr.status !== 200) { setDrop(S.song ? "loaded" : "empty"); return showError(data.error || "The upload failed.", "Couldn't load that song"); }
     S.song = data; store.set("uc-song", data.id); renderSong(); refreshEstimate(); presep();
   };
-  xhr.onerror = () => { setDrop(S.song ? "loaded" : "empty"); showError("Lost contact with UnderCover while uploading. Is its window still open?", "Couldn't load that song"); };
+  xhr.onerror = async () => { setDrop(S.song ? "loaded" : "empty"); showError(await uploadLost("Lost contact with UnderCover while uploading. Is its window still open?"), "Couldn't load that song"); };
   xhr.send(file);
 }
 // The build path (Song / Voice / Convert) is a section of the one-shot card (consult 1): open while something is on its desk, a song loaded or a
-// voice picked by hand, and closed by itself when the desk is empty; "or set it up yourself" opens it by hand. No memory: a first visit is empty.
+// voice picked by hand, and closed by itself when the desk is empty; "Set it up yourself" (the one-shot's line) opens it by hand. No memory: a first visit is empty.
 function syncBuild() {
   const build = $("#build"), tog = $("#build-toggle"); if (!build) return;
   const desk = !!S.song || S.deskVoice;
@@ -436,7 +462,7 @@ function syncBuild() {
   const open = S.buildOpen != null ? S.buildOpen : desk;
   build.hidden = !open;
   if (open) drawSongWave();   // its waveform gets its width now (the ResizeObserver needs a painted frame)
-  tog.setAttribute("aria-expanded", open); tog.innerHTML = open ? "set it up yourself &#9662;" : "or set it up yourself &#8250;";
+  tog.setAttribute("aria-expanded", open); tog.innerHTML = open ? "Set it up yourself &#9662;" : "Set it up yourself &#8250;";
 }
 $("#build-toggle")?.addEventListener("click", () => { S.buildOpen = $("#build").hidden; syncBuild(); if (!$("#build").hidden) $("#build").scrollIntoView({ block: "nearest", behavior: "smooth" }); });
 function renderSong() {
@@ -650,6 +676,7 @@ $("#backing_voice").addEventListener("change", e => { S.opts.backing_voice = e.t
 // A duet (1.2): a second singer takes turns with the voice (frontman/duets.py), shared one of two ways. Never the lead
 // itself, and only a voice that's installed.
 // (Line by line stays hidden until it passes the ear; I'll choose waits for its editor)
+const DUET_WAY_ONE = { turns: "They take turns.", lines: "They take a line each." };   // the way, said when it's the only one shown
 const DUET_WAYS = { turns: "One takes the verses and the other the choruses, by whose range suits them.", lines: "A line each, changing only where the singer breathes." };
 const DUET_BACKINGS = { singers: "Under each line, the backing is sung by whoever has the lead there.", other: "The backing goes to whoever isn't on the lead, one backing phrase at a time.",
                         original: "The song's own backing singers stay." };
@@ -670,12 +697,15 @@ function renderDuet() {
   $("#fm-duet-box").classList.toggle("two", !!duet);
   $("#fm-duet-q").textContent = duet ? "Singing it" : "Sing it with someone?";
   $("#fm-duet-add").hidden = !!duet;
-  $("#fm-duet-chips").innerHTML = duet && S.voice ? `<span class="vchip a"><span class="av">${vinitial(S.voice)}</span>${vname(S.voice)}<small>lead</small></span>
+  $("#fm-duet-chips").innerHTML = duet && S.voice ? `<span class="vchip a"><span class="av">${vinitial(S.voice)}</span>${vname(S.voice)}</span>
     <span class="vchip b"><span class="av">${vinitial(duet)}</span>${vname(duet)}<button class="x" id="fm-duet-x" type="button" aria-label="Just one singer" title="Just one singer">×</button></span>` : "";
   duetPick(!duet && !$("#fm-duet").hidden);
   const shown = $$("#fm-duet-way button").filter(b => !b.hidden && !b.disabled).map(b => b.dataset.v);   // (a hidden way isn't kept from before)
   const way = shown.includes(S.opts.duet_way) ? S.opts.duet_way : shown.includes(S.defaults.duet_way) ? S.defaults.duet_way : shown[0];
   if (S.opts.duet_voice) S.opts.duet_way = way;
+  // one way to share it: said as a sentence, not a lone pill to press (Internal Affairs D6); the question comes back with a second way
+  $("#fm-duet-way").hidden = shown.length < 2;
+  $("#fm-duet-way-l").textContent = shown.length < 2 ? DUET_WAY_ONE[way] || DUET_WAY_ONE.turns : "How do they share it?";
   $("#fm-duet-way-box").hidden = !S.opts.duet_voice;
   $$("#fm-duet-way button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === way)));
   const own = v => typeof v === "string" && Object.prototype.hasOwnProperty.call(DUET_BACKINGS, v);   // (a stored value is only data)
@@ -757,7 +787,7 @@ function summary() {
   previewSync();
   $("#adv-sum").textContent = `${o.fit ? "pitch fit to the voice" : pitchText(o)} · likeness ${(+(o.index_ratio ?? 0)).toFixed(2)} · ${o.quality || "high"} quality` +
     (o.duet_voice ? ` · ${duetBackSaid(o.duet_backing)}`
-      : o.backing_voice ? ` · backing by ${voiceDisplay(o.backing_voice)}` : o.karaoke ? " · lead only" : "") + (o.dereverb ? " · de-reverb" : "") + (+o.reverb ? " · reverb" : "") + ` · ${(o.format || "mp3").toUpperCase()}`;
+      : o.backing_voice ? (o.backing_voice === S.voice ? " · lead + backing converted" : ` · backing by ${voiceDisplay(o.backing_voice)}`) : o.karaoke ? " · lead only" : "") + (o.dereverb ? " · de-reverb" : "") + (+o.reverb ? " · reverb" : "") + ` · ${(o.format || "mp3").toUpperCase()}`;
   const ready = S.song && S.voice;
   const busy = !!S.job || !!S.osBusy;   // a one-shot cover uses the GPU queue too
   $("#convert").disabled = !ready || busy;
@@ -769,7 +799,8 @@ function summary() {
   else {
     const est = S.estimate ? ` · about ${fmtSecs(S.estimate.total)}${S.estimate.stems_cached ? " (stems cached)" : ""}` : "";
     // a backing voice carried over (Use these settings) stays on when the lead changes: it is said here, with a way to clear it, never silently (IA P9-3)
-    const bk = S.opts.backing_voice && !S.opts.duet_voice ? ` with <b>${vname(S.opts.backing_voice)}</b> on backing vocals <button class="linkbtn" type="button" id="clear-backing">Use the original singer's backing</button>` : "";
+    // (the one-shot converts the backing in the lead's own voice: said as that, not the voice twice)
+    const bk = S.opts.backing_voice && !S.opts.duet_voice ? `${S.opts.backing_voice === S.voice ? ", backing vocals too" : ` with <b>${vname(S.opts.backing_voice)}</b> on backing vocals`} <button class="linkbtn" type="button" id="clear-backing">Use the original singer's backing</button>` : "";
     const du = S.opts.duet_voice ? ` and <b>${vname(S.opts.duet_voice)}</b>, taking turns <button class="linkbtn" type="button" id="clear-duet">Just one singer</button> <span class="meta">· ${duetBackSaid(o.duet_backing)}</span>` : "";
     $("#summary").innerHTML = `<b>${esc(S.song.title)}</b> sung by <b>${vname(S.voice)}</b>${du}${bk} <span class="meta" data-deep>· ${o.fit ? "pitch fit to the voice" : pitchText(o)}</span><span class="meta">${est}</span>`;
   }
@@ -882,7 +913,8 @@ function startProgress(job, elsewhere = false) {
         // without the stream's last event (only the summary got through) the newest cover is this one
         if (elsewhere) loadHistory();
         else if (ev.result) showResult(ev.result, ev.seconds); else loadHistory().then(() => { if (ev.synthetic && HIST[0]) showResult(HIST[0]); });
-        if (ev.notes?.length) showError(ev.notes.join(" "), "Heads up", null, true);
+        const said = coverNotes(ev.notes || []);
+        if (said) showError(said, "Heads up", null, true);
         refreshEstimate();
       } else if (ev.state === "cancelled") {
         $("#progress").hidden = true;
@@ -1172,7 +1204,14 @@ function renderPreviews(list, kind, made, variants) {
 }
 
 // ------------------------------------------------------------ history
-let HIST = [];
+let HIST = [], HIST_READ = false;   // (read once: until then the tray says Loading..., or that it couldn't be read)
+// A list that couldn't be read says so, with a way to try again; it never says it's empty. what: the page's own words ("your covers")
+function couldntRead(box, what, again) {
+  if (!box) return;
+  const t = box.tagName === "SPAN" ? "span" : "p";   // (a line inside a sentence's span stays inline)
+  box.innerHTML = `<${t} class="meta couldnt">Couldn't read ${what}. <button class="linkbtn" type="button">Try again</button></${t}>`;
+  box.querySelector("button").onclick = () => { box.innerHTML = `<${t} class="meta">Loading…</${t}>`; again(); };
+}
 // Recent in a module (FrontMan's covers, SpeakEasy's speech; the user, 2026-10-26): the newest five, "Show more" opens the rest of the
 // tray's 15, "Show fewer" folds it back. Everything older is in SafeHouse.
 const RECENT_SHOW = 5, RECENT_TRAY = 15;
@@ -1180,7 +1219,8 @@ const recentMore = (id, open, total) => total > RECENT_SHOW
   ? `<button class="linkbtn recent-more" type="button" id="${id}" aria-expanded="${open}">${open ? "Show fewer" : "Show more"}</button>` : "";
 async function loadHistory() {
   let ok = true;
-  try { HIST = await api("/api/history"); } catch (e) { HIST = []; ok = false; }
+  try { HIST = await api("/api/history"); HIST_READ = true; }
+  catch (e) { if (!HIST_READ) return couldntRead($("#hist"), "your covers", loadHistory); ok = false; }   // (a later miss keeps the tray as it was)
   const mine = S.result && HIST.find(x => x.id === S.result.id);
   if (mine) { S.result.kept = mine.kept; renderKeep(); $("#result-h").textContent = coverName(S.result); }
   else if (ok && S.result) { stopAll(); $("#result").hidden = true; S.result = null; }   // it rolled off the tray (or was deleted)
@@ -1189,7 +1229,7 @@ async function loadHistory() {
 }
 function renderHistory() {
   const box = $("#hist");
-  if (!HIST.length) { box.innerHTML = `<p class="meta">Your covers will appear here.</p>`; return; }
+  if (!HIST.length) { if (HIST_READ) box.innerHTML = `<p class="meta">Your covers will appear here.</p>`; return; }   // (empty only once it's read)
   const nowPlaying = !active().paused ? playingHist : null;
   box.innerHTML = HIST.slice(0, S.histAll ? RECENT_TRAY : RECENT_SHOW).map(h => {
     const o = h.options || {};

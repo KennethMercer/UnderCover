@@ -27,6 +27,7 @@ function showRoom(room) {
   if (room === "storage") loadStorage();
   if (room === "system") loadDoctor();
   if (room === "settings") loadPhone();
+  if (typeof findPlace === "function") findPlace();   // the one Find a setting box moves to this room, keeping what's typed (findset.js)
 }
 // on a phone the row scrolls: keep the open room in sight, again whenever a tab changes width (the font arriving, a count)
 function roomInSight() {
@@ -113,7 +114,7 @@ function renderAddons() {
   const show = FILTERS.find(f => f[0] === R.filter)?.[2] || (() => true);
   const rows = list.filter(show);
   $("#ad-list").innerHTML = rows.length ? rows.map(a => `
-    <article class="addon${a.optional ? " optional" : ""}" data-id="${a.id}">
+    <article class="addon${a.optional ? " optional" : ""}" data-id="${esc(a.id)}">
       <div style="display:grid;gap:6px;min-width:0">
         <div class="row"><h4>${esc(a.name)}</h4>${licenceChip(a)}</div>
         <p class="what">${esc(a.adds)}</p>
@@ -157,6 +158,7 @@ function renderAddons() {
     catch (e) { c.checked = !c.checked; showError(e.message, "Couldn't switch"); }
     loadAddons();
   });
+  if (typeof findPlace === "function") findPlace();   // a search typed before the list drew still applies to it (findset.js)
 }
 
 function followInstall(id, jobId) {
@@ -188,7 +190,7 @@ const GCOL = { library: "var(--c-glib)", working: "var(--c-gwork)", models: "var
 async function loadStorage() {
   let s;
   try { s = R.storage = await api("/api/storage"); }
-  catch (e) { $("#st-places").innerHTML = `<p class="meta">${esc(e.message)}</p>`; return; }
+  catch (e) { if (!R.storage) couldntRead($("#st-places"), "where your files live", loadStorage); return; }   // (a later miss keeps what it said)
   const g = s.groups, total = Object.values(g).reduce((n, x) => n + x.size, 0) || 1;
   $("#st-stack").innerHTML = Object.entries(g).map(([k, x]) => `<i style="width:${(x.size / total * 100).toFixed(2)}%;background:${GCOL[k]}" title="${esc(x.label)} ${gb(x.size)}"></i>`).join("");
   $("#st-legend").innerHTML = Object.entries(g).map(([k, x]) => `<span><i class="sw" style="background:${GCOL[k]}"></i>${esc(x.label)} <b>${gb(x.size)}</b></span>`).join("");
@@ -350,7 +352,7 @@ async function loadDoctor() {
 function doctorRow(r) {
   const [cls, word] = DSTATE[r.state] || DSTATE.info, f = r.fix;
   const asking = f && D.ask?.id === f.id;
-  const act = !f ? "" : f.how === "offer" ? `<small class="meta">${esc(f.label)}</small>`
+  const act = !f ? "" : f.how === "offer" ? `<small class="meta">${esc(f.label)}</small>${f.detail ? `<small class="meta mono" data-deep>${esc(f.detail)}</small>` : ""}`
     : asking ? "" : `<button class="btn" type="button" data-fix="${esc(f.id)}" data-pc>${esc(f.label)}</button>`;
   return `<div class="sys" data-check="${esc(r.id)}"><span><b>${esc(r.title)}</b><small>${esc(r.say)}</small>${r.detail ? `<span class="kv2" data-deep>${esc(r.detail)}</span>` : ""}</span>
     <span class="acts"><span class="dotw ${cls}">${esc(word)}</span>${act}</span>${asking ? fixAsk(D.ask) : ""}</div>`;
@@ -456,10 +458,12 @@ setTimeout(loadDoctor, 4000);   // once after the page opens, so a problem shows
 // typed code, on request) and the phones with Remove. It checks every few seconds while something can change on its own.
 const PH = { st: null, tick: null, poll: null, seen: null, drawn: {} };
 const phoneDraw = (id, html) => { if (PH.drawn[id] === html) return false; PH.drawn[id] = html; $(`#${id}`).innerHTML = html; return true; };
-const PHONE_STEP = { fetching: "Getting the secure-link piece (about 39 MB, once).", starting: "Starting the secure link…",
-  "sign-in": "Sign in to Tailscale to give your phone a link that works anywhere. Pick a sign-in you don't use for Tailscale already. It's free, and a Google, Microsoft, Apple or GitHub account works.",
-  approve: "One more click in the same tab: approve the link.",
+const PHONE_STEP = { fetching: "Getting the secure link (about 39 MB, once).", starting: "Starting the secure link…",
+  "sign-in": "Sign in to Tailscale, the free service that carries the link. Pick a sign-in you don't use for Tailscale already (a Google, Microsoft, Apple or GitHub account works), and use that one sign-in, start to finish.",
+  approve: "One more click in that tab: approve the link.",
   shared: "This Tailscale account has other devices on it (even ones that are off), and they could reach programs on this PC while the link is on, so it's off. Sign in with an account just for UnderCover, or remove the other devices on Tailscale's site and check again." };
+// a retried error in basic view: what it means, not the driver's words (those are Deep Cover's)
+const PHONE_NET = /dial tcp|no such host|getaddrinfo|connectex|connection (?:refused|reset)|network is unreachable|i\/o timeout|timed out|TLS handshake|\bEOF\b/i;
 async function loadPhone(after) {
   if (document.body.dataset.client === "phone") return;
   try { PH.st = after || await api("/api/phone"); } catch (e) { $("#phone-step").hidden = false; $("#phone-step").textContent = e.message; return; }
@@ -468,7 +472,8 @@ async function loadPhone(after) {
 const mmss = t => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 function renderPhone() {
   const s = PH.st, p = s.pairing, ready = s.enabled && s.phase === "ready";
-  $("#set-phone-say").textContent = !s.supported ? s.why : "Use UnderCover on your phone, at home or anywhere.";
+  $("#set-phone-say").textContent = !s.supported ? s.why : "Use UnderCover from your phone, at home or away. One link works for both.";
+  $("#set-phone-row").hidden = s.offered === false && !s.enabled;   // (a release without the phone link: no setup at all)
   $("#phone-setup").hidden = s.enabled;
   $("#phone-setup").disabled = !s.supported;
   $("#phone-box").hidden = !s.enabled;
@@ -476,8 +481,12 @@ function renderPhone() {
   // the setup's step (none once ready); the error it's retrying past, or what stops the link's listener
   let say = PHONE_STEP[s.phase] || "";
   if (s.phase === "fetching" && s.progress && s.progress.total) say += ` ${Math.round(100 * s.progress.done / s.progress.total)}%`;
-  say = s.problem || (s.error ? `${say} (${s.error})`.trim() : say);
-  $("#phone-step").hidden = !say; $("#phone-step").textContent = say;
+  const retry = !s.problem && s.error ? (PHONE_NET.test(s.error) ? "No internet right now; trying again." : "Trying again.") : "";
+  say = s.problem || [say, retry].filter(Boolean).join(" ");
+  if (s.offered === false) say = s.why;   // (switched on before: its phones on the home Wi-Fi, no link)
+  const step = $("#phone-step"), deep = document.createElement("span");
+  deep.className = "kv2"; deep.dataset.deep = ""; deep.textContent = !s.problem && s.error && s.offered !== false ? ` (${s.error})` : "";
+  step.hidden = !say; step.replaceChildren(say, deep);
   const si = $("#phone-signin"), ap = $("#phone-approve");
   si.hidden = !s.auth_url; if (s.auth_url) si.href = s.auth_url;
   // the sign-in as a QR code only when asked for (a code on screen can be read by any camera or screen share)
@@ -527,10 +536,10 @@ function renderPhone() {
   const fresh = was ? known.find(d => !was.has(d.id) && !d.moving) : null;
   if (fresh) showError(`${fresh.name} is connected.`, "Phone connected", null, true);
   const drew = phoneDraw("phone-devices", known.length ? known.map(d => `
-    <div class="sys" data-device="${esc(d.id)}"><span><b>${esc(d.name)}</b>${facts([`Connected ${d.paired}`, { t: `Last seen ${d.seen}`, muted: true }])}
-      ${d.lan ? `<small class="meta">On the old home Wi-Fi address until it switches.</small>` : ""}<span class="kv2" data-deep>${esc(d.ip || "")}</span></span>
+    <div class="sys" data-device="${esc(d.id)}"><span><b>${esc(d.name)}</b>${facts([`Connected ${dayWord(d.paired)}${dateOf(d.paired) ? ", " + dateOf(d.paired).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : ""}`, { t: `Last seen ${d.seen}`, muted: true }])}
+      ${d.lan ? `<small class="meta">On its old address until it switches to the new link.</small>` : ""}<span class="kv2" data-deep>${esc(d.ip || "")}</span></span>
       <span class="acts"><button class="btn" type="button" data-revoke="${esc(d.id)}">Remove</button></span></div>`).join("")
-    : ready ? `<p class="meta">No phones yet.</p>` : "");
+    : ready ? `<p class="meta">No phones on file yet.</p>` : "");
   if (drew) $$("#phone-devices [data-revoke]").forEach(b => confirmClick(b, "Remove? Click again", async () => {
     PH.st = await api("/api/phone/revoke", { json: { id: b.dataset.revoke } }); renderPhone();
   }));
@@ -563,7 +572,7 @@ confirmClick($("#phone-off"), "Turn off? Click again", async () => { PH.st = awa
 confirmClick($("#phone-all"), "Remove all? Click again", async () => { PH.st = await api("/api/phone/revoke-all", { json: {} }); renderPhone(); });
 $("#set-away-private").onclick = async () => {   // Deep Cover: Serve on the tailnet instead of Funnel's public link
   const priv = $("#set-away-private").getAttribute("aria-checked") !== "true";
-  await phoneDo("/api/phone", { private: priv }, "Couldn't change it")();
+  await phoneDo("/api/phone", { private: priv }, "Couldn't change Private")();
 };
 confirmClick($("#away-forget"), "Forget? Click again", async () => { PH.st = await api("/api/phone/forget", { json: {} }); renderPhone(); });
 $("#phone-recheck").onclick = phoneDo("/api/phone", { recheck: true }, "Couldn't check");

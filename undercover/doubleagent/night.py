@@ -418,10 +418,12 @@ def _improve(job, item) -> dict:
     from . import project as P
     from . import sources as srcmod
     from ..core.speaker import SpeakerEmbedder
-    from .trainer import Trainer, epoch_line, export_voice
+    from .trainer import FRESH_KEYS, Trainer, epoch_line, export_voice
     push, control = worklist.pusher(job), worklist.control_for(job)
     old = get_voice(item["target"])
     proj = _project_for_item(item, create=True)
+    if proj is not None:
+        job.project = proj.name   # (said in the job list: what it writes under cache/training)
     if proj is None:
         raise ModelError(f"Couldn't find or create a training project for {item['target']}.")
     cand = f"{old.name}-next"
@@ -479,7 +481,7 @@ def _improve(job, item) -> dict:
             gate = frozen.gate_project(proj, proj.load_embeddings(), (old.extra or {}).get("f0_median"), pitch_of)
             proj.save()
             st = proj.train
-            for k in ("epoch", "best", "saves", "state", "outcome", "epochs", "planned_epochs", "init_from", "lr", "steps"):
+            for k in FRESH_KEYS:
                 st.pop(k, None)   # exported stays: the voice is still there
             kept_min = proj.kept_seconds() / 60
             old_min = float((old.extra or {}).get("train_minutes") or 0)
@@ -639,6 +641,7 @@ def _project(job, item) -> dict:
     from . import service
     from . import voicecheck
     from ..core.speaker import SpeakerEmbedder
+    job.project = item["target"]   # (said in the job list: the project it trains)
     name = service.run_project(job, item["target"], worklist.control_for(job), worklist.pusher(job))
     proj = _project_for_item(item, create=False)
     score = None

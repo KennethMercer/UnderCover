@@ -29,7 +29,6 @@ never installs anything by itself and never changes Windows or driver settings.
 import json
 import os
 import re
-import shutil
 import sys
 import threading
 import time
@@ -55,7 +54,7 @@ def log(msg: str):
     with _LOG_LOCK:
         for i in range(10):   # Windows can refuse the file for a moment (a scanner, a reader): a line is worth a retry
             try:
-                with open(path("logs_dir") / "doctor.log", "a", encoding="utf-8") as f:
+                with open(path("logs_dir") / "doctor.log", "a", encoding="utf-8", errors="backslashreplace") as f:
                     f.write(line + "\n")
                 break
             except OSError:
@@ -75,7 +74,9 @@ def _fix(id, label, how="now") -> dict:
     return {"id": id, "label": label, "how": how}
 
 
-REPAIR = _fix("repair", "Run UnderCover's setup again with -Repair", "offer")
+# What a basic user sees is the Start menu item (GUIDE and README name it so); the command line is Deep Cover's detail.
+REPAIR = dict(_fix("repair", "Repair UnderCover, in the Start menu (your files and settings stay)", "offer"),
+              detail="The same as: installer\\setup.ps1 -Repair, run from the install folder")
 
 
 # ---------------------------------------------------------------- the checks
@@ -287,23 +288,20 @@ def _part_name(part: str) -> str:
 
 
 def c_disk(ctx) -> list:
-    out, seen = [], set()
-    for key in ("uploads_dir", "output_dir", "cache_dir", "models_dir"):
-        try:
-            p = path(key)
-            drive = os.path.splitdrive(str(p))[0].upper() or "/"
-            if drive in seen:
-                continue
-            seen.add(drive)
-            free = shutil.disk_usage(p).free
-        except OSError:
-            continue
-        state = "bad" if free < 3e9 else "warn" if free < 10e9 else "ok"
-        out.append(_r(f"disk:{drive}", "files", state, f"Free space on {drive}",
-                      f"{free / 1e9:.1f} GB free." + {"bad": " Covers and training refuse to start under 3 GB: free some "
-                                                             "space (SafeHouse → Storage → Clean up).",
-                                                      "warn": " Getting low: training and separation write several GB."}.get(state, ""),
-                      str(p)))
+    """Free space on each drive UnderCover's folders are on. "Covers and training refuse" is said only for the drives
+    the jobs' own guard checks (storage.WORK_KEYS: the same function, so the two always agree)."""
+    out = []
+    # (the work's folders first: a drive's entry is a work drive whenever any work folder is on it)
+    for drive, free, p, key in storage.work_space(storage.WORK_KEYS + ("uploads_dir", "models_dir")):
+        state = "bad" if free < storage.MIN_WORK_FREE else "warn" if free < 10e9 else "ok"
+        if key in storage.WORK_KEYS:
+            say = {"bad": f" Covers and training refuse to start under {storage.MIN_WORK_FREE / 1e9:.0f} GB: free some "
+                          "space (SafeHouse → Storage → Clean up).",
+                   "warn": " Getting low: training and separation write several GB."}.get(state, "")
+        else:   # (songs or model files only: no job refuses, but new songs and model downloads fail without room)
+            say = {"bad": " New songs and model downloads need room here: free some space.",
+                   "warn": " Getting low: new songs and model downloads need room here."}.get(state, "")
+        out.append(_r(f"disk:{drive}", "files", state, f"Free space on {drive}", f"{free / 1e9:.1f} GB free.{say}", str(p)))
     return out
 
 
@@ -844,7 +842,7 @@ def fix_packages(dry_run: bool = False) -> dict:
     from . import addons
     lines, refused = package_fix_lines()
     if not lines:
-        return {"message": "Nothing to reinstall." + (f" {', '.join(refused)} need setup.ps1 -Repair." if refused else ""),
+        return {"message": "Nothing to reinstall." + (f" {', '.join(refused)} need Repair UnderCover, in the Start menu." if refused else ""),
                 "lines": [], "refused": refused}
     with tempfile.TemporaryDirectory() as d:
         req = Path(d) / "repair.txt"

@@ -13,9 +13,13 @@ cover kept the original singer there. So, per 2 s window (0.5 s steps):
 
 Plain numpy on the separated stems; the plan is in seconds, applied to the stems at their own rate with short fades.
 """
+import os
+import uuid
 from pathlib import Path
 
 import numpy as np
+
+from ..core.fsutil import guard, retry
 
 SR = 16000
 WIN, HOP = 2.0, 0.5
@@ -122,6 +126,22 @@ def _mask(ranges, n: int, sr: int) -> np.ndarray:
     return m
 
 
+def write_whole(p: Path, x: np.ndarray, sr: int, subtype: str = "PCM_24", clip: bool = True):
+    """Audio written whole or not at all: to a .part beside it, on the disk, then swapped in (a kill or a power cut mid-write
+    leaves no cut-off file that a later step would take as made; the gate's lead, written last, is the proof the rest are there)."""
+    import soundfile as sf
+    guard(p)
+    part = p.with_name(f"{p.stem}.{uuid.uuid4().hex[:8]}.part{p.suffix}")
+    try:
+        sf.write(str(part), np.clip(x, -1, 1) if clip else x, sr, subtype=subtype)
+        with open(part, "rb+") as f:
+            os.fsync(f.fileno())
+        retry(lambda: os.replace(part, p))
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+
+
 CHORUS_MODES = ("convert", "top", "keep")
 # What happens to lines the karaoke split put in the backing stem while the lead is silent (phase 22): "convert" moves
 # all of it into the conversion (phase 15; on Toxic's stacked choruses the user heard it as "atrocious": RVC follows
@@ -197,7 +217,7 @@ def apply(stems: dict, gate: dict, work: Path, stamp: str, chorus: str = "conver
         inst2 = inst.copy()
         inst2[:m] += lead[:m] * mi[:m] if lead.shape[1] == inst.shape[1] else lead[:m].mean(1, keepdims=True) * mi[:m]
         p = work / f"gate_instrumental_{stamp}.flac"
-        sf.write(str(p), np.clip(inst2, -1, 1), sr, subtype="PCM_24")
+        write_whole(p, inst2, sr)
         out["instrumental"] = p
     if back is not None:
         m = min(len(back), n)
@@ -217,39 +237,41 @@ def apply(stems: dict, gate: dict, work: Path, stamp: str, chorus: str = "conver
             new_lead[:m] += fit(back[:m]) * mc
             back2[:m] *= (1 - mc)
         p = work / f"gate_backing_{stamp}.flac"
-        sf.write(str(p), np.clip(back2, -1, 1), sr, subtype="PCM_24")
+        write_whole(p, back2, sr)
         out["backing"] = p
     p = work / f"gate_lead_{stamp}.flac"
-    sf.write(str(p), np.clip(new_lead, -1, 1), sr, subtype="PCM_24")
+    write_whole(p, new_lead, sr)
     out["vocals"] = p
     return out
 
 
-def note(gate: dict, chorus: str = "convert", backing_converted: bool = False, missing: list | tuple = ()) -> list[str]:
+def note(gate: dict, chorus: str = "convert", backing_converted: bool = False, missing: list | tuple = (),
+         shared: bool = False) -> list[str]:
     """Plain sentences for the cover's notes. backing_converted: the backing is sung by a voice in this cover (a backing voice,
     or a duet's singers), so lines kept in it are sung by that voice, not left to the original singers. missing: under "top",
-    the stretches with no top voice to move (top_missing), said as kept lines."""
+    the stretches with no top voice to move (top_missing), said as kept lines. shared: a duet's two singers share the
+    backing, so a kept line is sung by whichever of them has the backing there (Internal Affairs D4), not "the backing's voice"."""
     out = []
     gone = [list(m) for m in missing] if chorus == "top" else []
     if gone:
         found = [c for c in gate["chorus"] if list(c) not in gone]
-        out += note({**gate, "chorus": found}, chorus, backing_converted)
-        kept = note({"instrument": [], "chorus": gone}, "keep", backing_converted)
-        return out + [s.replace("Some lines are in the backing track", "Some lines are in the backing track and have no top voice to move")
+        out += note({**gate, "chorus": found}, chorus, backing_converted, shared=shared)
+        kept = note({"instrument": [], "chorus": gone}, "keep", backing_converted, shared=shared)
+        return out + [s.replace("Some lines are in the backing vocals", "Some lines are in the backing vocals and have no top voice to move")
                       for s in kept]
-    span = lambda rs: ", ".join(f"{int(a) // 60}:{int(a) % 60:02d}-{int(b) // 60}:{int(b) % 60:02d}" for a, b in rs[:4]) + (" ..." if len(rs) > 4 else "")
+    span = lambda rs: ", ".join(f"{int(a) // 60}:{int(a) % 60:02d}–{int(b) // 60}:{int(b) % 60:02d}" for a, b in rs[:4]) + (" ..." if len(rs) > 4 else "")
     if gate["instrument"]:
         out.append(f"Parts of the lead track were an instrument, not singing ({span(gate['instrument'])}): left as they are, "
                    "not turned into singing.")
     if gate["chorus"] and chorus == "top":
-        out.append(f"Some lines were in the backing track ({span(gate['chorus'])}): their top voice was converted too, "
+        out.append(f"Some lines were in the backing vocals ({span(gate['chorus'])}): their top voice was converted too, "
                    "the harmonies under it kept as they were.")
     elif gate["chorus"] and chorus != "keep":
-        out.append(f"Some lines were in the backing track ({span(gate['chorus'])}): converted with the voice too.")
+        out.append(f"Some lines were in the backing vocals ({span(gate['chorus'])}): converted with the voice too.")
     elif gate["chorus"] and backing_converted:
-        out.append(f"Some lines are in the backing track ({span(gate['chorus'])}): they're sung with the rest of the backing, "
-                   "in the backing's voice.")
+        out.append(f"Some lines are in the backing vocals ({span(gate['chorus'])}): they're sung with the rest of the backing, "
+                   + ("by whichever singer has it there." if shared else "in the backing's voice."))
     elif gate["chorus"]:
-        out.append(f"Some lines are in the backing track ({span(gate['chorus'])}): left to the original singers, as the "
+        out.append(f"Some lines are in the backing vocals ({span(gate['chorus'])}): left to the original singers, as the "
                    "backing harmonies are.")
     return out

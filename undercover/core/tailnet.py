@@ -28,6 +28,14 @@ from . import platform, storage
 from .config import path
 from .voices import ModelError
 
+# A release ships the phone link's setup only once it has been checked live with Tailscale (the maintainers' notes,
+# release-1.2-plan; the user, 2026-11-08: 1.2 ships without it). False: no Set up on the card, no Phone link in the tray,
+# the link never starts, and Forget never starts the daemon; phones paired on the home Wi-Fi before keep working there.
+# The release that offers the link sets this to True (and its test with it).
+OFFERED = False
+if os.environ.get("UNDERCOVER_TEST_LINK") == "1" and os.environ.get("UNDERCOVER_TEST_ROOTS"):
+    OFFERED = True   # (smoke's sandbox server, in test mode only: the phone's own checks run with the link)
+NOT_OFFERED_WHY = "Your phone's link comes in a later UnderCover. Phones connected on the home Wi-Fi before keep working there."
 VERSION = "1.104.1"
 MSI = {"url": f"https://pkgs.tailscale.com/stable/tailscale-setup-{VERSION}-amd64.msi", "size": 38_718_976,
        "sha256": "6da8bcdb0d45a214cae0e8a88c2987ad48dec134bf04dffb9c05f1354c02b0b4"}
@@ -110,11 +118,116 @@ def node_name() -> str:
     return n
 
 
-def _socket() -> str:
-    return platform.tailscale_socket(state_dir())
+def _pipe_key(create: bool = False) -> str:
+    """The state folder's own random key in its pipe's name: made once, by the daemon's start (create), kept beside the
+    node's keys (it goes with Forget), read back so a daemon left running is found again. Anything else that asks (the
+    CLI, a status) only reads it: with none there's no daemon of ours to reach, and asking never makes the state folder
+    (it came back after Forget: a_link, 2026-11-09)."""
+    f = state_dir() / "uc-pipe"
+    try:
+        k = f.read_text(encoding="utf-8").strip()
+        if re.fullmatch(r"[0-9a-f]{32}", k):
+            return k
+    except OSError:
+        pass
+    if not create:
+        return ""
+    k = secrets.token_hex(16)
+    state_dir().mkdir(parents=True, exist_ok=True)
+    from . import fsutil
+    fsutil.write_text(f, k)
+    return k
+
+
+def _socket(create: bool = False) -> str:
+    return platform.tailscale_socket(state_dir(), _pipe_key(create))
+
+
+def _end_orphans():
+    """Before a daemon starts: the daemon this state folder last started (its pid kept beside it), if it's still
+    running and is our own tailscaled program, is a leftover (a crash, an update under it). It's ended, so two never
+    share the state folder and none keeps the PC on the tailnet unwatched. Only that one: another copy's daemon has its
+    own state folder and pid."""
+    f = state_dir() / "uc-daemon"
+    try:
+        pid, started = (int(x) for x in f.read_text(encoding="utf-8").split())
+    except (OSError, ValueError):
+        return
+    prog_file = bin_dir() / platform.tailscale_names()[0]
+    mine = _P["daemon"].pid if _P["daemon"] is not None and _P["daemon"].poll() is None else None
+    if CMD or pid in (mine, os.getpid()) or not prog_file.is_file():
+        return
+    try:   # (the same process: its pid, its start time and our program, so never one Windows gave that pid since)
+        same = platform.process_started(pid) == started and platform.process_path(pid)
+    except platform.NotOnThisOS:
+        return
+    if same and os.path.normcase(same) == os.path.normcase(str(prog_file.resolve())):
+        try:
+            os.kill(pid, 15)   # (SIGTERM; Windows ends the process)
+            from .doctor import log
+            log("Your phone: a secure-link piece left running from before was stopped.")
+        except OSError:
+            pass
+
+
+def end_leftovers() -> int:
+    """At startup, while this release doesn't offer the link: a tailscaled still running from this install's own
+    models folder is a leftover from an older UnderCover (a crash, End task, an update over a running copy), which kept
+    no record of it, so _end_orphans can't find it. It's ended, so nothing keeps the PC on the tailnet after the update.
+    Only our own program, matched by its full path and again (with the start time read at the listing) just before it's
+    ended; never another Tailscale. Logged once. -> how many were ended."""
+    if OFFERED or CMD:
+        return 0
+    prog = bin_dir() / platform.tailscale_names()[0]
+    try:
+        if not prog.is_file():
+            return 0
+        want = {os.path.normcase(str(prog.absolute())), os.path.normcase(str(prog.resolve()))}   # (a folder reached by a link: either name)
+        found = {pid: platform.process_started(pid) for pid, p in platform.processes().items()
+                 if pid != os.getpid() and os.path.normcase(p) in want}
+    except (platform.NotOnThisOS, OSError):
+        return 0
+    ended = 0
+    for pid, started in found.items():
+        try:   # (the same process still: our program and the start time it had, never one given that pid since)
+            if started is None or platform.process_started(pid) != started \
+                    or os.path.normcase(platform.process_path(pid)) not in want:
+                continue
+            os.kill(pid, 15)   # (SIGTERM; Windows ends the process)
+            ended += 1
+        except OSError:
+            pass
+    if ended:
+        from .doctor import log
+        log("Your phone: a secure-link piece an older UnderCover left running was stopped (this version doesn't use it).")
+    return ended
+
+
+def _keep_pid(p):
+    """The daemon this state folder started: its pid and start time, so the next start can tell a leftover."""
+    from . import fsutil
+    try:
+        started = platform.process_started(p.pid)
+    except platform.NotOnThisOS:
+        started = None
+    try:
+        if started is not None:
+            fsutil.write_text(state_dir() / "uc-daemon", f"{p.pid} {started}")
+    except OSError:
+        pass
+
+
+def _drop_pid():
+    """Our daemon ended cleanly: no record left for a later process Windows gives that pid."""
+    try:
+        (state_dir() / "uc-daemon").unlink()
+    except OSError:
+        pass
 
 
 def _cli(*args, timeout: float = 20) -> str:
+    if not _pipe_key():   # (no key: no daemon of ours to reach, and a name without one is no one's to talk to)
+        return ""
     return platform.run_text(_cmd("tailscale") + [f"--socket={_socket()}", *args], timeout=timeout)
 
 
@@ -147,11 +260,13 @@ def _start_daemon():
             log_file.replace(log_file.with_name("tailscaled.old.log"))
     except OSError:
         pass
-    cmd = _cmd("tailscaled") + ["--tun=userspace-networking", f"--statedir={state_dir()}", f"--socket={_socket()}",
+    _end_orphans()
+    cmd = _cmd("tailscaled") + ["--tun=userspace-networking", f"--statedir={state_dir()}", f"--socket={_socket(create=True)}",
                                 "--port=0", "--no-logs-no-support", *platform.tailscaled_os_args()]
     with open(log_file, "a", encoding="utf-8") as log:   # the daemon keeps its own copy
         _P["daemon"] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                         creationflags=platform.NO_WINDOW)
+    _keep_pid(_P["daemon"])
 
 
 def _run_bg(key: str, args: list):
@@ -326,6 +441,8 @@ def tick():
 def start(port: int, private: bool = False):
     """Switch on: the driver walks to ready (the away listener on `port` is the only funnel target). private: Serve
     on the tailnet instead of Funnel."""
+    if not OFFERED:
+        raise ModelError(NOT_OFFERED_WHY)
     ok, why = platform.supports("away")
     if not ok:
         raise ModelError(why)
@@ -403,6 +520,7 @@ def stop():
             pass
     with _LOCK:
         _end_processes()
+    _drop_pid()
 
 
 def at_exit():
@@ -422,11 +540,19 @@ def at_exit():
         q = _P.get(key)
         if q is not None and q.poll() is None:
             q.terminate()   # no wait: this process is about to end, and a closing console has seconds
+    _drop_pid()
 
 
 def forget():
     """Switch off and sign this PC out of Tailscale (the node leaves the tailnet); its keys (the state folder) are
-    deleted. With the phone link off the daemon isn't running: it's started for the logout."""
+    deleted. With the phone link off the daemon isn't running: it's started for the logout. While the link isn't
+    offered it never starts: the state folder (the node's keys) is deleted unread, so the node can't come online again
+    and ages out of the tailnet's admin console by itself."""
+    if not OFFERED:
+        stop()
+        if state_dir().exists():
+            storage.remove_files([], within=[path("cache_dir")], dirs=[state_dir()])
+        return
     if state_dir().exists() and have_binaries() and not _daemon_alive():
         with _LOCK:
             if _P["daemon"] is None or _P["daemon"].poll() is not None:
@@ -448,7 +574,9 @@ def forget():
 def snapshot() -> dict:
     """For SafeHouse and the Doctor."""
     ok, why = platform.supports("away")
-    return {"supported": ok, "why": why, "on": STATE["want"], "phase": STATE["phase"], "auth_url": STATE["auth_url"],
+    if not OFFERED:
+        ok, why = False, NOT_OFFERED_WHY
+    return {"supported": ok, "why": why, "offered": OFFERED, "on": STATE["want"], "phase": STATE["phase"], "auth_url": STATE["auth_url"],
             "approve_url": STATE["approve_url"], "link": f"https://{STATE['host']}" if STATE["phase"] == "ready" else None,
             "host": STATE["host"], "error": STATE["error"], "progress": STATE["progress"],
             "downloaded": have_binaries(), "name": node_name() if state_dir().exists() else None,

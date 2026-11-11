@@ -37,6 +37,14 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(ROOT / "scripts"))   # make_demo_voice (the demo voice's builder) lives there
 
 RESULTS: list = []
+os.environ["UNDERCOVER_TEST_LINK"] = "1"   # the phone's checks run with its link offered (a sandbox server reads this in test mode)
+
+
+def _link_on():
+    """The phone link is hidden in the tree until a release offers it (core/tailnet.OFFERED): every check here runs
+    with it offered, as the phone's own checks need; u_link_offered reads the tree's own value from the source."""
+    from undercover.core import tailnet
+    tailnet.OFFERED = True
 try:   # a check's note with a non-Windows character (≥) must not fail the check when output goes to a file or pipe
     sys.stdout.reconfigure(errors="replace")
 except (AttributeError, ValueError):
@@ -48,6 +56,7 @@ def check(name):
         def run(*a, **kw):
             t0 = time.time()
             try:
+                _link_on()
                 note = fn(*a, **kw)
                 RESULTS.append((True, name))
                 print(f"  PASS  {name}" + (f"  ({note})" if note else "") + f"  [{time.time() - t0:.1f}s]", flush=True)
@@ -585,6 +594,335 @@ def u_vault():
     return f"{r1['files']} files: {r1['raw'] / 1e3:.0f} kB kept in {r1['stored'] / 1e3:.0f} kB; incremental, safe, asks, prunes"
 
 
+@check("settings writes on a hand-edited config.toml (2026-11-08: a header with a comment after it, or an indented key, wasn't found, so a write added a second [paths] the app refused; a vault restore of the settings then wrote one with no [paths])")
+def u_config_hand_edited():
+    import tomllib
+    from undercover.core import config, vault
+    from undercover.core.voices import ModelError
+    for t in ('[paths]  # where files live\noutput_dir = "E:/x"\n[ui]\nport = 1\n',
+              '  [ paths ]\r\n  output_dir = "E:/x"\r\n  [ui]\r\n  port = 1\r\n'):
+        new = config.set_in_text(t, "paths", {"output_dir": '"F:/y"'})
+        got = tomllib.loads(new)
+        assert got == {"paths": {"output_dir": "F:/y"}, "ui": {"port": 1}}, (t, new)
+        assert config.set_in_text(new, "paths", {"output_dir": '"F:/y"'}) == new, "a second write changed it again"
+        assert "port" in config.section_text(new, "ui") and "port" not in config.section_text(new, "paths"), new
+        assert tomllib.loads(config.set_in_text(t, "ui", {"port": "2"})) == {"paths": {"output_dir": "E:/x"}, "ui": {"port": 2}}
+    # an indented inner array isn't a header: the section goes on past it
+    nested = '[ui]\nranges = [\n  [1, 2],\n  [3, 4]\n]\n[paths]\noutput_dir = "E:/x"\n'
+    new = config.set_in_text(nested, "ui", {"port": "2"})
+    assert tomllib.loads(new) == {"ui": {"ranges": [[1, 2], [3, 4]], "port": 2}, "paths": {"output_dir": "E:/x"}}, new
+    # and a layout the reader can't follow is refused, never a value written into another section
+    with isolated_data() as box:
+        from undercover.core.config import CONFIG_FILE
+        odd = '[ui]\nranges = [\n  [1]\n]\nport = 1\n'
+        CONFIG_FILE.write_text(odd, encoding="utf-8")
+        try:
+            config.set_values("ui", {"port": "2"})
+            raise AssertionError("a settings write went ahead on a layout it couldn't follow")
+        except ValueError as e:
+            assert "nothing was written" in str(e), e
+        assert CONFIG_FILE.read_text(encoding="utf-8") == odd
+    with isolated_data() as box:
+        from undercover.core.config import CONFIG, CONFIG_FILE
+        saved_vault = dict(CONFIG.get("vault") or {})
+        try:
+            vault.set_folder(str(box / "vault-drive"))
+            here = CONFIG_FILE.read_text(encoding="utf-8")
+            first = vault.run()["made"]
+            # this install's file, hand-edited: its [paths] header carries a comment, and it is CRLF
+            mine = here.replace("[paths]\n", "[paths]   # where my files live\n").replace("\n", "\r\n")
+            assert mine != here.replace("\n", "\r\n")
+            CONFIG_FILE.write_bytes(mine.encode("utf-8"))
+            r = vault.restore(["settings/config.toml"], "replace")
+            assert r["restored"] == ["settings/config.toml"], r
+            got = tomllib.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            assert got["paths"] == tomllib.loads(here)["paths"], f"the restored settings lost this install's [paths]: {got}"
+            # a [paths] the section reader can't cut out (an inline table): refused, never a config with other folders
+            odd = 'paths = { output_dir = "E:/elsewhere" }\n'
+            CONFIG_FILE.write_text(odd, encoding="utf-8")
+            try:
+                vault.restore(["settings/config.toml"], "replace")
+                raise AssertionError("a restore wrote settings that dropped this install's [paths]")
+            except ModelError as e:
+                assert "nothing was restored" in str(e), e
+            assert CONFIG_FILE.read_text(encoding="utf-8") == odd, "a refused restore changed the settings"
+            # this install's file broken by hand outside its [paths]: the vault's copy is how it's recovered
+            CONFIG_FILE.write_text(here + "\n[ui\nbroken = \n", encoding="utf-8")
+            vault.restore(["settings/config.toml"], "replace", stamp=first)
+            assert tomllib.loads(CONFIG_FILE.read_text(encoding="utf-8"))["paths"] == tomllib.loads(here)["paths"]
+            CONFIG_FILE.write_text(here, encoding="utf-8")
+        finally:
+            CONFIG["vault"] = saved_vault
+    return "a commented header, an indented CRLF file: one [paths], read back; a restore keeps the [paths] or writes nothing"
+
+
+@check("vault: Keep both on settings that changed is a plain no, before anything is written (2026-11-08: it planned \"config (from vault).toml\", which the restore's allow-list refused, so a song asked for with it came back neither)")
+def u_vault_settings_both():
+    from undercover.core import vault
+    from undercover.core.voices import ModelError
+    with isolated_data() as box:
+        from undercover.core.config import CONFIG, CONFIG_FILE, path
+        saved_vault = dict(CONFIG.get("vault") or {})
+        try:
+            up = path("uploads_dir")
+            up.mkdir(parents=True, exist_ok=True)
+            (up / "abc.mp3").write_bytes(b"the vaulted song")
+            vault.set_folder(str(box / "vault-drive"))
+            vault.run()
+            before = CONFIG_FILE.read_bytes() + b"\n[extra]\nx = 1\n"
+            CONFIG_FILE.write_bytes(before)
+            (up / "abc.mp3").write_bytes(b"the song now")
+            for keys in (["settings/config.toml"], ["settings/config.toml", "songs/abc.mp3"]):
+                try:
+                    vault.restore(keys, "both")
+                    raise AssertionError(f"keep both on changed settings went ahead: {keys}")
+                except ModelError as e:
+                    assert "side by side" in str(e) and "Nothing was restored" in str(e), e
+            assert CONFIG_FILE.read_bytes() == before and (up / "abc.mp3").read_bytes() == b"the song now"
+            assert not [f for f in CONFIG_FILE.parent.iterdir() if "from vault" in f.name] and not list(up.glob("*from vault*"))
+            assert vault.restore(["songs/abc.mp3"], "both")["restored"] == ["songs/abc.mp3"], "keep both on a song stopped working"
+            assert (up / "abc (from vault).mp3").read_bytes() == b"the vaulted song"
+            # unchanged settings under Keep both are simply the same, not refused
+            CONFIG_FILE.write_bytes(before[: -len(b"\n[extra]\nx = 1\n")])
+            assert vault.restore(["settings/config.toml"], "both")["same"] == ["settings/config.toml"]
+            page = (ROOT / "undercover" / "web" / "vault.js").read_text(encoding="utf-8")
+            assert 'x.kind === "settings" ? "" : `<button class="btn" type="button" data-vt-how="both">' in page, "the page still offers Keep both on settings"
+        finally:
+            CONFIG["vault"] = saved_vault
+    return "settings: refused plainly, nothing written; a song's Keep both unchanged; the page doesn't offer it"
+
+
+@check("vault: Keep both on a voice or a project makes a copy that loads under its own name, never over the original or an earlier copy (2026-11-08: the copy's meta still named the original, so two voices had one name and the copy never loaded)")
+def u_vault_keep_both_copy():
+    from undercover.core import vault, voices
+    with isolated_data() as box:
+        from undercover.core.config import CONFIG, path
+        saved_vault = dict(CONFIG.get("vault") or {})
+        try:
+            vd = path("voices_dir")
+            long = "a" * 55   # the copy's name must still read back as itself (names are cut at 60)
+            for name in ("spy", long):
+                (vd / name).mkdir(parents=True)
+                (vd / name / "meta.json").write_text(json.dumps({"name": name, "pth": str(vd / name / "model.pth"),
+                    "index": str(vd / name / "model.index"), "display": "The Spy",
+                    "extra": {"trained": True, "improved_pending": {"voice": f"{name}-next"}}}), encoding="utf-8")
+                (vd / name / "model.pth").write_bytes(b"older " + name.encode())
+                (vd / name / "model.index").write_bytes(b"index")
+            tr = path("cache_dir") / "training" / "spy"
+            tr.mkdir(parents=True)
+            (tr / "project.json").write_text(json.dumps({"name": "spy", "person": "The Spy"}), encoding="utf-8")
+            vault.set_folder(str(box / "vault-drive"))
+            vault.run()
+            snap = vault.load_snapshot(vault.root_of(box / "vault-drive"))["files"]
+            for name in ("spy", long):
+                (vd / name / "model.pth").write_bytes(b"retrained")
+            (tr / "project.json").write_text(json.dumps({"name": "spy", "person": "The Spy", "mode": "singing"}), encoding="utf-8")
+            for n, want in ((1, "spy-from-vault"), (2, "spy-from-vault-2")):
+                vault.restore([k for k in snap if k.startswith("voices/spy/")], "both")
+                v = voices.get_voice(want)
+                assert v.dir == vd / want and v.pth == vd / want / "model.pth" and v.pth.read_bytes() == b"older spy", v
+                assert v.index == vd / want / "model.index", v.index
+                meta = json.loads((vd / want / "meta.json").read_text(encoding="utf-8"))
+                assert meta["name"] == want and meta["display"] == "The Spy from vault" + (" 2" if n > 1 else ""), meta
+                assert "improved_pending" not in meta["extra"], "the copy claims the original's retrained candidate"
+            assert voices.get_voice("spy").pth.read_bytes() == b"retrained", "keep both touched the original"
+            assert [v.name for v in voices.list_voices()].count("spy") == 1
+            vault.restore([k for k in snap if k.startswith(f"voices/{long}/")], "both")
+            copy = next(v for v in voices.list_voices() if v.name != long and v.name.startswith("a" * 40))
+            assert voices.get_voice(copy.name).dir.name == copy.name and copy.name.endswith("-from-vault"), copy.name
+            from undercover.core.voices import ModelError
+            for bad in (b"not json", b"[1, 2]"):   # a record that can't name its copy stops the restore (made before any write)
+                try:
+                    vault._as_copy("voices/spy/meta.json", bad, vd / "spy-from-vault-3" / "meta.json", 3)
+                    raise AssertionError("an unreadable record came back as a copy")
+                except ModelError as e:
+                    assert "Nothing was restored" in str(e), e
+            vault.restore(["training/spy/project.json"], "both")
+            from undercover.doubleagent.project import Project
+            p = Project.load("spy-from-vault")
+            assert p.name == "spy-from-vault" and p.dir == tr.parent / "spy-from-vault", p.name
+            assert json.loads((tr / "project.json").read_text(encoding="utf-8"))["mode"] == "singing", "the original project changed"
+        finally:
+            CONFIG["vault"] = saved_vault
+    return "spy-from-vault, then -2, each loading with its own files and display; a long name stays itself; a project copy saves as itself"
+
+
+@check("vault: Replace puts every file it writes over into the vault first, whatever the vault's size, or replaces nothing; the copy read from survives that run's pruning (2026-11-08: an Everything copy replaced under What matters, or a downloaded voice, lost the current file)")
+def u_vault_replace_keeps_current():
+    import hashlib
+    from undercover.core import vault
+    from undercover.core.voices import ModelError
+    with isolated_data() as box:
+        from undercover.core.config import CONFIG, path
+        saved_vault = dict(CONFIG.get("vault") or {})
+        saved_put, saved_write = vault.put, vault._write_part
+        try:
+            clip = path("cache_dir") / "training" / "spy" / "clips" / "c1.wav"
+            clip.parent.mkdir(parents=True)
+            (clip.parent.parent / "project.json").write_text('{"name": "spy"}', encoding="utf-8")
+            clip.write_bytes(b"RIFF the vaulted clip")
+            vault.set_folder(str(box / "vault-drive"), "matters")
+            vf = box / "vault-drive"
+            root = vault.root_of(vf)
+            vault.run(size="everything")
+            key = "training/spy/clips/c1.wav"
+            # that copy is old: in a month with a newer copy, so a run's pruning would let it (and the clip in it) go
+            snaps = root / "snapshots"
+            new = vault.snapshots(root)[-1]
+            old_stamp, newer = "2026-01-05T10-00-00", "2026-01-20T10-00-00"
+            body = json.loads((snaps / f"{new}.json").read_text(encoding="utf-8"))
+            (snaps / f"{new}.json").rename(snaps / f"{old_stamp}.json")
+            (snaps / f"{newer}.json").write_text(json.dumps({**body, "files": {k: v for k, v in body["files"].items() if k != key}}), encoding="utf-8")
+            clip.write_bytes(b"RIFF the clip now")
+            now_sha = hashlib.sha256(clip.read_bytes()).hexdigest()
+            # one file it can't read first: nothing replaced, said so
+            def failing(objects, f, sha):
+                if f == clip:
+                    raise PermissionError(13, "in use")
+                return saved_put(objects, f, sha)
+            vault.put = failing
+            try:
+                vault.restore([key], "replace", stamp=old_stamp)
+                raise AssertionError("replaced a file that couldn't be vaulted first")
+            except ModelError as e:
+                assert "nothing was replaced" in str(e), e
+            vault.put = saved_put
+            assert clip.read_bytes() == b"RIFF the clip now"
+            r = vault.restore([key], "replace", stamp=old_stamp)
+            assert r["restored"] == [key] and clip.read_bytes() == b"RIFF the vaulted clip", r
+            assert vault.find_object(root / "objects", now_sha), "the clip that was here isn't in the vault"
+            latest = vault.load_snapshot(root)["files"]
+            assert latest[key][0] == now_sha, "the newest copy doesn't name the clip that was replaced"
+            assert vault.get(root / "objects", now_sha) == b"RIFF the clip now"
+            # a run starting meanwhile (the quiet one, Vault now) doesn't prune away the old copy a restore is reading
+            assert old_stamp in vault.snapshots(root)
+            clip.unlink()
+            started = []
+
+            def run_first(dest, chunks):
+                if not started:
+                    started.append(1)
+                    vault.run()
+                return saved_write(dest, chunks)
+            vault._write_part = run_first
+            r = vault.restore([key], "skip", stamp=old_stamp)
+            vault._write_part = saved_write
+            assert started and r["restored"] == [key] and clip.read_bytes() == b"RIFF the vaulted clip", r
+            assert not vault._HELD, vault._HELD
+        finally:
+            vault.put = saved_put
+            vault._write_part = saved_write
+            CONFIG["vault"] = saved_vault
+    return "a locked file: nothing replaced; an Everything clip under What matters: vaulted first, named in the newest copy; the old copy held through the prune"
+
+
+@check("vault: a voice restored over its files is dropped from the converter's cache, so covers use what came back (2026-11-08: the cached model from before stayed until a restart)")
+def u_vault_restore_forgets_voice():
+    import types
+    from undercover.core import gpu, vault
+    with isolated_data() as box:
+        from undercover.core.config import CONFIG, path
+        saved_vault, saved_conv = dict(CONFIG.get("vault") or {}), gpu.MODELS._conv
+        try:
+            vd = path("voices_dir")
+            (vd / "spy").mkdir(parents=True)
+            (vd / "spy" / "meta.json").write_text(json.dumps({"name": "spy", "pth": str(vd / "spy" / "model.pth"),
+                                                              "extra": {"trained": True}}), encoding="utf-8")
+            (vd / "spy" / "model.pth").write_bytes(b"the vaulted model")
+            vault.set_folder(str(box / "vault-drive"))
+            vault.run()
+            (vd / "spy" / "model.pth").write_bytes(b"retrained")
+            # a cover reading with it: refused, its files untouched
+            from undercover.core import jobs as J
+            from undercover.core.voices import ModelError
+            busy = J.Job("cover", title="Hold On · Spy")
+            busy.voices = {"spy"}
+            J.JOBS[busy.id] = busy
+            try:
+                vault.restore(["voices/spy/model.pth"], "replace")
+                raise AssertionError("a voice's files were restored under a cover using it")
+            except ModelError as e:
+                assert "in use" in str(e) and "Nothing was restored" in str(e), e
+            finally:
+                busy.finish("done")
+                J.JOBS.pop(busy.id, None)
+            assert (vd / "spy" / "model.pth").read_bytes() == b"retrained"
+            gpu.MODELS._conv = types.SimpleNamespace(voices={"spy": "loaded before", "other": "loaded"})
+            r = vault.restore(["voices/spy/model.pth"], "replace")
+            assert r["restored"] == ["voices/spy/model.pth"] and (vd / "spy" / "model.pth").read_bytes() == b"the vaulted model", r
+            assert gpu.MODELS._conv.voices == {"other": "loaded"}, f"the converter still holds the voice from before: {gpu.MODELS._conv.voices}"
+            gpu.MODELS._conv.voices["spy"] = "loaded again"
+            vault.restore(["voices/spy/model.pth"], "both")   # the same here now: nothing written, nothing dropped
+            assert "spy" in gpu.MODELS._conv.voices
+        finally:
+            gpu.MODELS._conv = saved_conv
+            CONFIG["vault"] = saved_vault
+    return "replaced: dropped from the cache (the other voice kept); an identical one: left loaded"
+
+
+@check("Clean up waits for every kind of work, queued or running, stops and waits for a background separation, and never takes the separator's live output (2026-11-08: its list of kinds missed the overnight queue and others, and its default-ticked group deleted cache/_work mid-prepare)")
+def u_cleanup_guard():
+    import threading
+    from undercover.core import jobs as J
+    from undercover.safehouse import api as shapi, library
+    with isolated_data():
+        from undercover.core.config import path
+        work = path("cache_dir") / "_work"
+        work.mkdir(parents=True)
+        live, left = work / "song_(Vocals).wav", work / "old_(Vocals).wav"
+        live.write_bytes(b"being written")
+        left.write_bytes(b"left by a crash")
+        os.utime(left, (time.time() - 3 * 86400,) * 2)
+        mine = []
+
+        def post():
+            h = _FakeHandler(body={"groups": ["temp"]})
+            assert shapi.handle(h, "POST", "/api/library/cleanup")
+            return h
+
+        saved_wait = library.PRESEP_WAIT_S
+        try:
+            for kind in ("night", "train-transcribe", "cadence-ab", "improve-ab", "smaller", "doctor", "cover"):
+                j = J.Job(kind, title=f"a {kind} job")
+                J.JOBS[j.id] = j
+                mine.append(j)
+                h = post()
+                assert h.err and "Can't clean up" in h.err and h.out is None, (kind, h.err, h.out)
+                j.finish("done")
+            assert live.is_file() and left.is_file(), "a refused clean up deleted something"
+            # a background separation: asked to stop and waited for, then the clean up goes ahead
+            pre = J.Job("presep", title="Preparing a song")
+            J.JOBS[pre.id] = pre
+            mine.append(pre)
+
+            def obeys():
+                while not pre.cancel:
+                    time.sleep(0.05)
+                time.sleep(0.3)
+                pre.finish("cancelled")
+            threading.Thread(target=obeys, daemon=True).start()
+            h = post()
+            assert h.err is None and h.out is not None and pre.cancel and pre.finished, (h.err, h.out)
+            assert live.is_file(), "Clean up took the separator's live output"
+            assert not left.exists(), "Clean up left an old leftover in _work"
+            # one that doesn't stop in time: nothing cleaned
+            stuck = J.Job("presep", title="Preparing another song")
+            J.JOBS[stuck.id] = stuck
+            mine.append(stuck)
+            left.write_bytes(b"left again")
+            os.utime(left, (time.time() - 3 * 86400,) * 2)
+            library.PRESEP_WAIT_S = 0.5
+            h = post()
+            assert h.err and "still being prepared" in h.err and left.is_file(), (h.err, h.out)
+        finally:
+            library.PRESEP_WAIT_S = saved_wait
+            for j in mine:
+                if not j.finished:
+                    j.finish("cancelled")
+                J.JOBS.pop(j.id, None)
+    return "7 kinds refused, nothing deleted; a separation stopped and waited for; its live output kept, an old leftover gone; one that won't stop: refused"
+
+
 @check("doubleagent: Train tonight keeps Speaking / Singing (the queue item's mode reaches the training), a "
        "Checking it stage, the voice a finished training made in its job snapshot")
 def u_da_mode():
@@ -830,7 +1168,7 @@ def u_gamepause():
             assert gp.before_start(job3, sleep=lambda _s: None, look=lambda: game) == "start"
             # the GPU worker asks the gates before every job, and says which job is on the GPU (what "busy" means)
             import inspect
-            src = inspect.getsource(jobs.gpu_worker)
+            src = inspect.getsource(jobs._take_one)   # (the GPU worker's one turn)
             assert src.index("gate(job)") < src.index("CURRENT[0] = job") < src.index("run_job(job, fn)"), "the gate isn't wired"
             assert not gp._gpu_busy()
         finally:
@@ -1285,7 +1623,7 @@ def u_harden1():
     assert "AWAY_401" in ga and "AWAY_403" in ga and "Away from home is off" not in ga and "self._deny(403)" not in ga, ga
     page = (ROOT / "undercover" / "web" / "index.html").read_text(encoding="utf-8")
     assert "the connection isn't encrypted" not in page and "home Wi-Fi only" not in page.lower() and "home-only" not in page.lower()
-    assert "Use UnderCover on your phone, at home or anywhere." in page
+    assert "Use UnderCover from your phone, at home or away. One link works for both." in page
     # another site's page: refused on every method and listener; following a link to a page is let through
     cs = lambda m, p, **h: S._cross_site(m, p, {k.replace("_", "-").title(): v for k, v in h.items()})
     assert cs("POST", "/api/voices/install", sec_fetch_site="cross-site", sec_fetch_mode="cors")
@@ -2083,8 +2421,147 @@ def u_tailnet_peers():
     assert T.account(st) == "uc-only@example.com" and T.account({"Self": {}}) is None and T.account({}) is None
     assert 'Signed in to Tailscale as <b>${esc(s.account)}</b>. Not you?' in js and 'id="phone-account" hidden' in html
     assert "account=None" in inspect_src(T.stop) and '"account": snap["account"] if on else None' in inspect.getsource(PA.state)
-    assert "Pick a sign-in you don't use for Tailscale already." in js
+    assert "Pick a sign-in you don't use for Tailscale already" in js and "use that one sign-in, start to finish" in js
     return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
+@check("hardening: a release without the link ends, at startup, a tailscaled an older UnderCover left running from this install's own models folder (matched by its full path and the start time it had, so never another Tailscale and never a later process given that pid; not this process); logged once; nothing when the link is offered or on another OS")
+def u_link_leftovers():
+    import inspect
+    from undercover.app import phone_api
+    from undercover.core import doctor, tailnet
+    from undercover.core import platform as P
+    saved = (tailnet.OFFERED, dict(tailnet.CMD), P.processes, P.process_started, P.process_path, os.kill, doctor.log)
+    killed, logged = [], []
+    with isolated_data():
+        prog = tailnet.bin_dir() / P.tailscale_names()[0]
+        prog.parent.mkdir(parents=True, exist_ok=True)
+        prog.write_bytes(b"")
+        ours, other = str(prog.resolve()), "C:\\Program Files\\Tailscale\\tailscaled.exe"
+        procs = {101: ours, 102: other, 103: ours, 104: ours.upper(), os.getpid(): ours}
+        reads = {}
+
+        def started(pid):   # 103 is ended and its pid given to a new process between the listing and the end
+            reads[pid] = reads.get(pid, 0) + 1
+            return 2000 + reads[pid] if pid == 103 else 1000
+        try:
+            tailnet.CMD.clear()
+            tailnet.OFFERED = False
+            P.processes, P.process_started = (lambda: dict(procs)), started
+            P.process_path = lambda pid: procs.get(pid, "")
+            os.kill = lambda pid, sig: killed.append(pid)
+            doctor.log = lambda msg, *a, **k: logged.append(msg)
+            assert tailnet.end_leftovers() == 2 and sorted(killed) == [101, 104], killed
+            assert len(logged) == 1 and "older UnderCover" in logged[0], logged
+            killed.clear(), logged.clear()
+            tailnet.OFFERED = True
+            assert tailnet.end_leftovers() == 0 and not killed, "the link's own release ended its daemon"
+            tailnet.OFFERED = False
+            tailnet.CMD.update({"tailscaled": ["x"]})
+            assert tailnet.end_leftovers() == 0 and not killed, "a test's fake daemon was swept"
+            tailnet.CMD.clear()
+            procs.pop(101), procs.pop(104)
+            assert tailnet.end_leftovers() == 0 and not killed and not logged, "logged with nothing ended"
+
+            def not_here():
+                raise P.NotOnThisOS("Listing programs")
+            P.processes = not_here
+            assert tailnet.end_leftovers() == 0
+            prog.unlink()
+            P.processes = lambda: {101: ours}
+            assert tailnet.end_leftovers() == 0 and not killed, "no program of ours, yet one was ended"
+        finally:
+            tailnet.OFFERED = saved[0]
+            tailnet.CMD.clear()
+            tailnet.CMD.update(saved[1])
+            P.processes, P.process_started, P.process_path, os.kill, doctor.log = saved[2:]
+    src = inspect.getsource(phone_api.setup)
+    assert "tailnet.end_leftovers()" in src.split("if phone.lan_needed()")[0], "startup doesn't sweep before the listeners"
+    return "our leftover ended (by path, case-blind); another Tailscale, a reused pid and this process kept; off when offered"
+
+
+@check("two hidden Tailscales side by side (an install and a sandbox, two test runs): each daemon's pipe is named after its own state folder and that folder's random key (nothing to guess), so each CLI reaches its own daemon and never the other's; a daemon this state folder left running from before is ended before a new one starts, and nobody else's")
+def u_tailnet_pipe():
+    import subprocess, tempfile
+    from types import SimpleNamespace
+    from undercover.core import platform as P
+    fake = ROOT / "tests" / "fake_tailscale.py"
+    with tempfile.TemporaryDirectory(prefix="uc-ts-pipe-") as d:   # (two fakes' own state; nothing of the user's)
+        a, b2 = Path(d) / "a" / "tailscale-state", Path(d) / "b" / "tailscale-state"
+        sa, sb = P.tailscale_socket(a), P.tailscale_socket(b2)
+        assert sa != sb and P.tailscale_socket(a) == sa, (sa, sb)
+        assert P.tailscale_socket(str(a) + os.sep) == sa, "a trailing separator named another pipe"
+        if P.WINDOWS:
+            assert sa.startswith("\\\\.\\pipe\\undercover-tailscaled-") and P.tailscale_socket(str(a).upper()) == sa, sa
+        else:
+            assert sa == str(a / "tailscaled.sock")
+        daemons = []
+        try:
+            for box, sock in ((a, sa), (b2, sb)):
+                box.mkdir(parents=True)
+                env = {**os.environ, "FAKE_TS_STATE": str(box / "fake.json")}
+                daemons.append(subprocess.Popen([sys.executable, str(fake), "daemon", f"--socket={sock}"], env=env,
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                creationflags=P.NO_WINDOW))
+            def cli(box, sock):
+                env = {**os.environ, "FAKE_TS_STATE": str(box / "fake.json")}
+                r = subprocess.run([sys.executable, str(fake), "cli", f"--socket={sock}", "status", "--json"], env=env,
+                                   capture_output=True, text=True, timeout=30, creationflags=P.NO_WINDOW)
+                return r.returncode
+            wait_for(lambda: cli(a, sa) == 0 and cli(b2, sb) == 0, 20, every=0.2, what="both fake daemons")
+            assert cli(a, sb) != 0 and cli(b2, sa) != 0, "a CLI reached the other copy's daemon"
+        finally:
+            for p in daemons:
+                p.kill()
+                p.wait(10)
+    assert P.tailscale_socket(a, "k1") != P.tailscale_socket(a, "k2"), "the key isn't in the name"
+    from undercover.core import tailnet
+    with isolated_data():
+        sd = tailnet.state_dir()
+        assert tailnet._pipe_key() == "" and tailnet._socket() and not sd.exists(), "asking for the pipe made the state folder (it came back after Forget)"
+        ran, real_rt = [], P.run_text
+        P.run_text = lambda cmd, **kw: ran.append(cmd) or ""
+        try:
+            tailnet.stop()
+            assert tailnet.status() == {} and ran == [], "with no key the CLI still ran (a name anyone can work out)"
+        finally:
+            P.run_text = real_rt
+        k = tailnet._pipe_key(create=True)   # (the daemon's start makes it)
+        assert re.fullmatch(r"[0-9a-f]{32}", k) and tailnet._pipe_key() == k and (sd / "uc-pipe").is_file()
+        assert "_socket(create=True)" in inspect_src(tailnet._start_daemon)
+        assert tailnet._socket() == P.tailscale_socket(tailnet.state_dir(), k)
+        prog = tailnet.bin_dir() / P.tailscale_names()[0]   # (the isolated models folder: an empty stand-in file)
+        prog.parent.mkdir(parents=True, exist_ok=True)
+        prog.write_bytes(b"")
+        rec = tailnet.state_dir() / "uc-daemon"
+        rec.write_text("424242 1000", encoding="utf-8")
+        killed, real_kill, real_path, real_started, saved_cmd = [], os.kill, P.process_path, P.process_started, dict(tailnet.CMD)
+        tailnet.CMD.clear()
+        try:
+            os.kill = lambda pid, sig: killed.append(pid)
+            P.process_path = lambda pid: str(prog.resolve()) if pid in (424242, 616161) else "C:\\other\\tailscaled.exe"
+            P.process_started = lambda pid: {424242: 1000, 616161: 2000}.get(pid, 3000)
+            tailnet._end_orphans()
+            assert killed == [424242], killed
+            killed.clear()
+            rec.write_text("515151 3000", encoding="utf-8")   # another program by now
+            tailnet._end_orphans()
+            assert killed == [], "a process that isn't this copy's tailscaled was ended"
+            rec.write_text("616161 1000", encoding="utf-8")   # the pid given again (our program, a later start: the install's)
+            tailnet._end_orphans()
+            assert killed == [], "a later process Windows gave the same pid was ended"
+            tailnet.CMD.update(saved_cmd or {"tailscaled": ["x"]})   # (tests' fakes: never)
+            rec.write_text("424242 1000", encoding="utf-8")
+            tailnet._end_orphans()
+            assert killed == []
+            tailnet.CMD.clear()
+            tailnet._keep_pid(SimpleNamespace(pid=424242))
+            assert rec.read_text(encoding="utf-8") == "424242 1000"
+            tailnet._drop_pid()
+            assert not rec.exists(), "a clean end kept the record"
+        finally:
+            os.kill, P.process_path, P.process_started = real_kill, real_path, real_started
+            tailnet.CMD.clear()
+            tailnet.CMD.update(saved_cmd)
+    return "one pipe per state folder and key; each CLI reaches its own daemon only; only this folder's leftover ended"
 
 
 @check("away from home (phase 20): the hidden Tailscale walks starting -> sign-in -> approve -> ready on a fake CLI; Funnel only ever to the away listener (re-aimed after a restart); Private (1.2) is Serve to the same listener with Funnel off, and back; exit, off and forget clean up; a wrong download is refused")
@@ -2374,7 +2851,9 @@ def u_phone_card():
               "phone-all", "away-forget", "set-away-private", "set-phone-me", "ph-move", "ph-move-say", "ph-move-go"):
         assert page.count(f'id="{i}"') == 1, i
     for gone in ("set-phone\"", "set-away\"", "away-box", "away-me", "set-away-me-row", "Phone access", "Away from home", "away from home", "paired"):
-        assert gone not in page.split('id="room-settings"', 1)[1].split('id="room-addons"', 1)[0], f"the card still has {gone!r}"
+        # (a row's find-words may carry an old name on purpose: Find a setting finds Your phone by "away from home")
+        room = re.sub(r'data-find="[^"]*"', "", page.split('id="room-settings"', 1)[1].split('id="room-addons"', 1)[0])
+        assert gone not in room, f"the card still has {gone!r}"
     for route in ("/api/phone/allow", "/api/phone/refuse", "/api/phone/pair/short", "/api/phone/revoke-all", "/api/phone/forget",
                   "/api/phone/move/link", "{ on: true }", "{ on: false }"):
         assert route in rooms, route
@@ -2490,6 +2969,185 @@ def u_phone_stream():
     return "Remove, Off and the move each end the phone's stream at once; another phone's and the PC's go on"
 
 
+@check("A phone's jobs hold to its cap at the same moment too: ten at once from one phone start three; a job made and never queued stops counting; a voice's preview waits once however often it's renamed, with the newest name; Allow counts the phones already connected")
+def u_phone_jobs_burst():
+    import inspect, queue, threading
+    from types import SimpleNamespace
+    from undercover.core import jobs, phone, voicepreview
+    from undercover.core.phone import PhoneError
+    saved = dict(jobs.JOBS)
+    jobs.JOBS.clear()
+    jobs._MADE.clear()
+    got, refused = [], []
+    go = threading.Barrier(10)
+
+    def one(n):
+        jobs.ORIGIN.h = SimpleNamespace(remote=True, device={"id": "burst", "name": "p"})
+        try:
+            go.wait(10)
+            j = jobs.Job("cover", title=f"t{n}")
+            time.sleep(0.2)   # (the route's own work between making the job and queueing it)
+            jobs.JOBS[j.id] = j
+            got.append(j)
+        except jobs.TooManyJobs:
+            refused.append(n)
+        finally:
+            jobs.ORIGIN.h = None
+    try:
+        ts = [threading.Thread(target=one, args=(n,)) for n in range(10)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(30)
+        assert len(got) == jobs.PHONE_JOBS and len(refused) == 10 - jobs.PHONE_JOBS, (len(got), refused)
+        assert not jobs._MADE, "a queued job is still counted twice"
+        src = inspect.getsource(jobs.Job.__init__)
+        assert src.index('self.state = "queued"') < src.index("_phone_cap(self)"), "a job is counted before it has a state"
+        for j in got:
+            j.finish("done", message="Finished")
+        jobs.ORIGIN.h = SimpleNamespace(remote=True, device={"id": "burst", "name": "p"})
+        lost = [jobs.Job("cover", title="never queued") for _ in range(jobs.PHONE_JOBS)]   # (their routes failed after)
+        try:
+            jobs.Job("cover", title="t")
+            raise AssertionError("made-but-not-queued jobs didn't count")
+        except jobs.TooManyJobs:
+            pass
+        for j in lost:
+            j.created -= jobs.MADE_S + 1
+        assert jobs.Job("cover", title="t").device == "burst", "a job never queued kept counting"
+        jobs.ORIGIN.h = None
+        jobs.JOBS.update({"x1": got[0]})   # (update lands through the same door)
+        assert isinstance(jobs.JOBS, jobs._Jobs)
+
+        real_q, q = jobs.GPU_QUEUE, queue.Queue()   # a voice's preview: renamed three times before it starts
+        jobs.GPU_QUEUE = q
+        try:
+            v = [SimpleNamespace(name="smoke-pv", dir=Path("smoke-pv"), display=f"Name {n}") for n in range(3)]
+            first = voicepreview.queue_job(v[0])
+            assert voicepreview.queue_job(v[1]) is first and voicepreview.queue_job(v[2], force=False) is first
+            assert q.qsize() == 1 and first.title == "Preview line for Name 2" and first.pv is v[2] and first.force
+            made = []
+            real_make = voicepreview.make
+            voicepreview.make = lambda vv, j, force: made.append(vv.display) or True
+            real_timer = threading.Timer
+            threading.Timer = lambda s, fn: SimpleNamespace(start=lambda: made.append(("gone", s)))
+            try:
+                job, run = q.get_nowait()
+                run(job)
+            finally:
+                voicepreview.make, threading.Timer = real_make, real_timer
+            assert made == ["Name 2", ("gone", 120)] and job.state == "done", made
+            again = voicepreview.queue_job(v[0])   # (started: a new ask is a new job)
+            assert again is not first and q.qsize() == 1
+        finally:
+            jobs.GPU_QUEUE = real_q
+            voicepreview._QUEUED.clear()
+    finally:
+        jobs.ORIGIN.h = None
+        jobs.JOBS.clear()
+        jobs._MADE.clear()
+        jobs.JOBS.update(saved)
+    with isolated_data():   # Allow counts the phones already connected (asks from windows opened one after another)
+        phone._FILE[0], phone.PAIRING, phone._UNREADABLE[0] = None, None, None
+        phone._MOVE_CODES.clear(), phone._HANDOVER.clear(), phone._STATE.clear()
+        was = phone.MAX_DEVICES
+        phone.MAX_DEVICES = 1
+        try:
+            phone.set_enabled(True)
+            asks = []
+            for name in ("A", "B"):
+                phone.new_pairing()
+                asks.append(phone.claim(phone.PAIRING["code"], name)[1])
+            phone.allow(asks[0]["id"])
+            try:
+                phone.allow(asks[1]["id"])
+                raise AssertionError("Allow went past the phones a PC may have")
+            except PhoneError as e:
+                assert e.status == 409 and "connected already" in str(e)
+            assert len(phone.devices()) == 1 and [x["id"] for x in phone.pending()] == [asks[1]["id"]]
+        finally:
+            phone.MAX_DEVICES = was
+            phone.set_enabled(False)
+    return "ten at once: three; never-queued jobs stop counting; one preview per voice, newest name; Allow counts"
+
+
+@check("The link before a token holds up: its open routes take a few KB; a request that trickles in is closed at the deadline; half a character in a code, a nonce or a name gets the plain answer; a phone unused for 30 days is let go (off the card, out of the count); one live move code a phone; the service worker leaves downloads alone")
+def u_phone_open():
+    import inspect, socket, threading
+    import http.server
+    from undercover.app import server
+    from undercover.core import doctor, phone
+    from undercover.core.phone import PhoneError
+    for p in ("/api/phone/claim", "/api/phone/wait", "/api/phone/move", "/api/phone/away"):
+        assert server.JSON_MAX_FOR[p] == 4 << 10, p
+    assert "self._slow.cancel()" in inspect.getsource(server.Handler._gate_away)
+    was = server.Handler.OPEN_S
+    server.Handler.OPEN_S = 0.5
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    srv.away = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = socket.create_connection(srv.server_address, timeout=10)
+        t0 = time.time()
+        c.sendall(b"POST /api/phone/claim HTTP/1.1\r\nHost: x\r\n")   # a byte now and then, never the whole request
+        got = c.recv(100)
+        assert got == b"" and time.time() - t0 < 5, (got, time.time() - t0)
+        c.close()
+    finally:
+        server.Handler.OPEN_S = was
+        srv.shutdown()
+        srv.server_close()
+    assert phone.clean_name("Ann\udcff's\ud800 phone") == "Ann's phone"
+    assert phone.hash_token("\ud800") == phone.hash_token("\ud800")   # (any string the wire brings: no UnicodeEncodeError)
+    with isolated_data():
+        phone._FILE[0], phone.PAIRING, phone._UNREADABLE[0] = None, None, None
+        phone._MOVE_CODES.clear(), phone._HANDOVER.clear(), phone._STATE.clear()
+        try:
+            doctor.log("a name with half a character \udcff")   # (written escaped, never raised)
+            phone.set_enabled(True)
+            phone.new_pairing()
+            try:
+                phone.claim("\ud800", "x")
+                raise AssertionError("a code with half a character was taken")
+            except PhoneError as e:
+                assert e.status == 403 and e.generic
+            nonce, d = phone.claim(phone.PAIRING["code"], "Old phone")
+            phone.allow(d["id"])
+            token, _ = phone.collect(nonce)
+            assert phone.device_for(token, away=True)
+            with phone._LOCK:
+                phone._STATE["devices"].append({"id": "lan1", "name": "Home phone", "hash": None, "lan_hash": "h" * 64,
+                                                "lan_used": None, "pending": False, "paired": "p", "seen": "s", "ip": "",
+                                                "version": 1})
+                phone._relan(phone._STATE)
+                phone._save()
+            first, second = phone.move_code("lan1"), phone.move_code("lan1")
+            assert len(phone._MOVE_CODES) == 1, "a phone kept two live move codes"
+            try:
+                phone.redeem_move(first)
+                raise AssertionError("an older move code still worked")
+            except PhoneError:
+                pass
+            phone._MOVE_CODES.clear()
+            with phone._LOCK:   # thirty days on, unused
+                x = next(x for x in phone._STATE["devices"] if x["id"] == d["id"])
+                x["used"] = time.time() - phone.TOKEN_IDLE_S - 1
+            assert [x["id"] for x in phone.devices()] == ["lan1"], "a phone unused for 30 days stayed on the card"
+            h = phone.hash_token(token)
+            assert not phone.still_valid(h) and phone.device_for(token, away=True) is None
+            saved = json.loads(phone.state_file().read_text(encoding="utf-8"))
+            assert [x["id"] for x in saved["devices"]] == ["lan1"], "forgotten in memory but not in the file"
+            log = (Path(doctor.path("logs_dir")) / "doctor.log").read_text(encoding="utf-8")
+            assert "Old phone wasn't used for 30 days" in log and "\\udcff" in log, log[-400:]
+        finally:
+            phone.set_enabled(False)
+            phone._MOVE_CODES.clear(), phone._HANDOVER.clear(), phone._STATE.clear()
+            phone._FILE[0], phone.PAIRING = None, None
+    sw = (ROOT / "undercover" / "web" / "sw.js").read_text(encoding="utf-8")
+    assert 'p.startsWith("/files/") || p.startsWith("/api/")) return;' in sw
+    return "4 KB before a token; trickles closed; half characters answered plainly; quiet phones let go; one move code"
+
+
 @check("Your phone's records hold up (1.2.1, review): an ask never allowed runs out while the server runs; No on a phone that isn't waiting leaves it; a full list keeps the code; an unreadable phone.json is never saved over; UnderCover's own warm-up and preview jobs don't count against a phone; the card doesn't redraw what hasn't changed; the pages keep waiting through a blip")
 def u_phone_records():
     from types import SimpleNamespace
@@ -2586,6 +3244,88 @@ def u_phone_records():
         assert '.catch(() => null);   // (a blip on the way: ask again)' in src and "w.status === 401 || w.status === 403" in src, page
     assert "409" in (web / "pair.html").read_text(encoding="utf-8")
     return "asks run out; No leaves a connected phone; a full list keeps the code; an unreadable file isn't saved over; warm-ups uncounted"
+
+
+@check("hardening of the PC's own listener: a loopback connection a relay program holds is refused before Host is read (and one whose program can't be told, while the link runs); the PC's own connections are let in")
+def u_pc_listener():
+    """A loopback connection a relay program holds isn't the PC's own: the gate refuses it before Host or Origin is read."""
+    import inspect, socket, subprocess
+    from types import SimpleNamespace
+    from undercover.app import server
+    from undercover.core import platform as P
+    src = inspect.getsource(server.Handler._gate)
+    assert src.index("self._relayed()") < src.index("self._guard_host()"), "the relay check comes first"
+    if not P.WINDOWS:
+        try:
+            P.tcp_client_pid(("127.0.0.1", 1), ("127.0.0.1", 2))
+            raise AssertionError("tcp_client_pid answered off Windows")
+        except P.NotOnThisOS:
+            pass
+        assert server._relay_peer(("127.0.0.1", 1), ("127.0.0.1", 2)) is False
+        return
+    for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):   # this process's own connection
+        s = socket.socket(fam)
+        try:
+            s.bind((host, 0))
+            s.listen(1)
+            c = socket.create_connection(s.getsockname()[:2], timeout=5)
+            a, _ = s.accept()
+            assert P.tcp_client_pid(a.getpeername()[:2], a.getsockname()[:2]) == os.getpid(), host
+            assert P.tcp_client_pid(a.getpeername()[:2], ("127.0.0.1", 1)) is None   # (no such row)
+            a.close(), c.close()
+        finally:
+            s.close()
+    s = socket.socket()   # another process's connection: the one a relay's would be
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    s.settimeout(20)
+    child = subprocess.Popen([sys.executable, "-c", "import os, socket, sys; c = socket.create_connection(('127.0.0.1', "
+                              f"{s.getsockname()[1]})); print(os.getpid(), flush=True); sys.stdin.read()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=P.NO_WINDOW)
+    saved, real_running = set(server.RELAYS), server._link_running
+    try:
+        a, _ = s.accept()
+        pid = int(child.stdout.readline())   # (a venv's python.exe is a launcher: the connection is its child's)
+        assert P.tcp_client_pid(a.getpeername()[:2], a.getsockname()[:2]) == pid
+        server._link_running = lambda: True
+        assert server._relay_peer(a.getpeername(), a.getsockname()) is False   # (python isn't a relay)
+        real_pid, real_path = P.tcp_client_pid, P.process_path
+        try:   # its program can't be told: refused while the link runs, let in while it doesn't
+            server._UNTOLD[0] = time.time()   # (the Doctor's line said already: nothing written by this check)
+            P.tcp_client_pid = lambda c, l: None
+            assert server._relay_peer(a.getpeername(), a.getsockname()) is True
+            P.tcp_client_pid, P.process_path = real_pid, lambda p: ""
+            assert server._relay_peer(a.getpeername(), a.getsockname()) is True
+            server._link_running = lambda: False
+            assert server._relay_peer(a.getpeername(), a.getsockname()) is False
+        finally:
+            P.tcp_client_pid, P.process_path = real_pid, real_path
+        server.RELAYS.add(Path(P.process_path(pid)).name.lower())   # this child stands in for a relay
+        assert server._relay_peer(a.getpeername(), a.getsockname()) is True
+        denied = []
+        h = SimpleNamespace(server=SimpleNamespace(), client_address=a.getpeername(), connection=a, path="/api/phone",
+                            headers={"Host": f"127.0.0.1:{a.getsockname()[1]}"})
+        h._relayed = lambda: server.Handler._relayed(h)
+        h._deny = lambda status, *x, **k: denied.append(status) or False
+        h._guard_host = lambda: (_ for _ in ()).throw(AssertionError("Host was read for a relayed connection"))
+        assert server.Handler._gate(h, "GET") is False and denied == [403] and h.remote is False
+        assert h._relay is True   # (kept for the connection's next requests)
+        mine = socket.create_connection(s.getsockname()[:2], timeout=5)   # the PC's own connection, same names: let in
+        b2, _ = s.accept()
+        h2 = SimpleNamespace(server=SimpleNamespace(), client_address=b2.getpeername(), connection=b2, path="/api/status",
+                             headers={"Host": f"127.0.0.1:{b2.getsockname()[1]}"})
+        h2._relayed = lambda: server.Handler._relayed(h2)
+        h2._deny = lambda *x, **k: (_ for _ in ()).throw(AssertionError("the PC was refused"))
+        h2._guard_host = lambda: True
+        assert server.Handler._gate(h2, "GET") is True
+        a.close(), b2.close(), mine.close()
+    finally:
+        server.RELAYS.clear()
+        server.RELAYS.update(saved)
+        server._link_running = real_running
+        child.kill()
+        child.wait(10)
+        s.close()
 
 
 @check("CounterIntelligence on onephone (CI-64, CI-65, CI-66): a phone's night-queue items count against it (three at once, said plainly) while the PC's don't; forgetting every thumb is the PC's (one thumb stays a phone's); an ask carries a two-digit match number from its nonce, the same on the phone's answer and beside Allow; a name loses its bidi controls")
@@ -3850,6 +4590,89 @@ def u_person_guess():
     return "likeness from its own save; guessed persons; Squidward corrected by its display; cards open; guard unchanged"
 
 
+@check("a voice trained on another PC (no training project here) can still learn to speak: its meta's person -> clips of them are found first, as for a downloaded voice; with no person, it says its clips aren't on this PC (InternalAffairs, 1.2)")
+def u_cadence_elsewhere():
+    from undercover.core import cadence as C
+    from undercover.core.voices import ModelError, get_voice
+    from undercover.doubleagent import cadence, service
+    with isolated_data():
+        _voice_dir("ann-example-uc", {"trained": True, "project": "gone-elsewhere", "person": "Ann Example"})
+        _voice_dir("nobody-uc", {"trained": True, "project": "gone-too"})
+        real, real_new = C.engine_ready, service.train_new_voice
+        asked = []
+
+        def fake_new(job, person, *a, **k):
+            asked.append((person, k.get("prepare_only"), k.get("speaking")))
+            raise ModelError("stop here")
+        C.engine_ready, service.train_new_voice = (lambda e: True), fake_new
+        try:
+            assert cadence.can_train(get_voice("ann-example-uc")) == (True, "finds clips of Ann Example first"), cadence.can_train(get_voice("ann-example-uc"))
+            ok, why = cadence.can_train(get_voice("nobody-uc"))
+            assert not ok and why == "Its training clips aren't on this PC, and UnderCover doesn't know whose voice it is.", why
+            job = type("J", (), {"cancel": False, "pausing": False})()
+            try:
+                cadence.train(job, "ann-example-uc", lambda *a, **k: None, control=type("Ctl", (), {"pause": False, "service": lambda self: None})())
+            except ModelError as e:
+                assert str(e) == "stop here", e
+            assert asked == [("Ann Example", True, True)], asked
+        finally:
+            C.engine_ready, service.train_new_voice = real, real_new
+    return "Ann Example's clips are found first; a voice with no person says its clips aren't here"
+
+
+@check("DoubleAgent's example names (InternalAffairs, 1.2): the line under the name box, the Train tab's box and Whose voice is this? give Johnny Cash and Audrey Hepburn")
+def u_example_names():
+    web = ROOT / "undercover" / "web"
+    ix = (web / "index.html").read_text(encoding="utf-8")
+    assert "e.g. Johnny Cash, or Audrey Hepburn" in ix and 'placeholder="A person\'s name, e.g. Johnny Cash"' in ix
+    assert 'placeholder="their name, e.g. Audrey Hepburn"' in (web / "doubleagent.js").read_text(encoding="utf-8")
+    return "DoubleAgent says Johnny Cash and Audrey Hepburn"
+
+
+@check("how this copy is started again (InternalAffairs, 1.2): an installed copy (UnderCover.cmd) says the Start menu, a source checkout (scripts\\UnderCover.bat only) its .bat; /api/status carries it for the PC")
+def u_launcher_said():
+    import tempfile
+    from undercover.core import about
+    with tempfile.TemporaryDirectory() as t:
+        app = Path(t)
+        assert about.launcher(app) == "start-menu"
+        (app / "scripts").mkdir()
+        (app / "scripts" / "UnderCover.bat").write_text("@echo off\n", encoding="utf-8")
+        assert about.launcher(app) == "bat"
+        (app / "UnderCover.cmd").write_text("@echo off\n", encoding="utf-8")   # (an installer copy with a scripts folder: still the Start menu)
+        assert about.launcher(app) == "start-menu"
+    src = (ROOT / "undercover" / "app" / "server.py").read_text(encoding="utf-8")
+    assert '"launcher": None if self.remote else about.LAUNCHER' in src and about.LAUNCHER == about.launcher(), "/api/status lost its launcher"
+    return f"start-menu / bat / start-menu; this checkout: {about.launcher()}"
+
+
+@check("a song's 'Used' in the Library is its newest cover's date, never the file's own (InternalAffairs, 1.2: the sample song, seeded today and never used, said Used today)")
+def u_song_used():
+    import os as _os
+    from undercover.frontman import pipeline
+    from undercover.core.config import path
+    from undercover.safehouse import library
+    saved = (pipeline.history, library._song_metas)
+    with isolated_data():
+        try:
+            up, out = path("uploads_dir"), path("output_dir")
+            up.mkdir(parents=True, exist_ok=True); out.mkdir(parents=True, exist_ok=True)
+            for sid in ("a" * 16, "b" * 16):
+                (up / f"{sid}.mp3").write_bytes(b"x")
+            cover = out / "Mine - X.mp3"
+            cover.write_bytes(b"c")
+            _os.utime(cover, (1_700_000_000, 1_700_000_000))
+            library._song_metas = lambda: {"a" * 16: {"title": "Hold On", "file": "a" * 16 + ".mp3", "sample": True},
+                                           "b" * 16: {"title": "Mine", "file": "b" * 16 + ".mp3"}}
+            pipeline.history = lambda: [{"song": str(up / ("b" * 16 + ".mp3")), "output": str(cover)}]
+            got = {s["title"]: s for s in library.songs()}
+            assert got["Hold On"]["used"] is None and got["Hold On"]["covers"] == 0 and got["Hold On"]["last_used"] > 0, got["Hold On"]
+            assert got["Mine"]["used"] == 1_700_000_000 and got["Mine"]["covers"] == 1, got["Mine"]
+        finally:
+            pipeline.history, library._song_metas = saved
+    return "never used: no date; used: its cover's"
+
+
 @check("'tonight' is tonight (Internal Affairs P8-2): a tonight add arms the queue for the saved start time (23:00 when none, said so), never for now; an emptied queue disarms; Start now is one-time and goes back to the start time once dry; tonight's items (a move to the queue too) wait for the night")
 def u_tonight():
     from datetime import datetime
@@ -4683,7 +5506,7 @@ def u_launcher_moved():
     if os.name != "nt":
         return "repointed once, never in tests / sandboxes / installed copies, retried after a failure (no Windows here for the .lnk round trip)"
     with tempfile.TemporaryDirectory(prefix="uc-lnk-") as td:
-        d = Path(td)
+        d = Path(td).resolve()   # (the long name: a TEMP given in 8.3 form, as GitHub's runner's is, comes back long from PowerShell)
         old, new, other = d / "UnderCover.bat", d / "scripts" / "UnderCover.bat", d / "Other.bat"
         sub = d / "Startup"
         platform.startup_entry(True, old, folder=d)                  # UnderCover.lnk -> the old .bat
@@ -6062,7 +6885,7 @@ def u_rcpreview():
     st = inspect.getsource(VP.start)
     assert 'if os.environ.get("UNDERCOVER_NO_BACKFILL"):' in st and "jobs.JOBS.pop(j.id, None)" in st
     assert '"UNDERCOVER_NO_BACKFILL": "1"' in inspect.getsource(sys.modules[__name__])
-    assert 'pack["ready"] = bool(pack_ready(' in inspect.getsource(VP.key) and "wait=20.0)" in inspect.getsource(srv.Handler._voice_upload)
+    assert 'pack["ready"] = _pack_ready(' in inspect.getsource(VP.key) and "bool(pack_ready(" in inspect.getsource(VP._pack_ready) and "wait=20.0)" in inspect.getsource(srv.Handler._voice_upload)
     assert 'out["check_s"] = round(service.check_estimate_s(person, len(cands))' in inspect.getsource(FA._auto_plan)
     page = {f: (web / f).read_text(encoding="utf-8") for f in ("app.js", "oneshot.js", "speakeasy.js", "doubleagent.js")}
     assert "const chk = p.check_s != null ? etaWords" in page["oneshot.js"]
@@ -6258,6 +7081,7 @@ def u_desk_plan():
             assert o["ask"] is False and not o.get("voice_ask") and "choices" not in o, o
             assert o["voice"]["how"] == "installed" and o["voice"]["name"] == "agent-smoke" and o["voice"]["demo"], o
             assert o["from_library"]["id"] == sid and "sample song in your library" in o["note"] and "subject" not in o, o
+            assert abs(o["from_library"]["seconds"] - 3) < 0.2, o["from_library"]   # its length: the plan says "a 3-second excerpt" (InternalAffairs, 1.2)
             assert oneshot.sample_song("hold on", "Ken Mercer")["id"] == sid
             for title, artist in (("Hold On", "Wilson Phillips"), ("Hold", None), ("Hold On Tight", None)):
                 assert oneshot.sample_song(title, artist) is None, (title, artist)
@@ -6754,6 +7578,64 @@ def u_lowprofile():
     return "defaults, test default, set(), the split, needs/waits/learns, batch, speeds, the pause, the game's on/off, the phone route"
 
 
+@check("Low profile: \"raise its limit and it starts\" holds: a cover that ran out under the cap retries under the raised "
+       "limit (applied when it fits, though a job was current); the wait never reads \"needs about 4 GB; allows 4\"")
+def u_lowprofile_retry():
+    import threading
+    from undercover.core import gpu, jobs, lowprofile as L
+    from undercover.core.cadence import client
+    saved_env = {k: os.environ.get(k) for k in ("UNDERCOVER_TEST_ROOTS", "UNDERCOVER_LOW_PROFILE")}
+    saved = (dict(jobs.STATUS), dict(L.STATE), jobs.CURRENT[0], client.WORKER.running,
+             {n: getattr(gpu, n) for n in ("apply_cap", "free", "release", "alloc_gb")})
+    caps, seen = [], []
+    try:
+        with isolated_data():
+            for k in saved_env:
+                os.environ.pop(k, None)
+            jobs.STATUS["vram_gb"] = 24
+            client.WORKER.running = lambda: False
+            gpu.apply_cap = lambda lim=None: caps.append(lim) or lim   # (what torch's share of the card would be set to)
+            for n in ("free", "release", "alloc_gb"):
+                setattr(gpu, n, lambda *a, **k: None)
+            L.STATE["applied"] = None
+            L.change(on=True, limit_gb=4)
+            assert caps[-1] == 4.0, caps
+
+            def cover(job):
+                seen.append(L.STATE["server_gb"])
+                if len(seen) == 1:
+                    raise RuntimeError("HIP out of memory")   # (the first try runs out under the 4 GB cap)
+                job.finish("done")
+            job = jobs.Job("cover")
+            jobs.CURRENT[0] = job
+            th = threading.Thread(target=jobs.run_job, args=(job, cover), daemon=True)
+            th.start()
+            assert wait_for(lambda: job.events and job.events[-1].get("waits_for") == "Low profile", 5, every=0.05,
+                            what="the wait for Low profile")
+            msg = job.events[-1]["message"]
+            assert "allows 4" in msg and "needs about 4 GB" not in msg, msg
+            L.change(limit_gb=12)   # the user raises the limit, as the message asks (a job is current: no apply here)
+            th.join(10)
+            assert not th.is_alive() and job.state == "done", job.state
+            assert seen == [4.0, 12.0] and caps[-1] == 12.0, f"the retry ran under {seen[-1]} GB; caps set {caps}"
+            assert L._needs_allows(4.04, 4.0) == "needs about 4.1 GB; Low profile allows 4"
+            assert L._needs_allows(8.7, 9.96) == "needs about 8.7 GB; Low profile allows 9.9"
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        jobs.STATUS.clear()
+        jobs.STATUS.update(saved[0])
+        L.STATE.clear()
+        L.STATE.update(saved[1])
+        jobs.CURRENT[0], client.WORKER.running = saved[2], saved[3]
+        for n, f in saved[4].items():
+            setattr(gpu, n, f)
+    return "the retry saw 12 GB; needs rounded up, the allowance down"
+
+
 @check("voice packs (1.1): a voice exports as one .ucvoice (safetensors weights, the compact index, a canonical manifest whose pack_id is its own SHA-256, the subject declared, the p2p fields reserved, no cadence) and imports back identical, staged, never over a voice; a pickle inside, a changed manifest, a file that isn't its SHA-256, a private person without consent, a newer format, all refused")
 def u_voicepack():
     import hashlib
@@ -6917,7 +7799,30 @@ def u_cfgbounds():
     return f"3 trainer configs pass; {len(said)} crafted ones refused, e.g. {said[0][:90]}"
 
 
-@check("the uninstaller lists the folders a Storage move chose (Internal Affairs pass 12, A1: it named the default folders after a move): Storage writes [paths] as basic TOML strings, as config set does, and the uninstaller's KeptPath reads both basic and 'literal' ones (run for real in a throwaway Inno program, installing nothing)")
+@check("a voice whose model file is gone (an antivirus, an interrupted restore, a drive that's gone; Internal Affairs H1): the converter's load (and Improve's) names the voice and says what to do (SafeHouse's vault, or DoubleAgent), not the general 'deleted from the output folder' catch, and a job shows those words as they are")
+def u_voice_model_missing():
+    from undercover.core import jobs
+    from undercover.core.engine import convert
+    from undercover.core.voices import ModelError, Voice
+    with isolated_data() as t:
+        v = Voice(name="ghost", dir=t, pth=t / "model.pth", index=None, display="Ghost Voice")
+        try:
+            convert.LoadedVoice(v, "cpu", False)
+            raise AssertionError("a voice with no model file loaded")
+        except ModelError as e:
+            said = str(e)
+        assert said.startswith("Ghost Voice's model file is missing") and "SafeHouse's vault" in said and "DoubleAgent" in said, said
+        assert jobs.friendly(ModelError(said), "converting") == said and jobs.is_plain(ModelError(said))
+        assert "output folder" not in said
+        from undercover.doubleagent import frozen
+        try:
+            frozen.model_hash(v)   # (Improve's first read of it)
+            raise AssertionError("Improve hashed a voice with no model file")
+        except ModelError as e:
+            assert str(e) == said, str(e)
+    return said[:80]
+
+@check("the uninstaller lists the folders a Storage move chose (Internal Affairs pass 12, A1: it named the default folders after a move): Storage writes [paths] as basic TOML strings, as config set does, and the uninstaller's KeptPath reads both basic and 'literal' ones (run for real in a throwaway Inno program, installing nothing); [UninstallDelete] covers every cache name the app makes (pass 12) or keeps it by name, and never names the user's songs, covers, voices, models or training")
 def u_uninstall_kept_paths():
     import subprocess
     import tempfile
@@ -6927,6 +7832,37 @@ def u_uninstall_kept_paths():
     v = storage._toml_value("uploads_dir", "uploads", Path("D:/Lib dir/uploads"))
     assert v == '"D:\\\\Lib dir\\\\uploads"' and tomllib.loads(f"a = {v}")["a"] == "D:\\Lib dir\\uploads", v
     assert storage._toml_value("uploads_dir", "uploads", APP / "uploads") == '"uploads"'
+    # [UninstallDelete] against the app's own cache names (pass 12: ytdlp, cadence, voicecheck, packs... stayed behind):
+    # every name the code puts in cache\ is either removed or on the kept list, and nothing removed is the user's
+    import re
+    iss = (ROOT / "installer" / "UnderCover.iss").read_text(encoding="utf-8-sig")
+    sect = iss[iss.index("[UninstallDelete]"):iss.index("[Code]")]
+    gone = [m.group(2) for m in re.finditer(r'^Type: (files|filesandordirs); Name: "\{app\}\\([^"]+)"', sect, re.M)]
+    cache_gone = {g.split("\\", 1)[1] for g in gone if g.startswith("cache\\")}
+    KEPT_CACHE = {"training", "cadence", "voice_quality.json", "voice_check_failed.json", "subjects.json", "youtube_songs.json",
+                  "worklist.json", "root.txt"}
+    MINE = ("uploads", "output", "models", "models\\voices", "cache\\training", "config.toml", "tutorial.json", "ear.json",
+            "themes", "manifest.json")
+    for g in gone:   # nothing removed is (or holds) the user's work, their settings, or the models
+        for k in MINE:
+            assert not (g.lower() == k.lower() or k.lower().startswith(g.lower() + "\\")), f"the uninstaller deletes {g}, which holds {k}"
+        assert not g.lower().startswith("cache\\training") and not re.match(r"models\\(?!tailscale$)", g, re.I), f"the uninstaller deletes {g}"
+        assert g.lower() != "cache" and "*" not in g.split("\\")[0], f"the uninstaller deletes a whole top folder: {g}"
+    assert not (cache_gone & KEPT_CACHE), f"kept and deleted at once: {cache_gone & KEPT_CACHE}"
+    src = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "undercover").rglob("*.py"))
+    consts = {}   # (a name defined in several modules, SPEED_FILE: every value counts)
+    for c, val in re.findall(r'^([A-Z_]+) = "([^"/\\]+\.(?:json|txt))"', src, re.M):
+        consts.setdefault(c, set()).add(val)
+    made = set(re.findall(r'path\("cache_dir"\) / "([^"/]+)"', src))
+    for c in re.findall(r'path\("cache_dir"\) / ([A-Z_]+)\b', src):
+        made |= consts.get(c, set())
+    made |= {"offline-requirements.txt"}   # (setup's own, in setup.ps1)
+    assert {"ytdlp", "cadence", "train_speed.json", "launcher-moved.json"} <= made, ("the names scan missed the app's own", sorted(made))
+    for name in made:   # an f-string name (vup_*, mix_*, yt_*: temp folders the app removes itself) isn't matched above
+        hit = name in cache_gone or name in KEPT_CACHE or any("*" in g and re.fullmatch(re.escape(g).replace(r"\*", ".*"), name)
+                                                              for g in cache_gone)
+        assert hit, f"cache\\{name} is made by the app but the uninstaller neither removes it nor lists it as kept"
+    assert "reverb_ir_*.wav" in cache_gone and {"ytdlp", "voicecheck", "packs", "hf_lists", "matplotlib", "_work", "keys"} <= cache_gone
     iscc = next((c for c in (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Inno Setup 6/ISCC.exe",
                              Path(os.environ.get("ProgramFiles(x86)", "")) / "Inno Setup 6/ISCC.exe") if c.is_file()), None)
     if os.name != "nt" or iscc is None:
@@ -6959,6 +7895,149 @@ def u_uninstall_kept_paths():
     return "basic, literal, relative and missing [paths] values read as the app reads them, by the uninstaller's own code"
 
 
+@check("installer pass 12 (Internal Affairs): the Doctor's repair offer names the Start menu item (the -Repair flag only in Deep Cover); the tour's sample time is the one-shot's own plan and a processor install's first guess is minutes; an NVIDIA card with no working driver is said so (detect_gpu, the wizard's Ready and finished pages) and Repair looks again; the space check counts moved models and library where config.toml keeps them; the public headers say what was tested")
+def u_installer_pass12():
+    import inspect
+    import re
+    import subprocess
+    import tempfile
+    inst = ROOT / "installer"
+    web = ROOT / "undercover" / "web"
+    # 1. the offer a basic user reads is the Start menu's Repair UnderCover (GUIDE and README); the flag is Deep Cover's
+    from undercover.core import doctor as D
+    assert "Start menu" in D.REPAIR["label"] and "-Repair" not in D.REPAIR["label"], D.REPAIR
+    assert "-Repair" in D.REPAIR.get("detail", ""), "the command-line form is gone from Deep Cover too"
+    rooms = (web / "rooms.js").read_text(encoding="utf-8")
+    row = rooms[rooms.index("function doctorRow("):rooms.index("function fixAsk(")]
+    assert '${f.detail ? `<small class="meta mono" data-deep>${esc(f.detail)}</small>` : ""}' in row, "an offer's detail isn't Deep Cover's"
+    guide = (inst / "GUIDE.md").read_text(encoding="utf-8") + (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "Repair UnderCover" in guide
+    # 2. the tour's time on the sample button: the one-shot's own plan (planTime, the Make it button's words), no fixed one
+    fr = (web / "firstrun.js").read_text(encoding="utf-8")
+    assert "about a minute" not in fr and '<small id="tour-try-t">${esc(TOUR.tryT || "")}</small>' in fr
+    tt = fr[fr.index("function tourTryTime("):fr.index("// the waiting panel's line")]
+    assert "/api/auto/plan?text=${encodeURIComponent(TOUR_SAMPLE)}&train=0" in tt and "planTime(p)" in tt and 'p.voice?.how === "installed"' in tt
+    assert tt.index('api("/api/library/songs")') < tt.index("/api/auto/plan") and "some(s => s.sample)" in tt, \
+        "the tour plans the sample with no sample song in the library (the plan would search online)"
+    from undercover.core.config import CONFIG
+    from undercover.frontman import pipeline as PL
+    with isolated_data():
+        was = CONFIG["gpu"].get("backend")
+        try:
+            o = PL.CoverOptions(voice="v", quality="high", dereverb=True, karaoke=True, backing_voice="v", polish=True)
+            CONFIG["gpu"]["backend"] = "rocm"
+            card = PL.estimate_for(240.0, o)["total"]
+            card_sep = PL.estimate_for(240.0, o)["separating"]
+            CONFIG["gpu"]["backend"] = "cpu"
+            cpu = PL.estimate_for(240.0, o)["total"]
+            # a card's measured speed never prices the processor's work (a repair that found the card, the other way)
+            import json as _json
+            from undercover.core.config import path as _path
+            from undercover.core.separate import QUALITY, SEP
+            _path("logs_dir").mkdir(parents=True, exist_ok=True)
+            (_path("logs_dir") / "timings.jsonl").write_text(_json.dumps({"stage": "separate.run", "overlap": QUALITY["high"],
+                                                                          "model": SEP["vocal_model"], "realtime": 500.0}) + "\n", encoding="utf-8")
+            assert PL.estimate_for(240.0, o)["total"] == cpu, "a card's timing priced the processor"
+            CONFIG["gpu"]["backend"] = "rocm"
+            fast = PL.estimate_for(240.0, o)["separating"]
+            from undercover.core import timing as _timing
+            assert 'record["cpu"] = True' in inspect.getsource(_timing), "timings don't say they were the processor's"
+        finally:
+            CONFIG["gpu"]["backend"] = was
+    assert cpu >= card * PL.CPU_FIRST_GUESS * 0.7 and cpu > 600, ("a processor install's first guess is a card's", card, cpu)
+    assert fast < card_sep, ("the card's own timing wasn't used", fast, card_sep)
+    # 3. an NVIDIA card with no working driver: said truthfully, shown in the wizard, and Repair looks again
+    setup = (inst / "setup.ps1").read_text(encoding="utf-8-sig")
+    rep = setup[setup.index("# A processor install looks again"):setup.index("# 1. GPU ---")]
+    assert "if ($Backend -eq 'cpu' -and -not $PSBoundParameters.ContainsKey('Backend') -and -not $choseCpu)" in rep and "$gpuSeen.backend -ne 'cpu'" in rep
+    assert "-eq 'by hand')" in rep and "$BackendChoiceFile = Join-Path $InstallDir 'logs\\setup-backend.txt'" in setup
+    assert "$how = if ($PSBoundParameters.ContainsKey('Backend') -and $Backend -ne 'auto' -and -not $Offline) { 'by hand' } else { 'detected' }" in setup, \
+        "a processor picked by hand isn't remembered (or the installer's own pick counts as one)"
+    assert "' -Backend ' + Backend + ' -Offline'" in (inst / "UnderCover.iss").read_text(encoding="utf-8-sig"), \
+        "the installer's setup run isn't -Offline: its detected backend would count as picked by hand"
+    assert "if ($script:RedetectedGpu) { $Fix.torch = $true; $Fix.packages = $true; $Fix.config = $true }" in rep
+    assert "$gpu = if ($gpuSeen) { $gpuSeen } else {" in setup and "$gpuSeen = $null; $gpuNote = $null; $script:RedetectedGpu = $false" in setup and "$g = if ($gpu) { $gpu } else { $gpuNote }" in setup
+    from undercover.core import manifest as MF
+    real_load = MF.load
+    MF.load = lambda: {"torch_file": "torch-cpu.txt"}
+    try:
+        with isolated_data():
+            CONFIG["gpu"]["backend"] = "rocm"
+            assert MF.torch_file() == "torch-cpu.txt" and MF.torch_file(recorded=False) == "torch-rocm.txt"
+    finally:
+        MF.load = real_load
+    import inspect
+    obs = inspect.getsource(MF.observe)
+    assert 'tf = torch_file(recorded=kind != "installed")' in obs and "p = pins(torch=tf)" in obs and '"torch_file": tf,' in obs, \
+        "setup's new record keeps the old torch file (or lists the old one's packages)"
+    iss = (inst / "UnderCover.iss").read_text(encoding="utf-8-sig")
+    assert "end else if Pos('nodriver|', Lines[I]) = 1 then begin" in iss and "GpuNote := Copy(Lines[I], 10, Length(Lines[I]));" in iss
+    memo = iss[iss.index("function UpdateReadyMemo("):iss.index("procedure CheckKept(")]
+    assert "if ProcessorNote <> '' then Result := Result + NewLine + NewLine + ProcessorNote;" in memo
+    outcome = iss[iss.index("procedure ShowOutcome;"):iss.rindex("procedure RetryClick(")]
+    assert "if ProcessorNote <> '' then" in outcome.split("end else begin")[0], "the finished page says nothing about a processor install"
+    sp = (inst / "space.ps1").read_text(encoding="utf-8-sig")
+    assert 'if ($seen.nodriver) { $noDriver = "$($seen.reason)" }' in sp and 'if ($noDriver) { $lines += "nodriver|$noDriver" }' in sp
+    said = "not run (needs Windows)"
+    if os.name == "nt":
+        def ps(file, body):
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", f". '{inst / file}'; {body}"],
+                               capture_output=True, text=True, timeout=60)
+            assert r.returncode == 0, r.stderr
+            return r.stdout.strip()
+        A = lambda v, n, gb=8: f"[pscustomobject]@{{ Vendor = '{v}'; Name = '{n}'; VramGB = {gb}; Driver = '1' }}"   # noqa: E731
+        smi = "[pscustomobject]@{ Vendor = 'NVIDIA'; Name = 'NVIDIA GeForce RTX 2080'; VramGB = 8; ComputeCap = '7.5'; Driver = '1' }"
+        pick = lambda adapters, nv="@()": ps("detect_gpu.ps1", f"$c = Select-Gpu @({adapters}) {nv}; $c.Backend + '|' + $c.NoDriver + '|' + $c.Reason")   # noqa: E731
+        nod = pick(A("NVIDIA", "Microsoft Basic Display Adapter"))
+        assert nod.startswith("cpu|True|an NVIDIA card was found but its driver isn't working") and "Repair UnderCover" in nod, nod
+        assert "no supported PyTorch GPU build" not in nod, nod
+        assert pick(A("NVIDIA", "NVIDIA GeForce RTX 2080"), f"@({smi})").startswith("cuda128|False|"), "a working NVIDIA card"
+        assert pick(A("Intel", "Intel(R) UHD Graphics 770")) == "cpu|False|Intel(R) UHD Graphics 770 has no supported PyTorch GPU build on Windows"
+        assert pick(A("AMD", "AMD Radeon RX 7900 XTX", 24) + ", " + A("NVIDIA", "Microsoft Basic Display Adapter")).startswith("rocm|False|")
+        assert pick("").startswith("cpu|False|no GPU found")
+        # dot-sourced it only defines its functions (no probe, no JSON)
+        assert ps("detect_gpu.ps1", "'ok'") == "ok"
+        # 5. a moved [paths]: a folder left at the install folder is counted where config.toml keeps it
+        with tempfile.TemporaryDirectory(prefix="uc-kept-") as td:
+            app = Path(td).resolve() / "app"   # (the long name: GetFullPath expands a TEMP in 8.3 form, as GitHub's runner's is)
+            (app / "elsewhere").mkdir(parents=True)
+            (app / "elsewhere" / "m.bin").write_bytes(bytes(2 * 1024 * 1024))
+            (app / "config.toml").write_text('[gpu]\nbackend = "rocm"\n\n[paths]\nmodels_dir = "E:\\\\Moved\\\\models"\n'
+                                             "uploads_dir = 'F:\\Lib\\uploads'\ncache_dir = \"elsewhere\"\n"
+                                             '\n[ui]\nmodels_dir = "Z:\\\\not-a-path"\n', encoding="utf-8")
+            k = ps("space.ps1", f"$k = Read-KeptPaths '{app}'; ($k.Keys | Sort-Object | ForEach-Object {{ $_ + '=' + $k[$_] }}) -join ';'")
+            assert k == f"cache_dir={app}\\elsewhere;models_dir=E:\\Moved\\models;uploads_dir=F:\\Lib\\uploads", k
+            S = f"$s = Read-Sizes '{inst}'; $k = Read-KeptPaths '{app}'; "
+            roots = ps("space.ps1", S + "$n = Get-SpaceNeeds 'C:\\UC' 'C:\\UC' 'C:\\UC' 'C:\\UC' 'rocm' $s -Kept $k; ($n.Keys | Sort-Object) -join ';'")
+            assert roots == ";".join(sorted({str(app)[:3].upper(), "C:\\", "E:\\", "F:\\"})), ("the models and the library are counted on the install drive", roots)
+            asked = ps("space.ps1", S + "$n = Get-SpaceNeeds 'C:\\UC' 'C:\\UC' 'C:\\UC' 'G:\\New' 'rocm' $s -Kept $k; ($n.Keys | Sort-Object) -join ';'")
+            assert "G:\\" in asked and "E:\\" not in asked, ("a folder the page names wins over the kept one", asked)
+            seen = ps("space.ps1", S + "$n = Get-SpaceNeeds 'C:\\UC' '' '' '' 'rocm' $s -Kept $k -SetupOnly -Have { param($kind, $d) if ($kind -eq 'models-at' -and $d -eq 'E:\\Moved\\models') { 50 } else { 0 } }; ($n.Keys | Sort-Object) -join ';'")
+            assert seen == "C:\\", ("the moved models, all there, are still asked for", seen)
+            none = ps("space.ps1", S + "$n = Get-SpaceNeeds 'C:\\UC' '' '' '' 'rocm' $s -Kept (Read-KeptPaths 'C:\\no-such-uc') -SetupOnly; ($n.Keys | Sort-Object) -join ';'")
+            assert none == "C:\\", none
+            got = ps("space.ps1", f"[math]::Round((Get-HaveGB 'models-at' '{app / 'elsewhere'}') * 1GB)")
+            assert got == str(2 * 1024 * 1024), got
+            # json.dumps's escapes, as Storage and config set write them (a folder name with an accent)
+            (app / "config.toml").write_text('[paths]\nmodels_dir = "E:\\\\M\\u00fcsik\\\\models"\n', encoding="utf-8")
+            acc = ps("space.ps1", f"$k = Read-KeptPaths '{app}'; [int][char]$k['models_dir'][4]; $k['models_dir'].Length")
+            assert acc.split() == ["252", str(len("E:\\M\u00fcsik\\models"))], acc
+        said = "detect_gpu's choice on 5 faked PCs; the kept [paths] counted on their own drives"
+    assert "-Kept (Read-KeptPaths $InstallDir)" in setup and "-Kept (Read-KeptPaths $SpInstallDir)" in sp
+    # 4 and 6. the public text says what was tested and how Python arrives; constraints.txt says whose torch it pins
+    reqs = {f: (inst / "requirements" / f).read_text(encoding="utf-8") for f in ("torch-cuda128.txt", "torch-cuda126.txt", "torch-cpu.txt")}
+    assert "UNTESTED on real hardware" not in "".join(reqs.values()) and "Tested on real hardware: an RTX 2080." in reqs["torch-cuda128.txt"]
+    assert "RTX 2080" in guide and "Untested" in reqs["torch-cuda126.txt"] and "hasn't run a processor install" in reqs["torch-cpu.txt"]
+    assert "uv installs it" not in (inst / "python.ps1").read_text(encoding="utf-8") and "Setup unpacks it itself" in (inst / "python.ps1").read_text(encoding="utf-8")
+    assert "(`python.ps1`, via uv)" not in (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    assert "fetches the first time" not in sp
+    cons = (inst / "constraints.txt").read_text(encoding="utf-8")
+    head = cons[:cons.index("torch==")]
+    assert "Use on EVERY install" not in head and "don't apply" in head and "torch-cuda128.txt" in head
+    assert re.search(r"^torch==2\.9\.1\+rocm7\.2\.1$", cons, re.M) and re.search(r"^torchvision==0\.24\.1\+rocm7\.2\.1$", cons, re.M)
+    return said
+
+
 @check("Improve's estimate follows the recipe (found by the real Freeman run: 99 min said, 12 taken): a well-fed voice's Improve is estimated as a refine (1000-4000 steps on the new minutes), a thin one as scratch's budget; a manual training after a refine starts clean (init_from / lr / steps popped)")
 def u_improve_estimate():
     import inspect
@@ -6983,9 +8062,9 @@ def u_improve_estimate():
         assert well["train"] * 4 < thin["train"], (well, thin)
         assert well["prepare"] == thin["prepare"] == round(new_min / sh["kept_per_prep_min"]) and well["compare"] == thin["compare"]
         assert well["refine"] and not thin["refine"]
-    src = inspect.getsource(da_api.start_train)
-    pops = src[src.index("for k in (") : src.index("st.pop(k, None)")]
-    assert all(k in pops for k in ("init_from", "lr", "steps", "planned_epochs")), "a manual training keeps an Improve's refine plan"
+    from undercover.doubleagent.trainer import FRESH_KEYS
+    assert "for k in FRESH_KEYS" in inspect.getsource(da_api.start_train)
+    assert all(k in FRESH_KEYS for k in ("init_from", "lr", "steps", "planned_epochs")), "a manual training keeps an Improve's refine plan"
     return f"well-fed: refine {well['train']} min; thin: scratch {thin['train']} min (at {spe:.2f} s/step); the training form pops the refine plan"
 
 
@@ -7551,6 +8630,337 @@ def _fake_addon_roundtrip(addons):
         addons.ADDONS.pop(fake.id, None)
 
 
+@check("bugs-da 1: a training started over (the form, Do it all, a queued Retrain) never inherits an Improve's refine plan (init_from, lr, steps, planned_epochs, seed)")
+def u_fresh_keys():
+    import inspect
+    from undercover.doubleagent import api as DA, night, project as P, service
+    from undercover.doubleagent.trainer import FRESH_KEYS
+    for fn in (DA.start_train, night._improve, service.train_new_voice, service.run_project):
+        assert "for k in FRESH_KEYS" in inspect.getsource(fn), f"{fn.__name__} keeps its own list of keys to reset"
+    with isolated_data():
+        proj = P.Project.create("Refine Leftover", "speaking")
+        plan = {"init_from": "x.pth", "lr": 1e-5, "steps": 900, "planned_epochs": 3, "seed": 1234}
+        proj.train = {**plan, "voice_name": "refine-leftover-uc", "state": "trained", "epoch": 40}
+        proj.save()
+
+        class J:
+            cancel = pausing = finished = False
+
+        class Reached(Exception):
+            pass
+
+        def push(stage, frac, msg):
+            if "Training a voice" in msg:
+                raise Reached()
+        was = P.Project.kept_seconds
+        P.Project.kept_seconds = lambda self: 600.0
+        try:
+            service.run_project(J(), proj.name, object(), push)
+            raise AssertionError("run_project didn't reach the training")
+        except Reached:
+            pass
+        finally:
+            P.Project.kept_seconds = was
+            DA.ACTIVE.pop(proj.name, None)
+        st = P.Project.load(proj.name).train
+        assert not set(plan) & set(st) and "epoch" not in st, st
+    return f"{len(FRESH_KEYS)} keys, one list in all four places; run_project's reset drops the refine plan"
+
+
+@check("bugs-da 2: a save whose every test conversion came out silent (content None) never stops a training at its save: it scores no words, and the best pick carries on")
+def u_pick_silent():
+    from undercover.doubleagent.trainer import Trainer
+    st = {"saves": [{"epoch": 10, "identity": 0.8, "content": 0.9, "cents": 20.0},
+                    {"epoch": 20, "identity": 0.0, "content": None, "cents": None}]}
+    Trainer._pick_best(None, st)
+    assert st["best"] == 10, st
+    st = {"saves": [{"epoch": 10, "identity": 0.0, "content": None, "cents": None}]}   # (every save silent: still picks)
+    Trainer._pick_best(None, st)
+    assert st["best"] == 10, st
+    return "best stays 10 beside a silent save"
+
+
+@check("bugs-da 3: a long sentence is never cut inside a direction ([pause 2s], [clear throat]): the cut swept across the tag, it's never read out")
+def u_split_tags():
+    from undercover.speakeasy import tags, tts
+    n = 0
+    for tag, word in (("[pause 2s]", "pause"), ("[clear throat]", "throat"), ("[pause 1.5 seconds]", "seconds")):
+        for at in range(30, 46):
+            w = [f"word{i}" for i in range(100)]
+            w.insert(at, tag)
+            sents = tts.sentences(" ".join(w) + ".")
+            assert len(sents) > 1 and all(s["text"].count("[") == s["text"].count("]") for s in sents), (tag, at, sents)
+            ps, unk, held = tags.directions(sents)
+            text = " ".join(p["text"] for p in ps)
+            assert word not in text and "[" not in text and unk == [], (tag, at, text, unk)
+            if word == "pause" or word == "seconds":
+                assert sum(1 for p in ps if p.get("hold")) == 1, (tag, at, ps)
+            n += 1
+    # a long bracketed aside (or a stray "[" closed far later) is cut as text: no piece runs past the limits
+    for text in ("Intro " + "[" + " ".join(f"note{i}" for i in range(120)) + "] end.",
+                 "A stray [ bracket " + " ".join(f"word{i}" for i in range(150)) + " closed ] late."):
+        pieces = tts._split_long(text)
+        assert len(pieces) > 2 and all(p and len(p) <= tts.MAX_CHARS and len(p.split()) <= tts.MAX_WORDS for p in pieces), pieces
+    return f"{n} cuts across a tag, none inside it; a long aside still cut"
+
+
+@check("bugs-da 4: a speech renamed while one of its files is held open keeps its name and its files together (the first move is put back); if even that can't be, its record follows the file, so it still lists")
+def u_rename_held():
+    from undercover.core import fsutil
+    from undercover.speakeasy import speak
+    with isolated_data():
+        d = speak.speech_dir()
+        sid = "0123456789"
+        (d / "Old one.flac").write_bytes(b"flac")
+        (d / "Old one.mp3").write_bytes(b"mp3")
+        (d / f"{sid}.json").write_text(json.dumps({"id": sid, "title": "Old one", "file": "Old one.flac", "mp3": "Old one.mp3",
+                                                   "created": "2026-11-08 10:00:00", "finished": 1.0}), encoding="utf-8")
+        real = fsutil.retry
+
+        def held(*fail, error=PermissionError):   # a retry that gives up on the calls numbered in `fail` (as after
+            n = [0]                                # ~3 s of a held file)
+
+            def retry(fn, tries=30):
+                n[0] += 1
+                if n[0] in fail:
+                    raise error(17, "held open")
+                return fn()
+            return retry
+        try:
+            fsutil.retry = held(2)   # the FLAC moves, the MP3 is held: the FLAC goes back
+            try:
+                speak.rename_speech(sid, "New name")
+                raise AssertionError("a rename with a held file said it worked")
+            except speak.SpeakError as e:
+                assert "Old one.mp3" in str(e), e
+            assert sorted(p.name for p in d.iterdir() if p.suffix != ".json") == ["Old one.flac", "Old one.mp3"]
+            assert [x["id"] for x in speak.list_speech()] == [sid] and speak.get_speech(sid)["file"] == "Old one.flac"
+            fsutil.retry = held(2, 3)   # and the FLAC can't go back either: the record names where it is
+            try:
+                speak.rename_speech(sid, "New name")
+                raise AssertionError("a rename with a held file said it worked")
+            except speak.SpeakError:
+                pass
+            got = speak.get_speech(sid)
+            assert got["file"] == "New name.flac" and got["mp3"] == "Old one.mp3" and [x["id"] for x in speak.list_speech()] == [sid], got
+            fsutil.retry = real
+            assert speak.rename_speech(sid, "Fine")["file"] == "Fine.flac" and (d / "Fine.mp3").exists()
+            fsutil.retry = held(2, error=FileExistsError)   # another failure: put back too, and not said as a held file
+            try:
+                speak.rename_speech(sid, "Other")
+                raise AssertionError("a failed rename said it worked")
+            except speak.SpeakError as e:
+                assert "couldn't be renamed" in str(e) and "open somewhere" not in str(e), e
+            assert speak.get_speech(sid)["file"] == "Fine.flac" and (d / "Fine.flac").exists() and (d / "Fine.mp3").exists()
+        finally:
+            fsutil.retry = real
+    return "held MP3: the FLAC put back, the speech lists; can't put back: the record follows"
+
+
+@check("bugs-da 5: a pause written without a unit, in milliseconds or with a stop ([pause 2], [pause 500ms], [pause 1.5 s.]) is a pause, never read out; one in a unit we don't read ([pause 2 minutes]) is named, not spoken")
+def u_pause_forms():
+    from undercover.speakeasy import tags, tts
+    d = lambda text: tags.directions(tts.sentences(text))[:2]
+    for tag, secs in (("[pause 2]", 2.0), ("[pause 500ms]", 0.5), ("[pause 1.5 s.]", 1.5), ("[pause 2 sec.]", 2.0),
+                      ("[pause 250 milliseconds]", 0.25), ("[Pause 3 Seconds]", 3.0), ("[pause 9]", tags.PAUSE_MAX_S)):
+        ps, unk = d(f"Wait {tag} for it.")
+        assert [p["text"] for p in ps] == ["Wait", "for it."] and ps[0]["hold"] == secs and unk == [], (tag, ps, unk)
+    ps, unk = d("The first part is done. [pause 1.5 s.] Now the second part starts.")   # (a stop in the tag ends no sentence)
+    assert [p["text"] for p in ps] == ["The first part is done.", "Now the second part starts."] and ps[0]["hold"] == 1.5, ps
+    for tag in ("[pause 2 minutes]", "[pause 500]", "[louder 2x]"):   # never read out, never guessed: named
+        ps, unk = d(f"Hold {tag} on.")
+        assert [p["text"] for p in ps] == ["Hold on."] and unk == [tag] and "hold" not in ps[0] and "gain_db" not in ps[0], (tag, ps, unk)
+    ps, unk = d("See [John 3] and [Fig 2] here.")   # a name and a number: still text
+    assert ps[0]["text"] == "See [John 3] and [Fig 2] here." and unk == [], (ps, unk)
+    return "2, 500ms, 1.5 s., milliseconds, capitals: pauses; 2 minutes named"
+
+
+@check("bugs-da 6: a training that crashes before its first resume point is said as failed, never paused (Resume would start over and delete its saves); with a resume point it's paused")
+def u_crash_no_resume():
+    import types
+    from undercover.core import gpu, jobs
+    from undercover.doubleagent import api as DA, project as P, trainer
+    with isolated_data():
+        proj = P.Project.create("Crash Early", "speaking")
+
+        class FakeTrainer:
+            def __init__(self, pr, *a, **k):
+                self.pr = pr
+
+            def run(self, control, progress=None):
+                self.pr.train["epoch"] = 3
+                self.pr.save_train()
+                raise RuntimeError("the GPU fell over")
+        queued = []
+        saved = trainer.Trainer, gpu.MODELS, jobs.GPU_QUEUE
+        trainer.Trainer = FakeTrainer
+        gpu.MODELS = types.SimpleNamespace(converter=types.SimpleNamespace(hubert=None, rmvpe=None, device="cpu", half=False))
+        jobs.GPU_QUEUE = types.SimpleNamespace(put=queued.append)
+        try:
+            states = []
+            for with_resume in (False, True):
+                job = DA.start_train(proj.name, {"fresh": True})
+                if with_resume:   # (start_train removes an old one: this run's own, written at a save)
+                    (proj.dir / "train").mkdir(parents=True, exist_ok=True)
+                    (proj.dir / "train" / "resume.pt").write_bytes(b"pt")
+                try:
+                    queued[-1][1](job)
+                    raise AssertionError("the crash didn't come through")
+                except RuntimeError:
+                    pass
+                job.state = "error"   # (as the GPU worker ends it)
+                states.append(P.Project.load(proj.name).train["state"])
+                jobs.JOBS.pop(job.id, None)
+            assert states == ["failed", "paused"], states
+        finally:
+            trainer.Trainer, gpu.MODELS, jobs.GPU_QUEUE = saved
+            DA.ACTIVE.pop(proj.name, None)
+    return "no resume point: failed; with one: paused"
+
+
+@check("bugs-da 7: two trainings started at the same moment (two quick POSTs, the form and Do it all): exactly one starts, the other is told one voice trains at a time, and the one running is the one Pause and Stop reach")
+def u_start_race():
+    import inspect
+    import threading
+    import types
+    from undercover.core import jobs
+    from undercover.core.voices import ModelError
+    from undercover.doubleagent import api as DA, project as P
+    with isolated_data():
+        a, b = P.Project.create("Race One", "speaking"), P.Project.create("Race Two", "speaking")
+        saved = DA.check_voice_name, jobs.GPU_QUEUE
+        jobs.GPU_QUEUE = types.SimpleNamespace(put=lambda item: None)
+
+        def slow_check(proj, name):   # (a wide gap between the checks and the ACTIVE entry, as a busy PC's)
+            time.sleep(0.3)
+            return saved[0](proj, name)
+        DA.check_voice_name = slow_check
+        from undercover.doubleagent import service   # (the queue's runs take the same step)
+        for fn in (service.train_new_voice, service.run_project):
+            assert "with train_api._STARTING:" in inspect.getsource(fn), fn.__name__
+        try:
+            for first, second in ((DA.start_train, DA.start_train), (DA.start_auto, DA.start_train)):
+                go, got = threading.Barrier(2), []
+
+                def start(fn, proj):
+                    go.wait()
+                    try:
+                        got.append(("ok", fn(proj.name, {"fresh": True, "voice_name": f"{proj.name}-uc"})))
+                    except ModelError as e:
+                        got.append(("refused", str(e)))
+                ts = [threading.Thread(target=start, args=(fn, p)) for fn, p in ((first, a), (second, b))]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join(10)
+                ok = [j for k, j in got if k == "ok"]
+                assert len(ok) == 1 and len(got) == 2 and "one voice trains at a time" in next(m for k, m in got if k == "refused").lower(), got
+                assert [x["job"] for x in DA.ACTIVE.values() if not x["job"].finished] == ok, DA.ACTIVE
+                for n in (a.name, b.name):
+                    x = DA.ACTIVE.pop(n, None)
+                    if x:
+                        x["job"].state = "cancelled"
+                        jobs.JOBS.pop(x["job"].id, None)
+        finally:
+            DA.check_voice_name, jobs.GPU_QUEUE = saved
+            for n in (a.name, b.name):
+                DA.ACTIVE.pop(n, None)
+    return "form + form, Do it all + form: one each time"
+
+
+@check("bugs-da 8: SpeakEasy's Reader thread ends soon after a Stop, its read-ahead queue full and nobody reading it (it used to wait on it for good, one thread per Stop); an error still reaches the job")
+def u_read_ahead_stop():
+    import inspect
+    import queue
+    import threading
+    from undercover.speakeasy import speak
+    assert "_read_ahead" in inspect.getsource(speak.make_speech), "make_speech reads ahead some other way"
+    sents = [{"text": f"Sentence {i}."} for i in range(10)]
+    q, stop = queue.Queue(maxsize=3), threading.Event()
+    t = threading.Thread(target=speak._read_ahead, args=(sents, lambda text: text, q, stop), daemon=True)
+    t.start()
+    first = q.get(timeout=5)   # the job takes one sentence, then is stopped
+    assert first[0] == "Sentence 0.", first
+    time.sleep(0.3)   # (the reader fills the queue and waits on it)
+    stop.set()
+    t.join(1.0)
+    assert not t.is_alive(), "the Reader's thread still waits on the queue after a Stop"
+
+    def broken(text):
+        raise RuntimeError("the Reader fell over")
+    q2 = queue.Queue(maxsize=3)
+    t = threading.Thread(target=speak._read_ahead, args=(sents, broken, q2, threading.Event()), daemon=True)
+    t.start()
+    t.join(2.0)
+    e = q2.get_nowait()
+    assert isinstance(e, RuntimeError) and not t.is_alive(), e
+    return "gone within 1 s of the Stop; an error handed over"
+
+
+@check("bugs-da 9: a training history with a line cut short (a crash as it was written) still loads: the project page and Resume read the rest, a NaN loss reaches the page as nothing, and Resume rewrites the history whole and safely")
+def u_history_cut():
+    import inspect
+    from undercover.doubleagent import api as DA, project as P, trainer
+    with isolated_data():
+        proj = P.Project.create("Cut Short", "speaking")
+        tdir = proj.dir / "train"
+        tdir.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps({"epoch": 1, "secs": 2.0, "val": 0.5, "mel": 30.0}),
+                 json.dumps({"epoch": 2, "secs": 2.0, "val": float("nan"), "mel": float("inf")}),
+                 '{"epoch": 3, "secs": 2.0, "va']
+        (tdir / "history.jsonl").write_text("\n".join(lines), encoding="utf-8")
+        hist = trainer.read_history(tdir / "history.jsonl")
+        assert [h["epoch"] for h in hist] == [1, 2], hist
+        proj.train["saves"] = [{"epoch": 2, "val": float("nan")}]   # (a diverged training's save, and its losses)
+        proj.save()
+        page = DA.project_json(P.Project.load(proj.name))
+        json.dumps(page, allow_nan=False)   # (what a browser can parse)
+        assert [(h["val"], h["mel"]) for h in page["history"]] == [(0.5, 30.0), (None, None)], page["history"]
+        assert page["saves"][0]["val"] is None, page["saves"]
+        assert trainer.read_history(tdir / "nothing.jsonl") == []
+    src = inspect.getsource(trainer.Trainer.run)
+    assert 'fsutil.write_text(self.tdir / "history.jsonl"' in src and "hf.write_text(" not in src
+    return "2 of 3 lines read; the NaN sent as null"
+
+
+@check("bugs-da 10: a [pause] at the very start of the text is silence before the first words (it used to be dropped); it stays on the first piece when pieces are joined or split at commas, and both readings put it there")
+def u_lead_pause():
+    import inspect
+    from undercover.core.cadence import render
+    from undercover.speakeasy import speak, tags, tts
+    d = lambda text: tags.directions(tts.sentences(text))[0]
+    ps = d("[pause 2s] Hello there, my friend. How are you today?")
+    assert ps[0]["lead"] == 2.0 and "hold" not in ps[0] and ps[0]["text"].startswith("Hello") and "lead" not in ps[1], ps
+    assert d("[pause] [louder] Go on then.")[0]["lead"] == tags.PAUSE_S
+    assert all("lead" not in p for p in d("Hello there. [pause 2s] Again here."))   # (a later pause stays the one before's)
+    j = render.join_short([{**ps[0], "text": "Hi.", "pause": 0.3}, {"text": "Now we start this.", "pause": 0.0}])
+    assert len(j) == 1 and j[0]["lead"] == 2.0, j
+    c = render.split_clauses([ps[0]])
+    assert [x.get("lead") for x in c] == [2.0, None], c
+    src = inspect.getsource(speak.make_speech) + inspect.getsource(speak._make_cadence)
+    assert src.count('s.get("lead")') == 2, "a reading leaves the lead out"
+    return "lead 2.0 s on the first piece; kept by join and split; both readings"
+
+
+@check("bugs-da side note: sentences left out for not being in English are counted and said once under the result (they used to vanish without a word); a text with nothing in English says so")
+def u_not_english():
+    import inspect
+    from undercover.speakeasy import speak, tags, tts
+    sents = tts.sentences("Hello there, friend.\n\nПривет, как дела?\n\nこんにちは。\n\nGood night [pause 2s] everyone.")
+    ps = tags.directions(sents)[0]
+    assert all(any(c.isascii() and c.isalpha() for c in p["text"]) for p in ps), ps
+    assert tags.not_english(sents) == 2 and tags.not_english(tts.sentences("Just English [pause], 42 times.")) == 0
+    with isolated_data():
+        speak.speech_dir()
+        m = {"id": "abcdef0123", "file": "x.flac", "not_english": 2}
+        assert speak._item(m)["not_english"] == 2 and speak._item({**m, "not_english": None})["not_english"] == 0
+    src = inspect.getsource(speak.make_speech) + inspect.getsource(speak._save)
+    assert '"not_english": tags.not_english(raw)' in src and '"not_english": int(p.get("not_english") or 0)' in src
+    js = (ROOT / "undercover" / "web" / "speakeasy.js").read_text(encoding="utf-8")
+    assert "ev.result.not_english" in js and "isn't in English" in js
+    return "2 of 4 paragraphs counted; said under the result"
+
+
 @contextlib.contextmanager
 def isolated_data():
     """Every [paths] folder, config.toml and the storage allow-list point into a fresh temp dir for the duration (the
@@ -7939,7 +9349,7 @@ def u_rolloff_covers():
     # strays, only inside the lists' folder; one with the cover's delete, the list's folder only); a new caller must be added
     # here on purpose
     assert sorted(c.split(":")[0] for c in calls["remove_files("]) == ["app/firstrun.py", "core/doctor.py", "core/tailnet.py",
-                                                                        "core/tailnet.py", "core/themes.py",
+                                                                        "core/tailnet.py", "core/tailnet.py", "core/themes.py",   # (forget: the hidden link's too)
                                                                         "core/vault.py", "core/vault.py", "core/voices.py", "core/ytdlp.py", "doubleagent/improved.py",
                                                                         "frontman/edits.py", "frontman/edits.py", "frontman/edits.py",
                                                                         "frontman/history.py", "safehouse/api.py", "safehouse/library.py", *["safehouse/smaller.py"] * 10,
@@ -8457,7 +9867,7 @@ def u_edits():
     e = E.check_edit({**sing, "t0": 20.4, "t1": 40.4}, doc)
     assert (e["t0"], e["t1"]) == (20.4, 40.4) and e["moved"] == "", e
     e = E.check_edit({**sing, "t0": 19.0, "t1": 39.0}, doc)
-    assert (e["t0"], e["t1"]) == (20.02, 40.02) and 'The start moved past "w34"' in e["moved"] and 'The end moved past "w74"' in e["moved"], e
+    assert (e["t0"], e["t1"]) == (20.02, 40.02) and e["moved"] == 'It starts just after "w35" and ends just after "w75" (0:20–0:40).', e   # (the word next to where it landed)
     assert e["words"] == [36, 75], e
     e = E.check_edit({**sing, "section": 1}, doc)
     assert (e["t0"], e["t1"]) == (20.98, 40.02), e
@@ -8466,7 +9876,7 @@ def u_edits():
     e = E.check_edit({**sing, "t0": 0.01, "t1": 59.99}, doc)
     assert (e["t0"], e["t1"]) == (0.0, 60.0), e   # the ends of the song are ends
     e = E.check_edit({**sing, "t0": 44.0, "t1": 59.99}, doc)
-    assert (e["t0"], e["t1"]) == (45.0, 60.0) and "between two sung sounds" in e["moved"], e   # a dip only with no silence near, and it says so
+    assert (e["t0"], e["t1"]) == (45.0, 60.0) and e["moved"] == 'It starts just after "w85" and ends at the end of the song (0:45–1:00); the join at its start may be heard.', e   # a dip only with no silence near, and it says so
     # what's refused, and the list unchanged
     for bad in ([], "x", None, 3, {**sing}, {**sing, "t0": 1}, {**sing, "t0": 1, "t1": 9, "section": 0},
                 {**sing, "t0": 1, "t1": 9, "path": "../x"}, {**sing, "t0": float("nan"), "t1": 9}, {**sing, "t0": 1, "t1": float("inf")},
@@ -8485,7 +9895,7 @@ def u_edits():
     refused({"op": "key", "part": "lead", "t0": 20.2, "t1": 40.2}, doc, "key")
     assert E.check_edit({**sing, "t0": 20.2, "t1": 40.2, "note": "a\u202eb\x07c\nd\u200fé"}, doc)["note"] == "abcdé"   # (outside text, shown as text)
     long = [list(w) for w in words]   # a heard word of any length can't make an edit the list can't read back
-    long[34][0], long[74][0], long[6][0] = (" " + "x" * 180,) * 3
+    long[35][0], long[75][0], long[6][0] = (" " + "x" * 180,) * 3
     big = E.new_doc("0123456789", long, rows, plan, plan, 60.0, {"A": 0, "B": -1}, pts, gate, True, True)
     e = E.check_edit({**sing, "t0": 19.0, "t1": 39.0}, big)
     assert len(e["moved"]) <= E.MAX_SAID and '"' + "x" * E.MAX_WORD + '"' in e["moved"], e["moved"]
@@ -8692,6 +10102,8 @@ def u_edits():
             assert E.result_of(it["id"]) == r
             new = E.keep(H.get(it["id"]))
             assert new["id"] != it["id"] and new["edits"] == 2 and new["edited_from"] == it["id"]
+            assert new["title"] == "T (edited)" and Path(new["output"]).stem == "T (edited)", new["title"]   # one name: the file's, numbered as it is
+            assert E.keep_name(H.get(it["id"]), "flac")[1] == E.keep_name(H.get(new["id"]), "flac")[1] == "T (edited) 2"   # a kept one counts on, not "(edited) (edited)"
             assert pitched and E.pitch_of(E.load(new["id"])).keys() == E.pitch_of(E.load(it["id"])).keys() == {"lead", "backing"} and pitched[-2:] == [False, True]   # (read with an edit, kept with the list)
             try:
                 E.keep(H.get(it["id"]))   # a version is kept once: each Keep rolls a cover off the tray
@@ -8703,6 +10115,7 @@ def u_edits():
             E.mix = stand_in
             E.step(engine, it, 1)
             second = E.keep(H.get(it["id"]))
+            assert second["title"] == "T (edited) 2", second["title"]
             for to in (2, 1, 2):
                 E.step(engine, it, to)
                 try:
@@ -8847,8 +10260,82 @@ def u_edits():
     src = (Path(ROOT) / "undercover" / "frontman" / "pipeline.py").read_text(encoding="utf-8")
     assert "edits.at_make(res.id" in src and "heard.update(words=words, rows=rows)" in src
     assert '"edits": h.get("edits") or 0' in src
-    assert 'one_line=edit["part"] == "backing"' in (Path(ROOT) / "undercover" / "frontman" / "edits.py").read_text(encoding="utf-8")
-    return "the gate, snapping, compile, undo, a stored list as data, the overlay, a whole edit, Keep, the routes"
+    assert 'one_line=part == "backing"' in (Path(ROOT) / "undercover" / "frontman" / "edits.py").read_text(encoding="utf-8")
+    # chorus "keep": the cover silenced the lead's leftovers under the lines kept in the backing, and the list sings from that lead too
+    with isolated_data():
+        from undercover.core.config import path
+        from undercover.frontman.pipeline import CoverOptions
+        g = E._gate_of({"instrument": [], "chorus": [(2.0, 6.0)]}, CoverOptions(voice="x", chorus="keep"))
+        assert g == {"instrument": [], "chorus": [[2.0, 6.0]], "mode": "keep"}, g
+        sd = path("cache_dir") / "sep"
+        sd.mkdir(parents=True, exist_ok=True)
+        st = {}
+        for k, v in (("vocals", 0.1), ("backing", 0.1), ("instrumental", 0.0), ("converted", 0.1)):
+            st[k] = sd / f"{k}.flac"
+            sf.write(str(st[k]), np.full((16000 * 10, 2), v, np.float32), 16000)
+        item = {"id": "0123456789", "song": "", "stems": {k: str(st[k]) for k in ("vocals", "backing", "instrumental")},
+                "converted_vocal": str(st["converted"]), "options": {"voice": "x", "chorus": "keep"}}
+        y, _ = sf.read(str(E._stems(None, item, {"gate": g, "cover": item["id"]}, E._options(item))["vocals"]), dtype="float32")
+        assert abs(y[16000 * 4]).max() < 1e-4 and abs(y[16000 * 8] - 0.1).max() < 1e-3, (y[16000 * 4], y[16000 * 8])
+        E._drop(list(E.folder(item["id"]).glob("gate_*")))
+        from undercover.frontman import leadgate as LG
+        real = (E.get_voice, D.heard_words, E.read_pitch, LG.plan)
+        E.get_voice, D.heard_words, E.read_pitch = (lambda v: None), (lambda *a, **k: []), (lambda *a, **k: None)
+        LG.plan = lambda lead, back=None: {"instrument": [], "chorus": [(2.0, 6.0)]}
+        try:
+            doc = E.prepare(None, item, lambda *a: None)   # the list's landing points from the lead the cover sang: a silence at 2-6 s
+        finally:
+            E.get_voice, D.heard_words, E.read_pitch, LG.plan = real
+        assert doc["gate"]["chorus"] == [[2.0, 6.0]] and any(a <= 2.1 and b >= 5.9 for a, b in doc["points"]["lead"]), doc["points"]
+        # "top" with no chorus: the cover's gate took out only the instrument, and the list follows it (no refusal)
+        top = {"instrument": [[2.0, 6.0]], "chorus": [], "mode": "top"}
+        y, _ = sf.read(str(E._stems(None, item, {"gate": top, "cover": "abcdef0123"}, E._options(item))["vocals"]), dtype="float32")
+        assert abs(y[16000 * 4]).max() < 1e-4, y[16000 * 4]
+        try:
+            E._stems(None, item, {"gate": {**top, "chorus": [[7.0, 9.0]]}, "cover": "abcdef0123"}, E._options(item))
+            raise AssertionError("followed a top chorus")
+        except ModelError:
+            pass
+    # the quiet before the first line and after the last are landing places: the song's last line can be edited by its words
+    t = np.arange(16000 * 30) / 16000
+    x = np.where(((t >= 8) & (t < 12)) | ((t >= 15) & (t < 20)), 0.3 * np.sin(2 * np.pi * 220 * t), 0.0).astype(np.float32)
+    ws = [[f" w{i}", 8 + 0.3 * i, 8.2 + 0.3 * i] for i in range(12)] + [[f" x{i}", 15 + 0.3 * i, 15.2 + 0.3 * i] for i in range(15)]
+    two = [[0.0, 13.5, "A"], [13.5, 30.0, "B"]]
+    pd = E.new_doc("0123456789", ws, [], two, two, 30.0, {"A": 0, "B": 0}, E.snap_points(x, x, ws), gate, True, True)
+    assert pd["points"]["lead"] == [[0.0, 8.0], [12.0, 15.0], [20.0, 30.0]], pd["points"]
+    e = E.check_edit({"op": "octave", "part": "lead", "octave": 1, "words": [12, 26], "words_hash": pd["words_hash"]}, pd)
+    assert e["t1"] > 20.0 and "may be heard" not in (e["moved"] or ""), e   # the end in the outro
+    e = E.check_edit({"op": "octave", "part": "lead", "octave": 1, "words": [0, 11], "words_hash": pd["words_hash"]}, pd)
+    assert 7.9 <= e["t0"] <= 8.0 and "may be heard" not in (e["moved"] or ""), e   # the first line's start in the intro's quiet
+    assert e["moved"] == 'It starts just before "w0" and ends just after "w11" (0:07–0:12).', e   # an edge moved outward is past none of its own words
+    e = E.check_edit({"op": "octave", "part": "lead", "octave": 1, "t0": 6.0, "t1": 16.5}, pd)   # an end moved in: the nearest word it left out
+    assert (e["t0"], e["t1"], e["moved"]) == (6.0, 14.98, 'It starts just before "w0" and ends just before "x0" (0:06–0:14).'), e
+    refused({"op": "octave", "part": "lead", "octave": 1, "words": [0, 5], "words_hash": pd["words_hash"]}, pd, 'near the end, at "w5"')   # never back past the start
+    assert E.snap_points(np.zeros(16000, np.float32), None, [])["lead"] == []   # (nothing sung: no landing places made up)
+    long_back = np.concatenate([x, 0.3 * np.sin(2 * np.pi * 220 * np.arange(16000 * 3) / 16000).astype(np.float32), np.zeros(16000, np.float32)])
+    assert max(b for a, b in E.snap_points(x, long_back, ws)["backing"]) <= 30.0   # (a backing longer than the lead: the song still ends with the lead)
+    one = {**pd, "points": {"lead": [[12.5, 13.5]], "backing": [], "dips": [11.0]}}   # one word, a dip before it and a silence after
+    refused({"op": "octave", "part": "lead", "octave": 1, "t0": 11.9, "t1": 12.3}, one, "too short")   # its start snaps past it: too short, as said
+    # a mix that fails before it mixes (the polish, a loudness read) leaves no mix_ folder in the cache
+    with isolated_data():
+        from undercover.core.config import path
+        import undercover.frontman.remix as RX
+        real_polish = RX.polish_vocal
+        RX.polish_vocal = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the polish went"))
+        try:
+            for s in (RX.MixSettings(polish=True), RX.MixSettings(polish=False, reverb=None)):
+                try:   # (no polish: the loudness of a file that isn't there fails)
+                    RX.remix(path("cache_dir") / "no-inst.flac", path("cache_dir") / "no-vox.flac", path("cache_dir") / "no-orig.flac",
+                             path("output_dir") / "x", s=s, reverb_ref=path("cache_dir") / "no-rev.flac")
+                    raise AssertionError("mixed")
+                except AssertionError:
+                    raise
+                except Exception:   # noqa: BLE001 - any failure will do
+                    pass
+                assert not list(path("cache_dir").glob("mix_*")), list(path("cache_dir").iterdir())
+        finally:
+            RX.polish_vocal = real_polish
+    return "the gate, snapping, compile, undo, a stored list as data, the overlay, a whole edit, Keep, the routes, a kept chorus as the cover had it, intro and outro landings"
 
 
 @check("duets (1.2): the lead's own lines (split only at its silences), choruses where words come back, a repeating pre-chorus left with its verse, a change between sentences, Take turns with one singer on the verses and the other on the choruses and By line, one singer at a time; the fallback; the stitch changes voice only in the lead's silence with an equal-power fade; the backing converted in each section's singer as a cover would; a plan from outside checked; the fit for two; the one-shot's 'A and B'; the cover's duet options checked strictly; the pitch track read once")
@@ -9185,6 +10672,10 @@ def u_duets():
             assert OS.split_duet(text) == {"person": "Michael Jackson", "with": "Barry White", "voice": "barry-white-uc"}, text
         assert OS.split_duet("Michael Jackson and Prince") == {"person": "Michael Jackson", "with": "Prince", "voice": None}
         assert OS.split_duet("Simon and Garfunkel") is None and OS.split_duet("Hall and Oates") is None
+        # neither here: two singers only as two full names, never a band's ("the ...", a list with commas, one-word names)
+        assert OS.split_duet("Daryl Hall and John Oates") == {"person": "Daryl Hall", "with": "John Oates", "voice": None}
+        for band in ("Glenn Miller and His Orchestra", "Tom Petty and the Heartbreakers", "Peter, Paul and Mary", "Earth, Wind and Fire", "Sly and the Family Stone", "Mumford & Sons"):
+            assert OS.split_duet(band) is None, band
         assert OS.split_duet("Michael Jackson") is None and OS.split_duet("Michael Jackson and Michael Jackson") is None
     finally:
         OS.installed_for = real_inst
@@ -9477,6 +10968,77 @@ def u_duets():
     finally:
         RM.lufs = real_lufs
     assert 'if opts.duet_backing == "other":' in inspect.getsource(PL.CoverEngine.make_cover)
+    # a converted backing that's a chord: the notes say where it may waver (no audio change). Only when the backing is
+    # converted (a quiet one never is: _duet_backing and the backing voice's own rule above)
+    import tempfile as _tf
+    import soundfile as _sf
+    from undercover.core.engine.convert import load_16k as _l16
+
+    def tone_salience(x):   # a stand-in for RMVPE: each 10 ms frame's spectral peaks, at their own pitch bins
+        win, n = 2048, len(x) // 160
+        xp, hz = np.pad(x, (win // 2, win // 2)), np.fft.rfftfreq(2048, 1 / 16000)
+        out = np.zeros((n, 360), np.float32)
+        for i in range(n):
+            m = np.abs(np.fft.rfft(xp[i * 160:i * 160 + win] * np.hanning(win)))
+            if m.max() < 1.0:
+                continue
+            for k in np.flatnonzero((m[1:-1] > m[:-2]) & (m[1:-1] >= m[2:]) & (m[1:-1] > 0.3 * m.max())) + 1:
+                b = int(round((1200 * np.log2(hz[k] / 10) - 1997.3794084376191) / 20))
+                if 0 <= b < 360:
+                    out[i, b] = 0.9 * m[k] / m.max()
+        return out
+    t = np.arange(14 * sr) / sr
+    solo = np.where((t >= 2) & (t < 12), 0.2 * np.sin(2 * np.pi * 440 * t), 0).astype(np.float32)
+    third = solo + np.where((t >= 5.5) & (t < 9.5), 0.2 * np.sin(2 * np.pi * 554.37 * t), 0).astype(np.float32)   # a major third up
+    eng = SimpleNamespace(converter=SimpleNamespace(rmvpe=SimpleNamespace(salience=tone_salience)))
+    with _tf.TemporaryDirectory(prefix="uc-chord-") as td:   # (its own folder: never the user's)
+        for name, x in (("third", third), ("solo", solo)):
+            _sf.write(str(Path(td) / f"{name}.wav"), x, sr)
+        spans = D.chord_spans(tone_salience(_l16(Path(td) / "third.wav")))
+        assert len(spans) == 1 and abs(spans[0][0] - 5.5) < 0.2 and abs(spans[0][1] - 9.5) < 0.2, spans
+        notes = []
+        PL.CoverEngine._chord_note(eng, _l16(Path(td) / "third.wav"), notes)
+        assert notes == ["The backing at 0:05-0:10 is a chord of several voices; one singer can't follow it cleanly, "
+                         "so it may waver there."], notes
+        notes = []
+        PL.CoverEngine._chord_note(eng, _l16(Path(td) / "solo.wav"), notes)
+        assert notes == [] and D.chord_spans(tone_salience(_l16(Path(td) / "solo.wav"))) == [], notes
+    # two chords a moment apart are one; a short one isn't named; past three, "and N more"
+    sal = np.zeros((6000, 360), np.float32)
+    sal[100:500, 100] = sal[100:500, 120] = 0.8     # 1-5 s, a chord
+    sal[500:550, 100] = 0.8                          # half a second of one line
+    sal[550:900, 100] = sal[550:900, 120] = 0.8     # then the chord again, to 9 s: one stretch
+    sal[2000:2200, 100] = sal[2000:2200, 120] = 0.8  # 2 s: too short to name
+    sal[3000:3400, 150] = 0.8                        # one line alone: not a chord
+    assert D.chord_spans(sal) == [[1.0, 9.0]], D.chord_spans(sal)
+    stabs = np.zeros((1000, 360), np.float32)
+    for a in range(100, 600, 90):   # a chord stab of 0.2 s every 0.9 s: under a second of it in 5 s isn't a sung chord
+        stabs[a:a + 20, 100] = stabs[a:a + 20, 120] = 0.8
+    assert D.chord_spans(stabs) == [], D.chord_spans(stabs)
+    assert D.chord_spans(np.zeros((200, 360), np.float32)) == [] and D.chord_note([]) is None
+    five = [[1.0, 4.0], [10.0, 14.0], [70.0, 74.5], [80.0, 84.0], [90.0, 94.0]]
+    assert D.chord_note(five).startswith("The backing at 0:01-0:04, 0:10-0:14, 1:10-1:15 and 2 more places is a chord"), D.chord_note(five)
+    assert "0:10-0:14 and 1:10-1:15 is" in D.chord_note(five[:3]) and "and 1 more place is" in D.chord_note(five[:4])
+    deaf, notes = SimpleNamespace(converter=SimpleNamespace(rmvpe=SimpleNamespace(salience=lambda x: 1 / 0))), []
+    PL.CoverEngine._chord_note(deaf, np.zeros(sr, np.float32), notes)
+    assert notes == []   # (a measure that fails costs the note, never the cover)
+    # the read: a minute at a time, frames end to end; at the scale the conversion reads it (a peak over 1 brought down)
+    seen = []
+    def counting(x):
+        seen.append((len(x), float(np.abs(x).max())))
+        return np.zeros((len(x) // 160 + 1, 360), np.float32)   # (RMVPE's own count: one frame more than the hop's)
+    real_spans = D.chord_spans
+    try:
+        D.chord_spans = lambda s: (seen.append(s.shape), [])[1]
+        loud = np.full(int(130.5 * sr), 2.0, np.float32)
+        PL.CoverEngine._chord_note(SimpleNamespace(converter=SimpleNamespace(rmvpe=SimpleNamespace(salience=counting))), loud, [])
+    finally:
+        D.chord_spans = real_spans
+    assert [n for n, _ in seen[:3]] == [60 * sr, 60 * sr, int(10.5 * sr)] and seen[3] == (13050, 360), seen
+    assert all(abs(m - 0.95) < 1e-4 for _, m in seen[:3]), seen
+    src = inspect.getsource(PL.CoverEngine.make_cover)
+    assert src.count("self._chord_note(back16, notes)") == 1 and "if conv_backing:" in src   # (a backing voice's and a duet's)
+    assert src.index("if dback:   # the backing as the lead") < src.index("self._chord_note(") < src.index('secs["convert"]')
     import inspect as _ins
     from undercover.frontman import oneshot as OS3
     os_src = _ins.getsource(OS3.run)
@@ -9490,7 +11052,7 @@ def u_duets():
     assert 'data-v="lines" hidden' in page and 'id="fm-duet-strip"' in page   # By line waits for the ear; style A's strip
     duet_box = page[page.index('id="fm-duet-way-box"'):page.index("</div>", page.index('id="fm-duet-backing-note"'))]
     assert 'id="fm-duet-backing"' in duet_box and 'data-v="singers"' in duet_box and 'data-v="other"' in duet_box and 'data-v="original"' in duet_box
-    assert 'data-v="mine" data-deep disabled' in duet_box   # I'll choose: Deep Cover's, and shut until its editor exists
+    assert 'data-v="mine"' not in duet_box   # I'll choose: back with its editor, after 1.2 (Internal Affairs D6)
     js = (ROOT / "undercover" / "web" / "app.js").read_text(encoding="utf-8")
     assert "S.opts.duet_backing = b.dataset.v" in js and "S.defaults.duet_backing" in js and "sel.hidden = duet" in js
     assert "Object.prototype.hasOwnProperty.call(DUET_BACKINGS, v)" in js   # (a stored "constructor" is no backing)
@@ -9521,9 +11083,15 @@ def u_duets():
         _sf.write(str(kd / "vocals.flac"), tone, sr)
         assert _PL2.backing_quiet(kd) is None   # one stem alone: an interrupted split
         _sf.write(str(kd / "instrumental.flac"), hiss, sr)
-        assert _PL2.backing_quiet(kd) is True
+        from undercover.core import manifest as _MF
+        try:   # the loudness is ffmpeg's (remix.lufs): a PC without it (GitHub's runner) gets None, no note, and no failure
+            _MF.ffmpeg()
+            has_ff = True
+        except Exception:   # noqa: BLE001 - ModelError: not installed
+            has_ff = False
+        assert _PL2.backing_quiet(kd) is (True if has_ff else None)
         _sf.write(str(kd / "instrumental.flac"), tone, sr)
-        assert _PL2.backing_quiet(kd) is False
+        assert _PL2.backing_quiet(kd) is (False if has_ff else None)
         _sf.write(str(kd / "vocals.flac"), np.zeros(sr * 4, np.float32), sr)
         _sf.write(str(kd / "instrumental.flac"), hiss, sr)
         assert _PL2.backing_quiet(kd) is None   # no lead found (sung in harmony): its own note, not this one
@@ -9543,7 +11111,376 @@ def u_duets():
     assert "lufs(back) < BACKING_QUIET_LUFS" in _i2.getsource(_PL2.CoverEngine._duet_backing)   # one line for both
     assert "backing_quiet(k_dir) if opts.duet_voice and song is not None" in _i2.getsource(_PL2.estimate_for)
     assert "S.estimate.song === S.song?.id" in js and "summary(); duetBackNote();" in js   # (another song's measure is never said)
-    return "Hello's shape found (V C V C V C), both ways, cuts in the quiet; fallback by twos; equal-power stitch; plans checked; fit for two; 'A and B'; options checked; one pitch track"
+    return ("Hello's shape found (V C V C V C), both ways, cuts in the quiet; fallback by twos; equal-power stitch; plans checked; fit for two; 'A and B'; options checked; one pitch track"
+            + ("" if has_ff else "; the quiet backing's loudness not measured (no ffmpeg here): said as nothing"))
+
+
+def _js_between(src: str, start: str, end: str) -> str:
+    """The page's own code from start up to (not including) end, to run on its own in headless Chrome."""
+    i = src.index(start)
+    return src[i:src.index(end, i)]
+
+
+def _js_run(script: str) -> list | None:
+    """Runs script in headless Chrome on a blank page (muted); the script sets `out` to a JSON-able list (the failures,
+    plain words). -> that list, or None when there's no Chrome here."""
+    import subprocess, tempfile
+    exe = _chrome()
+    if not exe:
+        return None
+    with tempfile.TemporaryDirectory() as td:
+        page = Path(td) / "t.html"
+        page.write_text("<!doctype html><meta charset=utf-8><body><pre id=o></pre><script>let out = ['did not run'];\ntry {\n" + script
+                        + "\n} catch (e) { out = ['threw: ' + e.message]; }\ndocument.getElementById('o').textContent = 'RESULT ' + "
+                          "JSON.stringify(out).replace(/[<>&]/g, c => ({'<': '[lt]', '>': '[gt]', '&': '[amp]'}[c])) + ' END';</script>",
+                        encoding="utf-8")
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--dump-dom",
+                                page.as_uri()], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+    m = re.search(r"RESULT (.*?) END", r.stdout)
+    assert m, r.stdout[-300:]
+    return json.loads(m.group(1))
+
+
+@check("the one-shot's settings say why in plain words outside Deep Cover, the range's numbers only in it (Internal Affairs pass 15)")
+def u_oneshot_fit_words():
+    from undercover.frontman import oneshot as OS
+    assert OS.fit_words(0.0) == "the whole melody in the voice's range"
+    assert OS.fit_words(0.004) == "the whole melody in the voice's range"   # (said as 0% in Deep Cover)
+    assert OS.fit_words(0.12) == "most of the melody in the voice's range"
+    assert OS.fit_words(0.25) == "most of the melody in the voice's range"
+    assert OS.fit_words(0.4) == "much of the melody past the voice's range"
+    for o in (0.0, 0.12, 0.4):
+        assert not re.search(r"\d|Hz", OS.fit_words(o))
+    src = (ROOT / "undercover" / "frontman" / "oneshot.py").read_text(encoding="utf-8")
+    assert 'say = fit_words(fit["outside"])' in src and '**({"say": say} if say else {})' in src
+    js = (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
+    assert "<span data-basic> (${esc(set.say)})</span>" in js and "<span data-deep> (${esc(set.why)})</span>" in js, "whyWords"
+    # the why is drawn only through whyWords: never bare in the basic view
+    assert js.count("set.why") + js.count("settings.why") == 2 and js.count("whyWords(") == 2, "every why through whyWords"
+    return "plain words at 0%, 12%, 25%, 40%; the numbers in Deep Cover only"
+
+
+@check("duets in the one-shot (Internal Affairs D1): the plan, the voice step and the done line name both singers, taking turns; the done line's key is the cover's own (the fit for two); the say line keeps both names; a second singer who isn't a voice here is said before anything starts")
+def u_duet_oneshot_names():
+    from types import SimpleNamespace
+    from undercover.core import voices as V
+    from undercover.doubleagent import service
+    from undercover.frontman import ambiguity as A, api as fapi, oneshot as OS
+    # the cover's own numbers replace the first voice's alone (the history's options, read as data)
+    plan = {"settings": {"octave": 0, "key": -6, "why": "first voice alone", "options": {"key": -6, "octave": 0, "fit": True}},
+            "settings_fit": {"octave": 0, "key": -6, "alt": {"octave": -1, "key": 6}}}
+    OS.duet_settings(plan, {"key": -5, "octave": 0, "duet_octave": 1, "fit": True}, ["Polished.", "Fit for two: key -5, A at octave +0, B at octave +1."])
+    s = plan["settings"]
+    assert (s["key"], s["octave"], s["duet_octave"]) == (-5, 0, 1) and s["options"]["key"] == -5 and s["options"]["duet_octave"] == 1, s
+    assert s["why"] == "key -5, A at octave +0, B at octave +1" and "settings_fit" not in plan, plan
+    plan3 = {"settings": {"octave": 0, "key": 3, "why": "song melody ~220 Hz, voice ~110 Hz"}}   # (no range for either: the cover says so)
+    OS.duet_settings(plan3, {"key": 3, "octave": 0}, ["Fit to voice: neither A nor B has a measured range yet, so your octave and key were used."])
+    assert plan3["settings"]["why"] == "neither A nor B has a measured range yet, so your octave and key were used", plan3
+    plan2 = {"settings": {"octave": 1, "key": 2, "why": "w"}}
+    OS.duet_settings(plan2, {"key": True, "octave": "x"}, [])   # (nothing a number can't be is taken)
+    assert plan2["settings"] == {"octave": 1, "key": 2, "why": "w"}, plan2
+    # the first voice's fit in plain words isn't the duet's: it goes with the first numbers (Internal Affairs pass 15)
+    plan4 = {"settings": {"octave": 0, "key": 0, "why": "w", "say": "the whole melody in the voice's range"}}
+    OS.duet_settings(plan4, {}, [])
+    assert "say" not in plan4["settings"], plan4
+    # the voice step of a duet names both singers, once both are known (Internal Affairs pass 15)
+    assert OS.both_voices("Ann", "Bo") == "Using your voices “Ann” and “Bo”"
+    src = (ROOT / "undercover" / "frontman" / "oneshot.py").read_text(encoding="utf-8")
+    assert "if opts.duet_voice and item:" in src and 'duet_settings(plan, item.get("options") or {}, res.notes)' in src
+    assert 'push("voice", 1.0, both_voices(label_of(v.name), label_of(duet["voice"])))' in src
+    # the plan: both names in the say line, the alone sentence before anything starts
+    vs = {"barry-white-uc": "Barry White", "michael-jackson-uc": "Michael Jackson"}
+    find = lambda p: [SimpleNamespace(name=n, display=d, extra={"trained": True}) for n, d in vs.items() if d.lower() == p.lower().strip()]
+    keep = (service.installed_for, OS.installed_for, service.voice_quality, V.get_voice, A.choices_for, A.recall, service.online_for)
+    service.installed_for = OS.installed_for = find
+    service.voice_quality = lambda v: {"ok": True, "problems": []}
+    V.get_voice = lambda n: SimpleNamespace(name=n, display=vs[n], extra={})
+    A.choices_for = lambda *a, **k: []
+    A.recall = lambda *a, **k: None
+    service.online_for = lambda p, n=2: []
+
+    def plan_of(text):
+        h = _FakeHandler()
+        fapi._auto_plan(h, text, False)
+        assert h.err is None, h.err
+        return h.out
+    try:
+        with isolated_data():
+            p = plan_of("Hold On by Barry White and Michael Jackson")
+            assert p["person"] == "Barry White" and p["duet"]["voice"] == "michael-jackson-uc" and p["duet"]["display"] == "Michael Jackson", p
+            assert "alone" not in p["duet"] and "“by Barry White and Michael Jackson”" in p["note"], p
+            assert "“Hold On by Barry White and Michael Jackson as <voice>”" in p["note"], p["note"]
+            q = plan_of("Hold On as Barry White and Prince")
+            assert q["duet"]["voice"] is None and q["duet"]["alone"] == ("Prince isn't one of your voices yet, so Barry White sings it alone. "
+                                                                           "Get their voice in DoubleAgent, then ask again."), q
+    finally:
+        service.installed_for, OS.installed_for, service.voice_quality, V.get_voice, A.choices_for, A.recall, service.online_for = keep
+    # the page: the plan's rows, the voice step and the done line, run in headless Chrome
+    app = (ROOT / "undercover" / "web" / "app.js").read_text(encoding="utf-8")
+    one = (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
+    code = (re.search(r"const esc = .*\n", app).group(0) + re.search(r"const octaveWords = .*\n", one).group(0)
+            + _js_between(one, "const twoVoices = ", "// how the plan goes") + _js_between(one, "const keyWords = ", "function card("))
+    assert "with ${whoSang(plan)}" in one and "doneLine(plan, ev.elapsed)" in one and "fitWords(set, plan)" in one
+    assert "const two = twoVoices(plan) ?" in one and "two && \"taking turns\"" in one, "the voice step doesn't name both"
+    out = _js_run("""const VD = {"barry-white-uc": "Barry White", "michael-jackson-uc": "Michael Jackson"};
+const vname = id => esc(VD[id] || id), voiceDisplay = id => VD[id] || id, fmtSecs = s => s + " s", voiceLine = () => "LINE";
+""" + code + """
+out = [];
+const duet = {voice: "michael-jackson-uc", display: "Michael Jackson", with: "michael jackson"};
+const bw = {how: "installed", name: "barry-white-uc", display: "Barry White"};
+const want = (name, got, has, hasnt) => { if (!got.includes(has)) out.push(name + ": " + got); if (hasnt && got.includes(hasnt)) out.push(name + " has " + hasnt); };
+want("rows", voiceRows({voice: bw, duet}), '<span class="k">Voices</span><span><b>Barry White</b> &amp; <b>Michael Jackson</b>, taking turns</span>');
+want("rows, training", voiceRows({voice: {how: "train"}, duet}), '<span class="k">With</span><span><b>Michael Jackson</b>, taking turns</span>');
+want("rows, alone", voiceRows({voice: bw, duet: {...duet, voice: null, alone: "x"}}), '<span class="k">Voice</span><span>LINE</span>', "With");
+want("rows, one", voiceRows({voice: bw}), '<span class="k">Voice</span><span>LINE</span>', "taking turns");
+const set = {octave: 0, key: -5, why: "key -5, Barry White at octave +0, Michael Jackson at octave +1"};
+want("done", doneLine({song: {title: "Hold On"}, voice: bw, duet, settings: set}, 61),
+     "Done in 61 s: <b>Hold On</b> with <b>Barry White</b> &amp; <b>Michael Jackson</b>, taking turns · the song 5 semitones lower<span data-deep>", "octave ·");
+want("done, own key", doneLine({song: {title: "Hold On"}, voice: bw, duet, settings: {...set, key: 0}}, 61), "taking turns · the song&#39;s own key");
+want("done, one", doneLine({song: {title: "Hold On"}, voice: bw, settings: {octave: 0, key: -6, why: "w"}}, 61),
+     "with <b>Barry White</b> · the singer&#39;s octave · the song 6 semitones lower", "taking turns");
+want("done, no voice yet", doneLine({song: {title: "x"}, person: "Barry White", settings: {octave: 0, key: 0, why: "w"}}, 1), "with <b>Barry White</b> ·");
+want("done, same voice", doneLine({song: {title: "x"}, voice: {...bw, name: "michael-jackson-uc"}, duet, settings: set}, 1), "with <b>Barry White</b> · the singer&#39;s octave", "taking turns");""")
+    assert not out, "; ".join(out or [])
+    # a duet asked for on a new install (no voices but the demo): read as two singers, the first trained, the second said
+    ex = "Hello by Adele as Barry White and Michael Jackson"
+    keep = (service.installed_for, OS.installed_for, service.online_for, service.check_failed, service.subject_of, A.settle, A.choices_for, A.recall)
+    service.installed_for = OS.installed_for = lambda p: []
+    service.online_for, service.check_failed = (lambda p, n=2: []), (lambda p: None)
+    service.subject_of = lambda p, pick=None: {"kind": "person", "label": f"{p} is a real person.", "choices": []}
+    A.settle, A.choices_for, A.recall = (lambda req, search=None: req), (lambda *a, **k: []), (lambda *a, **k: None)
+    try:
+        with isolated_data():
+            p = plan_of(ex)
+        assert p["person"] == "Barry White" and p["artist"] == "Adele" and p["voice"]["how"] == "train" and p["voice"]["display"] == "Barry White", p
+        assert p["duet"]["with"] == "Michael Jackson" and p["duet"]["alone"].startswith("Michael Jackson isn't one of your voices yet, so Barry White sings it alone."), p
+    finally:
+        service.installed_for, OS.installed_for, service.online_for, service.check_failed, service.subject_of, A.settle, A.choices_for, A.recall = keep
+    return "the cover's own key; both names in the say line; the alone line; a duet of two new voices; " + (
+        "no Chrome here: the page's lines not run" if out is None else "the plan's rows and the done line in Chrome")
+
+
+@check("Shape it's landing sentences (Internal Affairs D2), on synthetic audio: a line picked from its first word, the other singer running right up to it, says in one sentence where the stretch starts and ends and which join may be heard; a refusal names the picked word, not the one before it")
+def u_duet_shape_words():
+    import numpy as np
+    from undercover.core.voices import ModelError
+    from undercover.frontman import edits as E
+    sr, dur = 16000, 30.0
+    t = np.arange(int(sr * dur)) / sr
+    tone = lambda *spans: np.where(np.any([(t >= a) & (t < b) for a, b in spans], axis=0), 0.3 * np.sin(2 * np.pi * 220 * t), 0.0).astype(np.float32)
+    # the other singer runs right up to "Baby,"; a breath after it; a held note to "calling?"; then quiet. The backing never stops.
+    lead = tone((10.0, 13.4), (13.6, 18.0), (18.5, 19.0))
+    back = tone((0.0, dur))
+    ws = [[" oh", 10.0, 12.9], [" Baby,", 12.9, 13.4], [" are", 13.6, 13.8], [" you", 13.9, 14.2], [" calling?", 17.5, 18.0], [" so", 18.5, 19.0]]
+    rows = [{"t0": 10.0, "t1": 12.9, "text": "", "rep": False}, {"t0": 12.9, "t1": 18.0, "text": "", "rep": False}, {"t0": 18.5, "t1": 19.0, "text": "", "rep": False}]
+    plan = [[0.0, 12.9, "B"], [12.9, dur, "A"]]
+    gate = {"instrument": [], "chorus": [], "mode": "keep"}
+    doc = E.new_doc("0123456789", ws, rows, plan, plan, dur, {"A": 0, "B": 0}, E.snap_points(lead, back, ws), gate, True, True)
+    pick = lambda part, w, d=doc: E.check_edit({"op": "singer", "part": part, "who": "B", "words": w, "words_hash": doc["words_hash"]}, d)
+    e = pick("lead", [1, 4])
+    assert e["moved"] == 'It starts just after "Baby" and ends just after "calling" (0:13–0:18).', e   # (the quote marks the word; its punctuation goes)
+    try:
+        pick("backing", [1, 4])
+        raise AssertionError("the backing found a place")
+    except ModelError as x:
+        assert str(x) == "There's no place to change near the start, at \"Baby\".", x   # (not "oh", which ends where "Baby," starts; no comma)
+    # a dip at a join: said once, as the join that may be heard
+    dipped = {**doc, "points": {**doc["points"], "lead": [p for p in doc["points"]["lead"] if p[0] > 14.0], "dips": [13.5]}}
+    e = pick("lead", [1, 4], dipped)
+    assert e["moved"] == 'It starts just after "Baby" and ends just after "calling" (0:13–0:18); the join at its start may be heard.', e
+    # both edges moved out: each names its own word
+    wide = {**doc, "points": {"lead": [[9.0, 9.9], [13.4, 13.6]], "backing": [], "dips": []}}
+    e = E.check_edit({"op": "singer", "part": "lead", "who": "B", "t0": 10.4, "t1": 12.0}, wide)
+    assert e["moved"] == 'It starts just before "oh" and ends just after "Baby" (0:09–0:13).', e
+    # edges where they were asked: nothing to say (the page says where it starts and ends itself)
+    assert pick("lead", [5, 5])["moved"] == ""
+    # an end that runs on into the next line names a word the pick also has: with its neighbour, so it can't read as the pick's own (H2)
+    ws2 = [[" oh", 10.0, 12.9], [" Baby,", 12.9, 13.4], [" can't", 13.6, 13.8], [" you", 13.9, 14.2], [" see?", 14.3, 14.6],
+           [" calling?", 17.5, 17.9], [" A", 18.0, 18.1], [" guy", 18.1, 18.2], [" like", 18.2, 18.3], [" you", 18.3, 18.45]]
+    lead2 = tone((10.0, 13.4), (13.6, 18.5))
+    on = E.new_doc("0123456789", ws2, rows, plan, plan, dur, {"A": 0, "B": 0}, E.snap_points(lead2, back, ws2), gate, True, True)
+    e = E.check_edit({"op": "singer", "part": "lead", "who": "B", "words": [1, 5], "words_hash": on["words_hash"]}, on)
+    assert e["moved"].startswith('It starts just after "Baby" and ends just after "like you" (0:13–0:18)'), e
+    ws3 = [list(w) for w in ws2]
+    ws3[3][0] = " we"   # (the pick has no "you": the word stands alone)
+    on = E.new_doc("0123456789", ws3, rows, plan, plan, dur, {"A": 0, "B": 0}, E.snap_points(lead2, back, ws3), gate, True, True)
+    e = E.check_edit({"op": "singer", "part": "lead", "who": "B", "words": [1, 5], "words_hash": on["words_hash"]}, on)
+    assert e["moved"].startswith('It starts just after "Baby" and ends just after "you" (0:13–0:18)'), e
+    ws4 = [list(w) for w in ws2]
+    ws4[1][0] = " you,"   # a start that moved in past a word the pick has again: with its neighbour too
+    on = E.new_doc("0123456789", ws4, rows, plan, plan, dur, {"A": 0, "B": 0}, E.snap_points(lead2, back, ws4), gate, True, True)
+    e = E.check_edit({"op": "singer", "part": "lead", "who": "B", "words": [1, 5], "words_hash": on["words_hash"]}, on)
+    assert e["moved"].startswith('It starts just after "oh you" and ends just after "like you" (0:13–0:18)'), e
+    return "a line from its first word; the backing's refusal at the picked word; a dip; both edges moved out; a word the pick also has"
+
+
+@check("Shape it under \"The other singer\" (Internal Affairs H3): a stretch's lead given to the other singer takes its backing with it, and says so; a backing edit of the user's there stands; the other backings are untouched; both snippets sung and read back")
+def u_duet_follow():
+    import json as J
+    from types import SimpleNamespace
+    import numpy as np
+    import soundfile as sf
+    from undercover.frontman import duets as D, edits as E, history as H
+    words = [[f" w{i}", 2.0 + i * 0.5, 2.4 + i * 0.5, 0.9] for i in range(100)]
+    rows = [{"t0": 2.0, "t1": 20.0, "text": "", "rep": False}, {"t0": 21.0, "t1": 40.0, "text": "", "rep": True}, {"t0": 41.0, "t1": 52.0, "text": "", "rep": False}]
+    plan = [[0.0, 20.5, "B"], [20.5, 60.0, "A"]]
+    pts = {"lead": [[20.0, 21.0], [40.0, 41.0]], "backing": [[20.0, 21.0], [30.0, 31.0], [40.0, 41.0]], "dips": []}
+    gate = {"instrument": [], "chorus": [], "mode": "keep"}
+    fresh = lambda i="0123456789": E.new_doc(i, words, rows, plan, D.other_singer(plan), 60.0, {"A": 0, "B": -1}, pts, gate, True, True)
+    line = lambda how: {"voice": "mj", "options": {"voice": "mj", "duet_voice": "bw", "duet_plan": plan, "duet_backing": how}}
+    lead = {"op": "singer", "part": "lead", "who": "B", "t0": 20.4, "t1": 40.4}
+    doc = fresh()
+    for how in (None, "singers", "original"):   # the other backings: nothing follows
+        e = E.check_edit(lead, doc, line(how))
+        assert "follow" not in e and e["moved"] == "", e
+    assert "follow" not in E.check_edit(lead, doc)   # (no history line: as before)
+    say = {}
+    e = E.check_edit(lead, doc, line("other"), say)
+    assert e["follow"] == [20.4, 40.4] and e["moved"] == "The backing went to mj with it.", e
+    # before the choice (the price): where it lands, and the backing only as a condition on the choice (Internal Affairs pass 15 S2)
+    assert say == {"landed": "", "if": "If bw takes it, the backing goes to mj with it."}, say
+    say = {}
+    E.check_edit({"op": "octave", "part": "lead", "octave": 1, "t0": 20.4, "t1": 40.4}, doc, line("other"), say)
+    assert say == {"landed": ""}, say   # (an octave keeps its singer: nothing follows, no "if")
+    doc["edits"], doc["cursor"] = [e], 1
+    assert [p[:5] for p in E.compile_list(doc)["backing"]] == [[0.0, 20.5, "A", None, None], [20.5, 40.4, "A", None, "e1"], [40.4, 60.0, "B", None, None]], E.compile_list(doc)
+    # the landing sentence comes first, then the backing's
+    say = {}
+    e = E.check_edit({**lead, "t0": 19.0}, fresh(), line("other"), say)
+    assert e["moved"].startswith("It starts just after ") and e["moved"].endswith("). The backing went to mj with it."), e
+    assert say["landed"].startswith("It starts just after ") and say["landed"].endswith(").") and "backing" not in say["landed"], say
+    # a backing edit of the user's on that stretch stands, before the lead's edit or after it
+    # (B is the base's backing there: an edit that gives it back to the base's singer stands too)
+    for who, src in (("B", None), ("original", "e1")):
+        d = fresh()
+        bk = E.check_edit({"op": "singer", "part": "backing", "who": who, "t0": 29.0, "t1": 31.0}, d)
+        d["edits"], d["cursor"] = [bk], 1
+        say = {}
+        e = E.check_edit(lead, d, line("other"), say)
+        assert e["moved"] == "The backing went to mj with it, except where you changed it.", e
+        assert say["if"] == "If bw takes it, the backing goes to mj with it, except where you changed it.", say
+        d["edits"], d["cursor"] = [bk, e], 2
+        back = E.compile_list(d)["backing"]
+        assert [p[2:5] for p in back if bk["t0"] <= p[0] and p[1] <= bk["t1"]] == [[who, None, src]], back
+        assert [p[2:5] for p in back if 20.5 <= p[0] and p[1] <= 40.4 and not (bk["t0"] <= p[0] and p[1] <= bk["t1"])] == [["A", None, "e2"]] * 2, back
+        d = fresh()
+        e = E.check_edit(lead, d, line("other"))
+        d["edits"], d["cursor"] = [e], 1
+        bk = E.check_edit({"op": "singer", "part": "backing", "who": who, "t0": 29.0, "t1": 31.0}, d)
+        d["edits"], d["cursor"] = [e, bk], 2
+        assert [p[2:5] for p in E.compile_list(d)["backing"] if bk["t0"] <= p[0] and p[1] <= bk["t1"]] == [[who, None, None if who == "B" else "e2"]]
+    whole = fresh()
+    mine = E.check_edit({"op": "singer", "part": "backing", "who": "B", "t0": 20.4, "t1": 40.4}, whole)
+    whole["edits"], whole["cursor"] = [mine], 1
+    e = E.check_edit(lead, whole, line("other"))   # theirs all through: nothing moves, nothing said
+    assert "follow" not in e and e["moved"] == "", e
+    # the backing's edges land at its own silences, so none of its phrases changes voice halfway; with none near, at the lead's
+    own = {**fresh(), "points": {**pts, "backing": [[18.6, 19.4], [41.2, 42.0]]}}
+    e = E.check_edit(lead, own, line("other"))
+    assert (e["t0"], e["t1"]) == (20.4, 40.4) and 18.6 < e["follow"][0] < 19.4 and 41.2 < e["follow"][1] < 42.0, e
+    own["edits"], own["cursor"] = [e], 1
+    f1 = e["follow"][1]   # (from the backing's silence before it, A is the base's backing already)
+    assert [p[:5] for p in E.compile_list(own)["backing"]] == [[0.0, 20.5, "A", None, None], [20.5, f1, "A", None, "e1"], [f1, 60.0, "B", None, None]], E.compile_list(own)
+    e = E.check_edit(lead, {**fresh(), "points": {**pts, "backing": []}}, line("other"))
+    assert e["follow"] == [20.4, 40.4], e
+    # stored: follow is the backing's stretch, and only on a lead's singer; its backing snippet is named as its own is
+    with isolated_data():
+        ok = fresh("abcdef0123")
+        f = E.folder("abcdef0123") / "edit.json"
+        E.save(ok)
+        sn = {"id": "e1", "op": "singer", "part": "lead", "who": "B", "t0": 20.4, "t1": 40.4, "from_s": 18.5, "at": "", "moved": "",
+              "follow": [19.0, 41.0], "files": {"lead": "e1-lead.flac", "backing": "e1-backing.flac"}}
+
+        def stored(**k):
+            f.write_text(J.dumps({**ok, "edits": [{**sn, **k}], "cursor": 1}), encoding="utf-8")
+            return E.load("abcdef0123")
+        assert stored() is not None
+        for k in ({"follow": True}, {"follow": False}, {"follow": 1}, {"follow": "yes"}, {"follow": [19.0]}, {"follow": [41.0, 19.0]}, {"follow": [19.0, 900.0]},
+                  {"follow": ["19", 41.0]}, {"follow": [float("nan"), 41.0]}, {"follow": [19.0, 41.0, 42.0]}, {"from_s": 19.5}, {"op": "octave", "octave": 1}, {"part": "backing", "files": {"backing": "e1-backing.flac"}},
+                  {"files": {"lead": "e1-lead.flac", "backing": "e1-lead.flac"}}, {"files": {"lead": "e1-lead.flac", "backing": "../e1-backing.flac"}}):
+            assert stored(**k) is None, k
+        f.write_text(J.dumps({**ok, "edits": [{k: v for k, v in sn.items() if k != "follow"}], "cursor": 1}), encoding="utf-8")
+        assert E.load("abcdef0123") is None   # (a backing snippet without follow)
+    # a whole edit with a stand-in converter: both snippets sung, each in its own singer and its own line, laid over their takes
+    with isolated_data():
+        from undercover.core.config import path
+        sr = 40000
+        work = path("cache_dir") / "converted"
+        work.mkdir(parents=True, exist_ok=True)
+        st = {}
+        for k in ("vocals", "backing", "instrumental"):
+            st[k] = work.parent / f"{k}.flac"
+            sf.write(str(st[k]), np.zeros((16000 * 60, 1), np.float32), 16000)
+        a, b = work / "lead.flac", work / "back.flac"
+        sf.write(str(a), np.full(sr * 60, 0.1, np.float32), sr, subtype="PCM_24")
+        sf.write(str(b), np.full(sr * 60, 0.1, np.float32), sr, subtype="PCM_24")
+        song = path("uploads_dir") / "s.flac"
+        song.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(song), np.zeros((16000, 1), np.float32), 16000)
+        out = path("output_dir") / "cover.flac"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out), np.zeros((16000, 1), np.float32), 16000)
+        it = H.record({"output": str(out), "song": str(song), "voice": "mj", "stems": {k: str(v) for k, v in st.items()}, "converted_vocal": str(a),
+                       "converted_backing": str(b), "title": "T", "options": {**line("other")["options"], "key": 0, "octave": 0, "duet_octave": -1}})
+        E.save(fresh(it["id"]))
+        calls = []
+
+        def convert(x, voice, s, progress=None):
+            calls.append((voice, s.one_line))
+            return np.full(int(len(x) / 16000 * 48000), 0.9 if s.one_line else 0.7, np.float32), 48000
+        rmvpe = SimpleNamespace(infer_from_audio=lambda au, thred, one_line=False: np.full(len(au) // 160 + 1, 200.0, np.float32))
+        engine = SimpleNamespace(converter=SimpleNamespace(convert=convert, rmvpe=rmvpe), separator=None)
+        real_mix = E.mix
+
+        def stand_in(en, i, doc):
+            done = E.compile_list(doc)
+            base = E.base_files(i, doc)
+            for part in E.PARTS:
+                E._take(i, doc, part, base[part], done[part])
+            return E._promote(E.folder(i["id"]), None)
+        E.mix = stand_in
+        try:
+            doc = E.apply(engine, it, lead, lambda *x: None)
+            assert sorted(calls) == [("bw", False), ("mj", True)], calls   # the lead in B's voice, the backing in A's, one line held
+            e1 = doc["edits"][0]
+            assert e1["follow"] == [20.4, 40.4] and e1["files"] == {"lead": "e1-lead.flac", "backing": "e1-backing.flac"} and e1["moved"] == "The backing went to mj with it.", e1
+            assert E.load(it["id"])["edits"][0] == e1   # (read back as sound)
+            d = E.folder(it["id"])
+            back, _ = sf.read(str(d / "take-backing.flac"), dtype="float32")
+            assert abs(back[sr * 30] - 0.9) < 0.01 and abs(back[sr * 10] - 0.1) < 0.01 and abs(back[sr * 50] - 0.1) < 0.01
+            E.step(engine, it, 0)   # an edit after an undo cuts off both of the old one's snippets
+            E.apply(engine, it, {**lead, "who": "A", "t0": 0.0, "t1": 20.4}, lambda *x: None)
+            assert not (d / "e1-lead.flac").exists() and not (d / "e1-backing.flac").exists(), list(d.iterdir())
+        finally:
+            E.mix = real_mix
+    return "only under the other singer; said after the landing; the user's backing edit stands; stored as data; both snippets sung and cut off"
+
+
+@check("duet copy (Internal Affairs D5-D8): the shared backing's progress line names both singers; one way to share it is a sentence, and I'll choose isn't shown; the first singer's chip has no 'lead' tag; Keep's sheet says a cover rolls off only when one will")
+def u_duet_copy():
+    import inspect
+    from undercover.frontman import pipeline as PL
+    src = inspect.getsource(PL.CoverEngine.make_cover)
+    assert PL.DUET_BACKING_SAID == "Converting the backing vocals in both voices"
+    assert src.count("DUET_BACKING_SAID") == 2 and "backing vocals to {label_of(dvoice.name)} too" not in src, "a duet's backing named one singer"
+    # one way to share it is said as a sentence, not a lone pill (D6); "I'll choose" isn't shown, even in Deep Cover, until it's built
+    page = (ROOT / "undercover" / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "undercover" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "I'll choose <" not in page and 'data-v="mine"' not in page
+    assert 'const DUET_WAY_ONE = { turns: "They take turns.", lines: "They take a line each." };' in js
+    assert '$("#fm-duet-way").hidden = shown.length < 2;' in js and 'shown.length < 2 ? DUET_WAY_ONE[way] || DUET_WAY_ONE.turns : "How do they share it?"' in js
+    assert js.index('const shown = $$("#fm-duet-way button")') < js.index('$("#fm-duet-way").hidden = shown.length < 2;')
+    # the first singer's chip has no "lead" tag: it read as "sings first", and with Fit on the key is the two's together (D7)
+    assert '${vname(S.voice)}</span>\n    <span class="vchip b">' in js.replace("\r\n", "\n") and "<small>lead</small>" not in js
+    # Keep's sheet says a cover rolls off only when one will (D8; the edit list's page check runs it in Chrome)
+    sh = (ROOT / "undercover" / "web" / "shape.js").read_text(encoding="utf-8")
+    assert "with its changes.${shRollsOff() ? ` Recent covers holds 15, so the oldest one there, <b>${esc(shRollsOff().title)}</b>, rolls off" in sh
+    assert 'HIST.length >= RECENT_TRAY ? HIST.at(-1) : null; return o && !o.kept && o.id !== SH.id ? o : null;' in sh
+    assert "return loadHistory().then(() => { if (SH.confirm && SH.id === id)" in sh   # (Recent as it is when the sheet opens)
+    from undercover.core import tray
+    assert tray.TRAY_SIZE == 15 and "RECENT_TRAY = 15;" in js, "Keep's sheet counts Recent covers differently from the tray"
+    return "the backing's progress line; one way said as a sentence; no 'lead' on the chip; Keep's roll-off said when it happens"
 
 
 @check("hangs (hangfix, hangtune): listen-back hears a hang inside a phrase in the take itself (a word's vowel to the next one's, 200 ms or more with 100 ms silent, no pause marked in the text), or a break (60 ms of silence where the words run into each other, no stop at the join), and reads it again with another seed, up to 5 tries, keeping the take whose longest join is shortest among takes as bad; a release blip is no vowel; a comma's pause isn't a hang; a thumbs-down for pace or pauses reads it again with new seeds; the seed is kept with the speech")
@@ -9902,6 +11839,18 @@ def u_ear():
         finally:
             fapi._start_preview = realp
         assert [(v["octave"], v["key"]) for v in pv["variants"]] == [(0, 1), (-1, 0)] and pv["voice"] == "zed-2-uc" and "voice" not in pv["variants"][1], pv
+        # a cover whose settings hold its key as a float (as a cover's settings store it): variants without a key still have labels
+        import undercover.frontman.history as _fh
+        realg = _fh.get
+        _fh.get = lambda i: {**realg(i), "options": {**realg(i)["options"], "key": 2.0, "octave": -1.0}}
+        fapi._start_preview = lambda h, body: pv.update(body)
+        try:
+            h5 = _FakeHandler()
+            fapi._cover_octaves(h5, cov["id"], {"variants": [{"octave": 0}, {"octave": 1}]})
+        finally:
+            _fh.get, fapi._start_preview = realg, realp
+        assert [v["label"] for v in pv["variants"]] == ["octave +0, key +2", "octave +1, key +2"], pv["variants"]
+        assert [fapi._signed(v) for v in (None, -1.0, 1.5, float("nan"), float("inf"), "x")] == ["+0", "-1", "+1.5", "+0", "+0", "+0"]
         f = ear.fix_for("cover", ["key"], {"name": "zed-uc"}, {"octave": -2}, "x")
         assert f["do"]["options"] == {"octave": -1} and "alt" not in f and f["say"].startswith("Too low"), f
         # a downloaded voice: train a proper one; speech: pace has a fix; a reason without one: no fix
@@ -10085,14 +12034,40 @@ def u_leadgate():
         said = G.note(g, "top", backing_converted=True, missing=gone)
         assert said and not any("top voice was converted" in s for s in said) and any("and have no top voice to move" in s and "backing's voice" in s for s in said), said
         assert any("top voice was converted" in s for s in G.note(g, "top", missing=[]))
+        # a write cut off part way (a kill, a full disk) leaves no gate stem that a later edit would take as made
+        real_write = sf.write
+
+        def cut_off(f, data, *a, **k):
+            if "gate_lead_" in str(f):
+                real_write(f, data[:len(data) // 3], *a, **k)
+                raise OSError("the disk is full")
+            return real_write(f, data, *a, **k)
+        sf.write = cut_off
+        try:
+            G.apply(stems, g, tmp, "cut")
+            raise AssertionError("written")
+        except OSError:
+            pass
+        finally:
+            sf.write = real_write
+        assert not (tmp / "gate_lead_cut.flac").exists() and not list(tmp.glob("*.part*")), list(tmp.iterdir())
+        from undercover.frontman import pipeline as _PLk, remix as _RXg, songs as _SGg
+        _src = __import__("inspect").getsource   # the other files whose being there is their proof: whole or not at all
+        assert "fsutil.write_text(cache," in _src(_PLk.song_key)
+        assert "fsutil.write_text(up /" in _src(_SGg.register_song) and "write_whole(p," in _src(_RXg._reverb_ir)
     assert G.note(g) and G.plan(voice)["instrument"] == [], G.plan(voice)
     assert any("left to the original singers" in s for s in G.note(g, "keep"))
     said = G.note(g, "keep", backing_converted=True)   # (a backing sung by a voice: the lines in it are sung by that voice too)
     assert said and not any("original singers" in s for s in said) and any("in the backing's voice" in s for s in said), said
+    # a duet's two singers sharing the backing (Internal Affairs D4): no one "backing's voice", so the line says who sings it
+    said = G.note(g, "keep", backing_converted=True, shared=True)
+    assert any(s.endswith("they're sung with the rest of the backing, by whichever singer has it there.") for s in said), said
+    assert not any("the backing's voice" in s for s in said), said
+    assert any("by whichever singer" in s for s in G.note(g, "top", backing_converted=True, missing=g["chorus"], shared=True)) or not g["chorus"]
     import inspect
     from undercover.frontman import pipeline as _PLg
     src = inspect.getsource(_PLg.CoverEngine.make_cover)
-    assert "gate_note(g, mode, backing_converted=bool(bvoice or dback), missing=missing)" in src and src.index("gate_note(g, mode,") > src.index("dback = bool(dvoice)")
+    assert "gate_note(g, mode, backing_converted=bool(bvoice or dback), missing=missing, shared=dback)" in src and src.index("gate_note(g, mode,") > src.index("dback = bool(dvoice)")
     assert "gate_apply(stems, g, gwork, stamp, chorus=mode, top=top, missing=missing)" in src and "top_missing(g, top, stems.get(\"backing\"))" in src
     # a duet (phase 22): two voices in harmony all the way are "backing" to the karaoke model and its lead is silence;
     # then there's no lead to split off and the whole vocal is converted as one voice
@@ -11306,9 +13281,7 @@ def u_phone_pairing():
             rec = next(d for d in phone._load()["devices"] if d["id"] == dev["id"])
             rec["used"] = time.time() - phone.TOKEN_IDLE_S + 60
             assert phone.device_for(token, away=True) and time.time() - rec["used"] < 5, "a use didn't renew the token"
-            rec["used"] = time.time() - phone.TOKEN_IDLE_S - 1
-            assert phone.device_for(token, away=True) is None, "a token unused for 30 days still worked"
-            rec.pop("used")
+            rec.pop("used")   # (unused for 30 days, the phone is let go: u_phone_open)
             assert phone.device_for(token, away=True) and "used" in rec
             from undercover.app import phone_api as PA
             assert f"Max-Age={phone.TOKEN_IDLE_S}" in PA.home_cookie("t")
@@ -12135,7 +14108,8 @@ def u_away_sw():
     sw = (ROOT / "undercover" / "web" / "sw.js").read_bytes()
     src = sw.decode("utf-8")
     assert "caches.open(" not in src and "cache.put" not in src and ".put(" not in src, "the worker keeps something"
-    assert "/api/" not in src and not _re.search(r"https?://", src), "the worker names a route or another origin"
+    routes = src.replace('p.startsWith("/files/") || p.startsWith("/api/")', "")   # (the one line that leaves downloads alone)
+    assert "/api/" not in routes and not _re.search(r"https?://", src), "the worker names a route or another origin"
     assert 'r.mode !== "navigate"' in src and "caches.delete(" in src and 'href="/"' in src
     if not exe:
         return "no Chrome here: the source checks only"
@@ -12312,6 +14286,124 @@ def _bare_text(src: str) -> list:
     return [x for x in _tpl_exprs(src) if not _text_ok(x)]
 
 
+@check("Shape it by keyboard in headless Chrome: a picked word keeps the focus through the probes and a job's messages, unpicked words say aria-pressed false, Keep's sheet, kept line and Recent row say one name, Done hands focus back to the row, no Try again on a refusal (skipped when there is no Chrome)")
+def u_shape_keys():
+    """IA pass 13's page tests. index.html on a static server with a test script after shape.js: the API and the job feed are stubbed,
+    the page's own handlers are pressed; the verdicts go in the title, read by --dump-dom once the page says it's done."""
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return "no Chrome here: skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const doc = { cover: "aaaaaaaaaa", duration: 10, words: [["Hold", 1, 1.3, 0.9], ["the", 1.4, 1.7, 0.9], ["night", 1.8, 2.1, 0.9]], words_hash: "h", sections: [],
+      plan: [[0, 10, "A"]], backing_plan: [[0, 10, "A"]], octaves: { A: 0, B: 0 }, points: { lead: [], backing: [], dips: [] }, duet: false, backing: false,
+      edits: [{ id: "e1", op: "octave", part: "lead", octave: 1, t0: 1, t1: 2.1 }], cursor: 1,
+      compiled: { lead: [[0, 1, "A", null, null], [1, 2.1, "A", 1, "e1"], [2.1, 10, "A", null, null]], backing: [] }, result: "/wav", keep_as: "T (edited) 2" };
+    const item = { id: "aaaaaaaaaa", title: "T", voice: "a-uc", output: "/wav", created: "2026-11-08 10:00:00" };
+    HIST.length = 0; HIST.push(item);
+    const held = [], release = () => held.splice(0).forEach(r => r());
+    window.api = async (u, o) => {
+      if (/edits\/price$/.test(u)) { await new Promise(r => held.push(r)); return { edit: { t0: 1, t1: 2.1, words: o.json.words }, fit: null }; }
+      if (/edits\/keep$/.test(u)) return { job: "jk" };
+      if (/\/edits$/.test(u) && !o) return doc;
+      if (u === "/api/history") return [item];   // (Keep reads Recent covers before its sheet says what rolls off)
+      throw new Error("stub");
+    };
+    const feed = {};
+    window.watchJob = (id, fn) => { feed[id] = fn; return () => {}; };
+    const row = document.createElement("button"); row.dataset.shape = "aaaaaaaaaa"; document.body.appendChild(row);
+    shapeOpen("aaaaaaaaaa"); await wait(100);
+    const box = $("#shape");
+    ok("the page opened", SH.state === "ready" && $$("[data-w]", box).length === 3);
+    ok("unpicked words say aria-pressed false", $$("[data-w]", box).every(w => w.getAttribute("aria-pressed") === "false"));
+    ok("the hint says a third word starts again", /A third word starts a new stretch\./.test(box.textContent));
+    ok("no fixed time in the copy", !/about 5 seconds|About 20 s/i.test(box.textContent));
+    const w0 = $('[data-w="0"]', box); w0.focus();
+    w0.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await wait(50);
+    ok("a picked word keeps the focus while the probes are out", document.activeElement?.dataset.w === "0" && $('[data-w="0"]', box).getAttribute("aria-pressed") === "true");
+    release(); await wait(50);
+    ok("and when they arrive", document.activeElement?.dataset.w === "0" && SH.probes);
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await wait(50); release(); await wait(50);
+    ok("the arrows and Enter pick the stretch, focus stays", document.activeElement?.dataset.w === "2" && SH.pick.join() === "0,2");
+    SH.busy = "Singing it again…"; shDraw(); SH.live = "Singing the stretch"; shDraw();
+    ok("a job's message keeps the focus", document.activeElement?.dataset.w === "2");
+    ok("the live region says it once", $("#shape-say").textContent === "Singing the stretch" && !$$("[role=status]", box).length);
+    SH.busy = SH.live = null; shDraw();
+    $('[data-sh="keep"]', box).click(); await wait(20);
+    ok("Keep's sheet says the name it gets", $(".sheet b", box)?.textContent === "T (edited) 2" && document.activeElement?.dataset.sh === "keep-yes");
+    $('[data-sh="keep-no"]', box).click();
+    ok("Not yet hands focus back to Keep", document.activeElement?.dataset.sh === "keep" && !$(".sheet", box));
+    $('[data-sh="keep"]', box).click(); $('[data-sh="keep-yes"]', box).click(); await wait(20);
+    const kept = { id: "bbbbbbbbbb", title: "T (edited) 2", voice: "a-uc", output: "/wav2", created: "2026-11-08 10:05:00", edited_from: "aaaaaaaaaa" };
+    HIST.push(kept); window.loadHistory = () => {};
+    feed.jk({ final: true, state: "done", result: kept }); await wait(20);
+    ok("the kept line says the same name", ($(".kept b", box)?.textContent || "") === "T (edited) 2");
+    ok("and so does the Recent row", coverTitle(kept) === "T (edited) 2");
+    $('[data-sh="done"]', box).focus(); $('[data-sh="done"]', box).click();
+    ok("Done hands focus back to the row's Shape it", document.activeElement?.dataset.shape === "aaaaaaaaaa" && $("#shape").hidden);   // (Recent covers' own row, or the stand-in)
+    window.api = async () => { throw Object.assign(new Error("That isn't a cover."), { status: 404 }); };
+    shapeOpen("aaaaaaaaaa"); await wait(50);
+    ok("a refusal offers no Try again", SH.state === "error" && !$('[data-sh="retry"]', box));
+    window.api = async () => { throw Object.assign(new Error("Lost contact with UnderCover."), {}); };
+    shapeOpen("aaaaaaaaaa"); await wait(50);
+    ok("no answer does", !!$('[data-sh="retry"]', box));
+    shapeClose();
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace('<script src="/static/shape.js"></script>',
+                                                                   '<script src="/static/shape.js"></script><script src="/selftest.js"></script><img src="/hold" alt="">')
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)   # (the page says when it's done; this only ends the wait if it never does)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return got.replace(" | ", "; ")
+
+
 @check("the edit list's page in headless Chrome: Hear it takes the page's volume and mute, one player at a time with the voice line and the cover (both ways), the price probes drawn as the gate's sentences and a late answer dropped (skipped when there is no Chrome)")
 def u_shape_page():
     """index.html on the static server with a test script after shape.js: it stubs the API, stages a list, presses the page's own
@@ -12342,6 +14434,15 @@ def u_shape_page():
     // a player has started once its "play" event has run (the page's stopOthers runs in the listener ownPlayer added first); a timeout says so
     const started = a => new Promise(r => { if (!a.paused && a.currentTime > 0) return r(true); a.addEventListener("play", () => r(true), { once: true }); setTimeout(() => r(false), 5000); });
     $("#shape").hidden = false; shDraw();
+    // Keep's sheet speaks of rolling off only when a Keep will roll one off (Internal Affairs D8)
+    const sheet = () => ($("#shape .sheet")?.innerText || "");
+    SH.confirm = true; HIST = [{ id: "aaaaaaaaaa", title: "T" }]; shDraw();
+    ok("Keep with room in Recent says nothing of rolling off", sheet().includes("next to the one it came from, with its changes.") && !sheet().includes("rolls off"));
+    HIST = Array.from({ length: 15 }, (_, i) => ({ id: "c" + i, title: "Cover " + i, kept: false })); shDraw();
+    ok("Keep with Recent full names the one that goes", sheet().includes("Recent covers holds 15, so the oldest one there, Cover 14, rolls off to make room. Covers sent to SafeHouse stay."));
+    HIST[14].kept = true; shDraw(); ok("a kept oldest one stays, and isn't said to go", !sheet().includes("rolls off"));
+    HIST[14] = { id: "aaaaaaaaaa", title: "T" }; shDraw(); ok("the cover being edited is spared, and isn't said to go", !sheet().includes("rolls off"));
+    SH.confirm = false; HIST = []; shDraw();
     shHear(1, 2);
     const b = document.createElement("button"); b.dataset.vline = "x"; b.dataset.label = "x"; document.body.appendChild(b);
     ok("Hear it starts", await started(SH.audio));
@@ -12357,13 +14458,17 @@ def u_shape_page():
     window.api = async (u, o) => {
       if (/edits\/price$/.test(u)) {
         if (o.json.part === "backing") throw new Error("There's no place to change near the start, at \"Hold\".");
-        return { edit: { moved: "The start moved past \"Hold\".", t0: 1, t1: 2.1, words: [0, 2] }, fit: o.json.op === "octave" ? { said: "Lead, an octave up, is a poor fit here: strained." } : null };
+        return { edit: { moved: "It starts just after \"Hold\" and ends just after \"night\" (0:01–0:02); the join at its start may be heard.", t0: 1.35, t1: 2.1, words: [1, 2] }, fit: o.json.op === "octave" ? { said: "Lead, an octave up, is a poor fit here: strained." } : null };
       }
       throw new Error("stub");
     };
     SH.pick = [0, 2]; await shProbe();
     const bar = $("#shape .sh-bar").innerText;
-    ok("the bar says the gate's sentence", bar.includes("moved past \"Hold\"") && bar.includes("poor fit") && bar.includes("no place to change near the start"));
+    ok("the bar says the gate's sentence", bar.includes("It starts just after \"Hold\" and ends just after \"night\" (0:01–0:02); the join at its start may be heard.") && bar.includes("poor fit") && bar.includes("no place to change near the start"));
+    ok("a pick from a line's first word isn't told to start there (D2)", !bar.includes("Take the stretch from the start of the line"));
+    SH.pick = [1, 2]; await shProbe();
+    ok("a pick inside a line is", $("#shape .sh-bar").innerText.includes("at \"Hold\". Take the stretch from the start of the line."));
+    SH.pick = [0, 2]; await shProbe();
     ok("the choices are the gate's", $$("#shape .pill").map(p => p.textContent).join("|") === "b-uc takes it|An octave up|An octave down");
     const late = shProbe(); SH.pick = null; SH.seq++; await late;
     ok("a late answer is dropped", SH.probes === null);
@@ -12413,6 +14518,303 @@ def u_shape_page():
     got = m.group(1) if m else ""
     assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:600] or r.stdout[-300:]}"
     return got.replace(" | ", "; ")
+
+@check("Find a setting in headless Chrome: the old name and other words find a row, a Deep Cover row is only hinted in basic, other rooms are listed with Go there, nothing typed becomes markup, every row has find-words (skipped when there is no Chrome)")
+def u_find_setting():
+    """index.html on a static server with a test script after findset.js (the API is absent: the page's own functions are pressed).
+    Its verdicts go in the title, which --dump-dom reads once the page says it's done (an image held back until then)."""
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return "no Chrome here: skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const box = $("#sh-find"), type = v => { box.value = v; box.dispatchEvent(new Event("input")); };
+    const gone = el => el.closest(".sf-out") !== null || getComputedStyle(el).display === "none";
+    setDeep(false);
+    $("#lp-chip").hidden = false;   // (the chip shows once Low profile is known to work here; the API is absent in this test)
+    R.addons = [{ id: "chatterbox", name: "Chatterbox", adds: "The original engine for SpeakEasy's speech in a person's own voice.", licence: "MIT", optional: true, modules: ["speakeasy"] }];
+    showTab("safehouse"); showRoom("settings");
+    const rows = $$("#room-settings .setting, #room-system .sys, #room-system .rn-sec, #room-system .sys-btns")
+      .filter(r => !r.parentElement.closest("[data-find]"));   // (a section's own lines, What's new's and the Doctor's, go with it)
+    const bare = rows.filter(r => !(r.dataset.find || "").trim()).map(r => r.id || r.className);
+    ok(`every row has find-words (${rows.length} rows${bare.length ? "; none on " + bare.join(", ") : ""})`, rows.length >= 14 && !bare.length);
+    const names = q => { const qs = findAsked(q), deep = document.body.classList.contains("deep");
+      return findIndex().filter(e => findScore(e, qs) && (deep || !e.deep)).map(e => e.name); };
+    for (const q of ["away from home", "remote", "tailscale", "phone link"]) ok(`"${q}" finds Your phone`, names(q).includes("Your phone"));
+    for (const q of ["gpu", "memory"]) ok(`"${q}" finds Low profile`, names(q).includes("Low profile"));
+    ok('"ome" finds nothing (words start)', !names("ome").length);
+    ok('"zebra" finds nothing', !names("zebra").length);
+    // Storage's rows are found from the other rooms (IA G1, G2): a first-timer's words for files and space
+    const want = { "backup": "Vault", "back up": "Vault", "vault": "Vault", "where are my files": "Where your files live", "files": "Where your files live",
+                   "folder": "Where your files live", "move": "Where your files live", "storage": "Where your files live", "space": "Clean up",
+                   "clean": "Clean up", "delete": "Clean up" };
+    const missed = Object.entries(want).filter(([q, n]) => !names(q).includes(n)).map(([q]) => q);
+    ok(`Storage's rows answer a first-timer's words${missed.length ? " (missed: " + missed.join(", ") + ")" : ""}`, !missed.length);
+    ok("Storage's rows have find-words", $$("#room-storage .frow").every(r => (r.dataset.find || "").trim()));
+    // what a row says it doesn't do isn't what it's for (IA G2: Your ear's "Nothing is changed or deleted" answered "delete")
+    const ear = $("#set-ear-row"), earWas = ear.hidden;
+    ear.hidden = false; $("#set-ear-say").textContent = "Give a cover a thumb. Nothing is changed or deleted because of a thumb.";
+    ok('"delete" doesn\'t find Your ear, "thumb" still does', !names("delete").includes("Your ear") && names("thumb").includes("Your ear"));
+    ok("a clause after a negation is dropped, the rest kept", findSaid("Kept, never deleted; it isn’t removed. Moved here").trim().split(/\s+/).join(" ") === "Kept, ; it . Moved here");
+    ear.hidden = earWas;
+    // a plural asks for the same row (IA pass 15: "themes" found nothing)
+    setDeep(true); ok('"themes" finds Theme, as "theme" does', names("themes").includes("Theme") && names("theme").includes("Theme")); setDeep(false);
+    // a cover's notes after Convert (IA pass 15 S1): basic says the plain ones, two at most, never the fit's numbers; Deep says all
+    const notes = ["Fit for two: key -5, A at octave -1, B at octave +0.", "Duet: 0:00 A · 1:07 B.", "Some lines are sung in harmony.", "The backing goes to the singer not on the lead.", "This song has almost no backing vocals."];
+    const basicSaid = coverNotes(notes);
+    ok("basic: two plain notes and where the rest are, no numbers", basicSaid.startsWith("Some lines are sung in harmony. The backing goes") && /More under this cover's Notes/.test(basicSaid) && !/octave|Duet:/.test(basicSaid));
+    ok("basic: only the fit's numbers says nothing", coverNotes(notes.slice(0, 2)) === "");
+    setDeep(true); ok("Deep Cover: every note", coverNotes(notes) === notes.join(" ")); setDeep(false);
+    ok("the box is in Settings", $("#room-settings #sh-find") === box);
+
+    type("away from home");
+    ok("Your phone stays, the rest folds", !gone($("#set-phone-row")) && gone($("#set-tour-row")));
+    ok("its words are marked", $$("#set-phone-row mark.sf-mark").map(m => m.textContent.toLowerCase()).includes("away"));
+    ok("the count says 1 match", $("#sh-find-n").textContent === "1 match" && !$("#sh-find-n").hidden);
+    $("#phone-box").hidden = false; type("phone link");
+    ok("the phone's open box stays with its row", !gone($("#phone-box")) && !gone($("#set-phone-row")));
+    $("#phone-box").hidden = true;
+
+    const phoneRow = $("#set-phone-row"), wasSt = PH.st; phoneRow.hidden = true; PH.st = { offered: false };
+    type("away from home");
+    ok("a release without the phone link says where it went, with no Go there", ($(".sf-hit")?.textContent || "").includes("Your phone") && /Off in this version/.test($(".sf-hit").textContent) && !$(".sf-hit button"));
+    phoneRow.hidden = false; PH.st = wasSt;
+    type("theme");
+    ok("basic: Theme isn't shown, the hint is", gone($("#set-theme-row")) && ($(".sf-deep")?.textContent || "") === "Theme is in Deep Cover. Turn on Deep Cover to see it." && !$(".sf-none"));
+    $(".sf-deep button").click(); await wait(50);
+    ok("Deep Cover: Theme is shown", document.body.classList.contains("deep") && !gone($("#set-theme-row")) && !$(".sf-deep") && $("#sh-find-n").textContent === "1 match");
+    setDeep(false);
+
+    type("zebra");
+    ok("nothing matches", ($(".sf-none")?.textContent || "").startsWith("Nothing here matches “zebra”."));
+    type("<b>x</b>");
+    ok("typed markup stays text", $(".sf-none b")?.textContent === "Nothing here matches “<b>x</b>”." && !$(".sf-none b b"));
+
+    type("chatterbox");
+    ok("an add-on is listed from the other room", /Chatterbox Add-ons/.test($(".sf-elsewhere")?.textContent || ""));
+    type("gpu");
+    const hits = $$(".sf-hit").map(h => h.querySelector("b").textContent);
+    ok("gpu lists Graphics card and Low profile", hits.includes("Graphics card") && hits.includes("Low profile") && $("#sh-find-n").textContent === "2 matches");
+    $$(".sf-hit").find(h => h.querySelector("b").textContent === "Graphics card").querySelector("button").click();
+    await wait(400);
+    const gpu = $("#sys-gpu").closest(".sys");
+    ok("Go there opens System with the search in it", R.room === "system" && $("#room-system #sh-find") === box && box.value === "gpu" && !gone(gpu) && gpu.classList.contains("sf-lit"));
+    ok("focus lands in the room", document.activeElement === box || $("#room-system").contains(document.activeElement));
+    ok("the room is folded", gone($("#sys-news")));
+    type("backup");
+    $$(".sf-hit").find(h => h.querySelector("b").textContent === "Vault").querySelector("button").click();
+    await wait(400);
+    const vrow = $('#room-storage [data-open="vault"]');
+    ok("Go there opens Storage and lights the Vault row", R.room === "storage" && vrow.classList.contains("sf-lit") && document.activeElement === vrow);
+    showRoom("system");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    ok("Esc clears", box.value === "" && !$$(".sf-out").length && !$$("mark.sf-mark").length && $("#sh-find-x").hidden && $("#sh-find-more").children.length === 0);
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace('<script src="/static/shape.js"></script>',
+                                                                   '<script src="/static/shape.js"></script><script src="/selftest.js"></script><img src="/hold" alt="">')
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)   # (the page says when it's done; this only ends the wait if it never does)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return got.replace(" | ", "; ")
+
+
+def _page_selftest(body: str, routes: dict | None = None) -> str:
+    """index.html on a static server with `body` run after the last page script (the API is absent: its calls fail, and the test
+    stages what it needs and presses the page's own functions). `ok(name, cond)` records a verdict; `wait(ms)`; routes: path -> (bytes,
+    type) answered as well. The verdicts go in the title, read by --dump-dom once the page says it's done. -> the verdicts, or "" with no Chrome."""
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return ""
+    web = ROOT / "undercover" / "web"
+    test = ("(async () => {\n  const out = [], ok = (name, cond) => out.push((cond ? \"ok \" : \"BAD \") + name);\n"
+            "  const wait = ms => new Promise(r => setTimeout(r, ms));\n  await wait(1200);\n  try {\n" + body +
+            "\n  } catch (e) { out.push(\"BAD threw \" + e + \" \" + (e.stack || \"\").split(\"\\n\")[1]); }\n"
+            "  document.title = out.join(\" | \");\n  fetch(\"/said\");\n})();\n")
+    page = (web / "index.html").read_text(encoding="utf-8").replace('<script src="/static/shape.js"></script>',
+                                                                   '<script src="/static/shape.js"></script><script src="/selftest.js"></script><img src="/hold" alt="">')
+    said = threading.Event()
+    extra = routes or {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p in extra:
+                body, ctype = extra[p]
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {' | '.join(x for x in got.split(' | ') if not x.startswith('ok '))[:1500] or r.stdout[-300:]}"
+    return got.replace(" | ", "; ")
+
+
+@check("a fresh install's walk (InternalAffairs, 1.2), the page side in headless Chrome (skipped without it): the demo voice in its own group in SpeakEasy; the tour's tips name only what the view shows; its waiting line says Finishing up once the job has run; Start it again from the Start menu (the .bat only in Deep Cover, in a source checkout); the Library's total over two drives; the one-shot's plan for the sample song and the desk after it; SpeakEasy's plan line in plain words; the sample song in the Library")
+def u_first_walk():
+    got = _page_selftest(r"""
+    const V = (name, x) => ({ name, kind: "speaking", cadence: {}, ...x });
+    SE.voices = [V("agent-smoke", { demo: true, trained: false }), V("some-one-uc", { trained: true }), V("some-other", { trained: false })];
+    $("#se-q").value = ""; seVoices();
+    const heads = $$("#se-voices .se-vgroup").map(h => h.textContent);
+    ok("F1 groups: trained, downloaded, demo", JSON.stringify(heads) === JSON.stringify(["Trained in DoubleAgent", "Downloaded (they learn to speak from clips first)", "Demo voice"]));
+    const after = el => { let h = el.previousElementSibling; while (h && !h.classList.contains("se-vgroup")) h = h.previousElementSibling; return h?.textContent; };
+    ok("F1 the demo voice sits under Demo voice", after($('#se-voices [data-v="agent-smoke"]')) === "Demo voice" && after($('#se-voices [data-v="some-other"]')).startsWith("Downloaded"));
+    SE.voices = [V("agent-smoke", { demo: true, trained: false })]; seVoices();
+    ok("F1 a fresh install: only Demo voice", $$("#se-voices .se-vgroup").map(h => h.textContent).join() === "Demo voice");
+    // F3: the tour's waiting tips name only what this view shows (Theme is a Deep Cover row)
+    const tipEl = document.createElement("span"); tipEl.id = "tour-tip-t"; document.body.append(tipEl);
+    const tipsSeen = () => { const seen = new Set(); for (let i = 0; i < 12; i++) { TOUR.tip = i; tourTip(true); seen.add(tipEl.textContent); } return [...seen]; };
+    setDeep(false); const basicTips = tipsSeen(); setDeep(true); const deepTips = tipsSeen(); setDeep(false);
+    ok("F3 basic view: no Themes tip", basicTips.length >= 5 && !basicTips.some(t => /^Themes/.test(t)));
+    ok("F3 Deep Cover: the Themes tip", deepTips.some(t => /^Themes, in Settings/.test(t)));
+    const phoneRow = $("#set-phone-row"), phoneWas = phoneRow.hidden;
+    phoneRow.hidden = false; const withPhone = tipsSeen(); phoneRow.hidden = true; const noPhone = tipsSeen(); phoneRow.hidden = phoneWas;
+    ok("F3 Your phone's tip only while its row shows", withPhone.some(t => /^Your phone/.test(t)) && !noPhone.some(t => /^Your phone/.test(t)));
+    tipEl.id = ""; TOUR.tip = 0;
+    // F9: the waiting card's line before the job shows, while it runs, and between the cover ending and step 2
+    const nowEl = document.createElement("span"); nowEl.id = "tour-now"; document.body.append(nowEl);
+    const realJobs = JF.list, said = () => nowEl.textContent.split(" The bar")[0];
+    TOUR.seen = false; TOUR.job = "j1";
+    JF.list = []; tourNow(); const before = said();
+    JF.list = [{ id: "j1", kind: "auto", state: "running", message: "Converting the vocal to Agent Smoke" }]; tourNow(); const during = said();
+    JF.list = []; tourNow(); const ending = said();
+    JF.list = realJobs; nowEl.id = ""; TOUR.job = null; TOUR.seen = false;
+    ok(`F9 Getting started, then the job's words, then Finishing up (${before} / ${during} / ${ending})`, before === "Getting started." && during && during !== before && ending === "Finishing up.");
+    // F5: how it's started again: the Start menu; a source checkout's .bat only in Deep Cover
+    const quitSay = () => $("#sys-quit-say").textContent;
+    delete document.body.dataset.launcher; setDeep(true); const instDeep = quitSay();
+    document.body.dataset.launcher = "bat"; setDeep(false); const srcBasic = quitSay(); setDeep(true); const srcDeep = quitSay(); setDeep(false);
+    ok(`F5 the System room's Quit line (${instDeep} / ${srcBasic} / ${srcDeep})`, instDeep === "Quit stops it on this PC. Start it again from the Start menu."
+       && srcBasic === instDeep && srcDeep === "Quit stops it on this PC. Start it again with scripts\\UnderCover.bat.");
+    let lost = ""; try { await api("http://127.0.0.1:9/nothing"); } catch (e) { lost = e.message; }
+    ok(`F5 lost contact (${lost})`, lost === "Lost contact with UnderCover. Is it still running? If not, start it again from the Start menu.");
+    delete document.body.dataset.launcher;
+    // F6: the Library's total over one drive and over two
+    const realApi = window.api, cats = { covers: 1, speech: 0, songs: 0, stems: 0, voices: 0, training: 0, temporary: 0, app: 0 };
+    const summ = drives => ({ categories: cats, total: 19.1e9, free: drives[0].free, drive: drives[0].drive, drives, counts: {}, tabs: { kept: {}, recent: {} } });
+    window.api = async () => summ([{ drive: "C:", free: 21.4e9 }]); await loadSummary(); const oneDrive = $("#lib-free").textContent;
+    window.api = async () => summ([{ drive: "C:", free: 21.4e9 }, { drive: "D:", free: 300e9 }]); await loadSummary(); const twoDrives = $("#lib-free").textContent;
+    // F7: the one-shot's plan for the sample song and a voice; the desk after the tour's cover (the backing in the lead's own voice)
+    const planned = { song_query: "Hold On", song: "Hold On", person: "Agent Smoke", style: null, ask: false, eta_s: { low: 40, high: 60 },
+      from_library: { id: "abc", title: "Hold On", artist: "", seconds: 46.2 },
+      voice: { how: "installed", name: "agent-smoke", display: "Agent Smoke", trained: false, demo: true, quality: { ok: true, problems: [] } } };
+    window.api = async () => { throw new Error("no API here"); };
+    noteVoices([{ name: "agent-smoke", display: "Agent Smoke", demo: true, trained: false }, { name: "some-one-uc", display: "Some One", trained: true }]);
+    drawPlan(planned); const sampleLine = $("#os-plan").textContent;
+    drawPlan({ ...planned, from_library: undefined, person: "Some One", voice: { how: "installed", name: "some-one-uc", display: "Some One", trained: true, quality: { ok: true, problems: [] } } });
+    const trainedLine = $("#os-plan").textContent;
+    ok(`F7 the sample song and the demo voice (${sampleLine.slice(0, 140)})`, /Hold On, a 46-second excerpt: the sample song that comes with UnderCover/.test(sampleLine)
+       && /Agent Smoke, the demo voice/.test(sampleLine) && !/album version|your voice/.test(sampleLine));
+    ok(`F7 a voice trained here is said so once (${trainedLine.slice(0, 140)})`, (trainedLine.match(/trained (here|in UnderCover)/g) || []).length === 1);
+    const wasSong = S.song, wasVoice = S.voice, wasOpts = S.opts;
+    S.song = { title: "Hold On" }; S.voice = "agent-smoke"; S.opts = { ...S.opts, backing_voice: "agent-smoke", duet_voice: "", karaoke: true };
+    summary(); const desk = $("#summary").textContent, adv = $("#adv-sum").textContent;
+    S.opts = { ...S.opts, backing_voice: "some-one-uc" }; summary(); const other = $("#summary").textContent;
+    S.song = wasSong; S.voice = wasVoice; S.opts = wasOpts;
+    window.api = realApi;
+    ok(`F7 the desk after the tour (${desk.slice(0, 120)} / ${adv.slice(0, 120)})`, /sung by Agent Smoke, backing vocals too/.test(desk) && !/on backing vocals/.test(desk)
+       && /lead \+ backing converted/.test(adv) && !/backing by/.test(adv) && / on backing vocals/.test(other));
+    // F8: SpeakEasy's plan line in plain words: the first speech's start-up, one sentence, and the demo voice
+    SE.voices = [V("agent-smoke", { demo: true, trained: false }), V("some-one-uc", { trained: true, person: "Some One" })];
+    seText.value = "One short line to say."; SE.voice = "agent-smoke";
+    const est = x => { SE.est = { key: seEstKey(), mode: "cadence", audio_seconds: 4, estimate: 20, first_s: 12, first_why: "the speech engine starts and listen-back's ear loads", sentences: 1, waiting: 0, ...x }; seSummary(); return $("#se-summary").innerText; };
+    showTab("speakeasy"); setDeep(false); const basicOne = est({});
+    setDeep(true); const deepOne = est({}); setDeep(false);
+    SE.voice = "some-one-uc"; seText.value = "One line. And another. And a third."; const three = est({ sentences: 3 });
+    seCadName("Agent Smoke", true); const demoLabel = $("#se-cad-say").textContent; seCadName("Some One", false); const realLabel = $("#se-cad-say").textContent;
+    ok(`F8 basic: the start-up in plain words, no sentence promise for one sentence (${basicOne})`, /0:12 of it to get ready, the first time only/.test(basicOne)
+       && !/ear|engine|listen-back|first few sentences|first sentence/.test(basicOne) && /in its own way/.test(basicOne) && !/really do/.test(basicOne));
+    ok(`F8 Deep Cover keeps the why (${deepOne})`, /because the speech engine starts and listen-back's ear loads \(the first speech only\)/.test(deepOne) && !/to get ready/.test(deepOne));
+    ok(`F8 three sentences, a real person (${three})`, /the way they really do/.test(three) && /ready to play after the first few sentences/.test(three));
+    ok(`F8 the toggle (${demoLabel} / ${realLabel})`, demoLabel === "Speak in Agent Smoke's own way" && realLabel === "Speak the way Some One really does" && $("#se-cad").getAttribute("aria-label") === realLabel);
+    ok("F8 a speech in the demo voice: Its own way", seIsDemo("agent-smoke") && !seIsDemo("some-one-uc"));
+    SE.est = null; SE.voice = null; seText.value = "";
+    // G3: the Library's sample song: whose it is, used only when a cover used it, and no fixed separation time
+    const song = { id: "abcd", title: "Hold On", source: "dropped file", sample: true, artist: "", duration: 46.2, stems: [], stems_size: 0, size: 1e6,
+                   covers: 0, cover_titles: [], last_used: Date.now() / 1000, used: null, url: null };
+    showTab("safehouse"); const box = $("#lib-detail"); songDetail(box, song); const detail = box.textContent;
+    ok(`G3 the sample's detail (${detail.slice(0, 160)})`, /UnderCover's sample/.test(detail) && !/Your file/.test(detail)
+       && /Not separated yet\. The next cover of this song does that first\./.test(detail) && !/minute/.test(detail));
+    showTab("safehouse"); L.cat = "songs"; L.data.songs = [song, { ...song, id: "efgh", title: "Mine", sample: false, covers: 1, cover_titles: ["Mine · X"], used: Date.now() / 1000 - 86400 * 3 }];
+    renderList(); const rowOf = id => [...$$("#lib-list [data-id]")].find(r => r.dataset.id === id)?.textContent || "";
+    const sampleRow = rowOf("abcd"), mineRow = rowOf("efgh");
+    ok(`G3 the rows (${sampleRow.slice(0, 80)} / ${mineRow.slice(0, 80)})`, /UnderCover's sample/.test(sampleRow) && !/Used|Your file/.test(sampleRow) && /Your file/.test(mineRow) && /Used /.test(mineRow));
+    L.data.songs = null;
+    ok(`F6 the Library's free line (${$("#lib-total").textContent} ${oneDrive} / ${twoDrives})`, oneDrive === `on drive C: · ${gb(21.4e9)} free`
+       && twoDrives === `in all · C: ${gb(21.4e9)} free · D: ${gb(300e9)} free`);
+    ok("F5 no .bat left in the page's copy", !/UnderCover\.bat/.test($("#room-system").textContent) && /^Start it again from the Start menu, then reload this page\.$/.test(startAgain(", then reload this page")));
+""")
+    return got or "no Chrome here: skipped"
+
 
 def _theme_tokens(web, theme: str, light: bool) -> dict:
     """A theme's tokens for one mode as the page has them: Case File's :root (and its light block), then the theme's own blocks."""
@@ -12467,6 +14869,61 @@ def u_token_ratios():
     wa = (web / "winamp.css").read_text(encoding="utf-8")
     ix = (web / "index.html").read_text(encoding="utf-8")
     assert all(f'<small class="mono" data-deep>{n}</small>' in ix for n in ("Roformer", "RVC · RMVPE", "ffmpeg")), "engine names are Deep Cover's"
+    # polish batch 4: the second singer's x is 44 on a phone, Shape it's Done in the title row there, a changed stretch's underline square-ended
+    css = (web / "app.css").read_text(encoding="utf-8")
+    assert "@media (max-width: 480px) { .fm-duet .vchip .x::after { inset: -10px; } }" in css and ".shape .sh-w:is(.ea, .eb, .eo) { border-radius: 0; }" in css
+    assert css.index(".fm-duet .vchip .x::after { content") < css.index("@media (max-width: 480px) { .fm-duet .vchip .x::after")   # (the phone's wins)
+    assert 'class="linkbtn quiet sh-done" type="button" data-sh="done"' in (web / "shape.js").read_text(encoding="utf-8")
+    # states 1: a list that couldn't be read says so with Try again, never that it's empty; the Recent trays start on Loading...
+    pages = {n: (web / n).read_text(encoding="utf-8") for n in ("app.js", "speakeasy.js", "work.js", "doubleagent.js", "aside.js")}
+    for n, what in (("app.js", '"your covers", loadHistory'), ("speakeasy.js", '"your voices", seLoad'), ("speakeasy.js", '"your speech", seLoadRecent'),
+                    ("work.js", '"your voices", loadCandidates'), ("aside.js", '"what\'s set aside", asideLoad')):
+        assert f"couldntRead(" in pages[n] and what in pages[n], (n, what)
+    assert "HIST = []; ok = false" not in pages["app.js"] and "SE.recent = []; }" not in pages["speakeasy.js"] and "ASIDE.list = []; }" not in pages["aside.js"]
+    assert "!DA.cands.length && !PICK.read" in pages["doubleagent.js"]
+    # states 2: Storage's total and its places say so too (never "…" for good, never an error inside a closed panel)
+    assert 'couldntRead($("#lib-free"), "the sizes", loadSummary)' in (web / "library.js").read_text(encoding="utf-8")
+    assert 'couldntRead($("#st-places"), "where your files live", loadStorage)' in (web / "rooms.js").read_text(encoding="utf-8")
+    # keys 1: a search box's focus ring is drawn on the box, as strong as an input's (its input's own ring is off)
+    assert "& .sfield:has(input:focus) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }" in (web / "look.css").read_text(encoding="utf-8")
+    # phonefit: on a phone the Library's kinds wrap (none off the edge), and the small targets left reach 44 px; the look only, so the
+    # WinAmp skin is as it was
+    look = (web / "look.css").read_text(encoding="utf-8")
+    assert "& .cats { flex-wrap: wrap; }" in look and "& .cats { flex-wrap: nowrap; overflow-x: auto;" not in look
+    assert "& .hbtns .icon-btn, & #se-clear { min-width: 44px; }" in look and "& .se-tags-hint > summary { padding-block: 11px; }" in look
+    assert "& :is(.check, .toggle, .se-toggle):has(> input[type=checkbox]) { min-height: 44px; }" in look
+    # the RC sign-off: Shape it's small controls pressed through hit areas (32 on the PC, 44 on a phone), its choices 32/44 tall, a
+    # disabled Keep on the panel's tone, Low profile's opener 32 wide between its neighbours
+    app_css = (web / "app.css").read_text(encoding="utf-8")
+    assert ".shape .sh-play::after { content: \"\"; position: absolute; inset: -1px;" in app_css and ".shape .sh-bar .x::after { content: \"\"; position: absolute; inset: -7px -6px; }" in app_css
+    assert ".shape .sh-play::after { inset: -7px; }" in app_css and ".shape .sh-row .sh-play::after { inset: -9px; }" in app_css and ".shape .sh-bar .x::after { inset: -13px -12px; }" in app_css
+    assert "& .shape .pill { min-height: 32px; }" in look and "@media (max-width: 480px) { & .shape .pill { min-height: 44px; } }" in look
+    assert "& .shape .btn.primary:disabled { background: var(--panel-3); color: var(--fg); }" in look and "& #os-plan { text-wrap: pretty; }" in look
+    assert "& .lp-chip .lp-more::after { content: \"\"; position: absolute; inset: 0 -10px 0 -4px; }" in look
+    assert "For a second singer" not in (web / "shape.js").read_text(encoding="utf-8")
+    # IA pass 15: a voice that reads but hasn't learned its own pace isn't "Can't speak yet"; Let it speak's tooltip names the voice as
+    # it's shown; the tour ends at step 4's Done, so a restart before "That's the job" is closed doesn't bring step 4 back
+    se = (web / "speakeasy.js").read_text(encoding="utf-8")
+    assert "Can't speak yet" not in se and '"Not their own way yet"' in se and "`finds clips of ${shown} first`" in se and "shown !== v.name" in se
+    assert 'else if (n > 4) { TOUR.known = { ...(TOUR.known || {}), done: true }; api("/api/firstrun", { json: { done: true } })' in (web / "firstrun.js").read_text(encoding="utf-8")
+    assert '<div class="hist" id="hist"><p class="meta">Loading…</p></div>' in ix and '<div class="se-recent" id="se-recent"><p class="meta">Loading…</p></div>' in ix
+    # polish batch 3: the running strip is a focus stop that follows its module, the banner's actions under it on a phone, one plain title
+    assert 'id="wb-main" tabindex="0" role="link"' in ix and 'addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ")' in (web / "work.js").read_text(encoding="utf-8")
+    assert '"Busy")' not in (web / "app.js").read_text(encoding="utf-8") + (web / "oneshot.js").read_text(encoding="utf-8")
+    assert ".alert > .alert-btns { grid-column: 2; justify-content: flex-start; }" in (web / "app.css").read_text(encoding="utf-8")
+    # bones wave 2: the song's stems in one closed Deep disclosure, the voice card's one ledger line, the one-shot's one line, a reading width
+    lib, da, osj = ((web / n).read_text(encoding="utf-8") for n in ("library.js", "doubleagent.js", "oneshot.js"))
+    assert '<details class="stems-box" data-deep>' in lib and "<h2>Stems</h2>" not in lib and "Separated already, so a new cover of it skips that step." in lib
+    assert 'class="vc-ledger" data-deep' in da and "aria-expanded=\"${open}\"" in da and "cadence ${cd.engine}" not in da
+    assert 'const PLAN_IDLE = "Name a song and a voice, and UnderCover does the rest.";' in osj and 'class="os-foot"' not in ix
+    assert ix.count('<p class="meta os-else">Your own file or exact settings? <button class="linkbtn" id="build-toggle"') == 1
+    assert "#room-settings, #room-system, #room-addons { max-width: 820px; }" in (web / "app.css").read_text(encoding="utf-8")
+    # the audit's plain items after bones1: the app's housekeeping out of basic (Deep shows it), one roll-off sentence, the ring on an accent fill
+    jobs, work = (web / "jobs.js").read_text(encoding="utf-8"), (web / "work.js").read_text(encoding="utf-8")
+    assert 'const HOUSEKEEPING = new Set(["presep", "speakwarm", "voicepreview"]);' in jobs and "!quietJob(j)" in jobs
+    assert 'j.kind !== "presep" && !(quietJob(j) && !failed(j))' in work   # a failed one still shows; a pre-separation never
+    assert ix.count("The latest 15 stay here; older ones roll off unless sent to SafeHouse.") == 2
+    assert ":focus-visible { outline-color: var(--fg); }" in (web / "look.css").read_text(encoding="utf-8")
     assert "/* -- bones pins -- */" in wa and ':where(html[data-skin="winamp"]) .linkbtn { padding: 0; margin: 0;' in wa
     assert wa.index("/* -- end bones pins -- */") < wa.index('html[data-skin="winamp"] .mod'), "the pins come before the skin's own rules"
     return f"{len(themes)} themes x 2 modes x 4 modules; worst " + ", ".join(f"{k} {v:.2f}" for k, v in worst.items())
@@ -12520,7 +14977,7 @@ def u_page_rules():
     lib, jobsj, shellc, lookc, sec = [(web / n).read_text(encoding="utf-8") for n in ("library.js", "jobs.js", "shell.css", "look.css", "speakeasy.css")]
     assert 'tabCounts("kept")[L.cat]' in lib and 'd.hidden = none ||' in lib and ".lib.solo" in css, "the Library's counts or its one empty are gone"
     assert "repeat(3, minmax(0, 1fr))" in lookc and "overflow: visible" in lookc, "a phone's rooms went back to a row that hides four of the six"
-    assert '$("#rn-when").hidden = !left.length && !w?.armed' in work and 'j.kind === "speakwarm" && (j.final?.state || j.state) === "done"' in work and 'speakwarm: "speakeasy"' in jobsj and 'speakwarm: "warming up"' in jobsj, "Tonight's clock over an empty night, or the warm-up in Recent"
+    assert '$("#rn-when").hidden = !left.length && !w?.armed' in work and 'j.kind !== "presep" && !(quietJob(j) && !failed(j))' in work and 'speakwarm: "speakeasy"' in jobsj and 'speakwarm: "warming up"' in jobsj, "Tonight's clock over an empty night, or the warm-up in Recent"
     assert "fact.muted:not(.keep)" in sec and "vname(SE.voice)" not in se and ".top .lp-label, .top .deep-btn span" in shellc and "clip-path: inset(50%)" in shellc, "a phone's voice rows or top bar grew back, or a label left the screen reader"
     assert "data-fall" in da and 'store.set("uc-da-filters"' in da and 'store.get("uc-da-filters"' in da, "Your voices' filters lost All or the memory"
     from undercover.doubleagent import night as _nt
@@ -12598,7 +15055,7 @@ def u_page_rules():
     lib_js = (web / "library.js").read_text(encoding="utf-8")
     rows = lib_js[lib_js.index('if (L.cat === "covers") {\n      title = x.title;'):lib_js.index("return `<div class=\"litem")]
     assert rows.count("facts(") >= 5 and '.join(" · ")' not in rows and "<small>${esc(sub)}</small>" not in lib_js, "a Library row is a dot line again"
-    assert "cover${x.covers === 1" not in lib_js and "countWord(x.covers" in lib_js and "sourceWord(x.source)" in lib_js, "the Library says '0 covers' or 'dropped file' again"
+    assert "cover${x.covers === 1" not in lib_js and "countWord(x.covers" in lib_js and "songSource(x)" in lib_js and "sourceWord(s.source)" in lib_js, "the Library says '0 covers' or 'dropped file' again"
     for f in ("doubleagent.js", "speakeasy.js", "work.js", "aside.js", "vault.js", "rooms.js"):
         assert "facts(" in (web / f).read_text(encoding="utf-8"), f"{f} lost its chips"
     assert 'demo voice · not a real person' not in app + lib_js + (web / "doubleagent.js").read_text(encoding="utf-8"), "a demo voice's dot line is back"
@@ -12665,6 +15122,10 @@ def u_page_rules():
     assert 'data-shape="${h.id}" data-pc>Shape it</button><span class="meta" data-phone>Shape it on the PC</span>' in app
     assert "SH.jobs.has(j.id)" in app and "!/^Editing /.test(j.title" in app   # (an edit's step isn't a cover's progress)
     assert "/edits/price" in shape and "fit?.said" in shape and "x.ok.fit?.said" in shape   # the fit said before and as it's sung
+    # before a choice the landing is where it lands only; the backing that would follow is said under the choices, as "if", and
+    # not in a line the live region reads (Internal Affairs pass 15 S2)
+    assert "m = ok.ok.landed ?? e.moved" in shape and '`<p class="meta">${esc(x.ok.if)}</p>`' in shape
+    assert 'answer["landed"] = say.get("landed", "")' in (ROOT / "undercover" / "frontman" / "api.py").read_text(encoding="utf-8")
     assert "audio: ownPlayer(new Audio())" in shape and "PLAYERS.forEach(a => { a.volume = volumeNow(); });" in app   # Hear it is the page's player too
     assert "SH.retry ? `<span><button" in shape and "SH.retry = false; return shDraw(); }" in shape   # no Try again on an outright refusal
     import inspect as _ins_ed
@@ -13052,6 +15513,305 @@ def u_perf_code_stamp():
     return f"kept {server.CODE_STAMP_TTL:.0f} s"
 
 
+@check("a setting changed from the page never says \"Restart needed\" (the code stamp leaves config.toml out)")
+def u_stamp_settings():
+    from undercover.app import server
+    from undercover.core import config, gamepause
+    saved = dict(server._CODE_STAMP)
+    try:
+        with isolated_data():
+            server._CODE_STAMP["at"] = None
+            start = server.code_stamp()
+            time.sleep(0.05)
+            gamepause.set_ask(False)   # (a Settings switch: writes the test's own config.toml)
+            config.set_values("ui", {"open_browser": "false"})
+            os.utime(config.CONFIG_FILE, (time.time() + 3600, time.time() + 3600))   # (newer than any code)
+            server._CODE_STAMP["at"] = None
+            assert server.code_stamp() == start, "a settings write changed the code stamp: every tab would say Restart needed"
+    finally:
+        server._CODE_STAMP.update(saved)
+    return "set_ask and set_values leave the stamp as it was"
+
+
+@check("a restart never cuts off unsaved work: a speech, a one-shot or an install is refused (Restart now offered); a "
+       "Storage move is refused even with now; a pause-restart waits for work started meanwhile; quit refuses the same")
+def u_restart_guard():
+    from types import SimpleNamespace
+    from undercover.app import server as S
+    from undercover.core import jobs, worklist
+    saved = (S.SERVER, dict(S.JOBS), worklist.active, worklist.pause_all, S.LATE_WORK_WAIT_S, worklist.restart_abandoned)
+    shut = []
+    S.SERVER = SimpleNamespace(shutdown=lambda: shut.append(1))
+
+    def call(route, body=None):
+        h = S.Handler.__new__(S.Handler)
+        out = {}
+        h._body = lambda: body or {}
+        h._json = lambda obj, status=200: out.update(obj=obj, status=status)
+        h._error = lambda msg, status=400: out.update(obj={"error": msg}, status=status)
+        getattr(S.Handler, route)(h)
+        return out["status"], out["obj"]
+
+    def only(*kinds):
+        S.JOBS.clear()
+        made = [jobs.Job(k, title=f"a {k}") for k in kinds]
+        for j in made:
+            S.JOBS[j.id] = j
+        return made
+    try:
+        with isolated_data():
+            S.RESTART.clear()
+            for kind in ("speech", "auto", "install", "cover", "presep", "train-export"):
+                only(kind)
+                st, obj = call("_restart")
+                assert st == 409 and obj.get("now_ok") and obj["busy"] == [f"a {kind}"], (kind, st, obj)
+                st, _ = call("_quit")
+                assert st == 409, (kind, "quit", st)
+            assert not S.RESTART.is_set() and not shut, "a refused restart restarted"
+            for kind in ("move", "addon", "smaller", "ytdlp"):
+                only(kind, "speech")
+                for body in (None, {"now": True}):
+                    st, obj = call("_restart", body)
+                    assert st == 409 and not obj.get("now_ok") and obj["busy"] == [f"a {kind}"], (kind, body, st, obj)
+                assert not any(j.cancel for j in S.JOBS.values()), f"a refused restart now cancelled work beside a {kind}"
+            assert not S.RESTART.is_set() and not shut
+            sp, = only("speech")
+            st, obj = call("_restart", {"now": True})   # the user chose "Restart now (stops running work)"
+            assert st == 200 and obj["stopped"] == ["a speech"] and sp.cancel, obj
+            assert S.RESTART.wait(2) and wait_for(lambda: shut, 3, every=0.05, what="the shutdown"), "Restart now didn't restart"
+            S.RESTART.clear()
+            shut.clear()
+            only("speakwarm", "voicepreview")   # (the engine warming, a preview line the backfill makes again)
+            assert call("_restart")[0] == 200 and S.RESTART.wait(2)
+            S.RESTART.clear()
+            wait_for(lambda: shut, 3, every=0.05, what="the shutdown")
+            shut.clear()
+            # voice work pauses first; a speech started while it pauses finishes before the restart, and meanwhile this
+            # process's worklist loop leaves "resume after restart" to the next one
+            S.JOBS.clear()
+            busy = [True]
+            worklist.active = lambda: busy[0]
+            worklist.pause_all = lambda **kw: {}
+            st, obj = call("_restart")
+            assert st == 200 and obj.get("pausing") and worklist.RESTARTING.is_set(), obj
+            saved_models = jobs.STATUS.get("models")
+            jobs.STATUS["models"] = "ready"
+            try:
+                assert not worklist._resume_due({"resume_after_restart": True, "resume": [], "held": True}), \
+                    "the running process would resume the work it paused to restart"
+                worklist.RESTARTING.clear()
+                assert worklist._resume_due({"resume_after_restart": True, "resume": [], "held": True}), "the new process wouldn't"
+                worklist.RESTARTING.set()
+            finally:
+                jobs.STATUS["models"] = saved_models
+            late, = only("speech")
+            busy[0] = False
+            time.sleep(1.5)
+            assert not S.RESTART.is_set(), "the restart didn't wait for the speech started while voice work paused"
+            late.finish("done")
+            assert S.RESTART.wait(4) and wait_for(lambda: shut, 3, every=0.05, what="the shutdown"), "the restart didn't follow the speech's end"
+            S.RESTART.clear()
+            shut.clear()
+            # work started meanwhile that doesn't finish in time: the restart is called off and the voice work carries on
+            called_off = []
+            worklist.restart_abandoned = lambda: called_off.append(1) or {}
+            S.LATE_WORK_WAIT_S = 1
+            busy[0] = True
+            assert call("_restart")[1].get("pausing")
+            stuck, = only("speech")
+            busy[0] = False
+            assert wait_for(lambda: called_off, 6, every=0.1, what="the restart called off")
+            assert not S.RESTART.is_set() and not shut and not stuck.cancel, "a restart cut off work that didn't finish"
+    finally:
+        S.RESTART.clear()
+        S.LATE_WORK_WAIT_S = saved[4]
+        worklist.RESTARTING.clear()
+        S.SERVER = saved[0]
+        S.JOBS.clear()
+        S.JOBS.update(saved[1])
+        worklist.active, worklist.pause_all, worklist.restart_abandoned = saved[2], saved[3], saved[5]
+    return "409 with now_ok for 6 kinds, 409 even with now for the 4 that can't stop halfway, waits for late work or calls it off"
+
+
+@check("the GPU worker rests when no waiting job fits Low profile's cap: two or three of them looked at under 10 times in 2 s, "
+       "not a million; a job that fits behind them still runs at once")
+def u_defer_rest():
+    import queue
+    import threading
+    from undercover.core import jobs, lowprofile
+    saved = (jobs.GPU_QUEUE, lowprofile.before_job, list(jobs.START_GATES), jobs.CURRENT[0])
+    looks, ran = [], []
+    try:
+        with isolated_data():
+            for n in (2, 3):
+                jobs.GPU_QUEUE = queue.Queue()
+                jobs.START_GATES[:] = []
+                lowprofile.before_job = lambda job: looks.append(job.id) and None   # (nothing fits the cap)
+                looks.clear()
+                for _ in range(n):
+                    jobs.GPU_QUEUE.put((jobs.Job("zz-smoke"), lambda j: None))
+                stop = threading.Event()
+
+                def turn():
+                    deferred = set()
+                    while not stop.is_set():
+                        jobs._take_one(deferred)
+                th = threading.Thread(target=turn, daemon=True)
+                th.start()
+                time.sleep(2.0)
+                stop.set()
+                seen = len(looks)
+                th.join(jobs.DEFER_REST_S + 2)
+                assert not th.is_alive()
+                assert n <= seen < 10, f"{seen} looks in 2 s with {n} waiting jobs (it spins)"
+            # one that fits, queued behind the waiting ones, runs on the next pass
+            jobs.GPU_QUEUE = queue.Queue()
+            wait = [jobs.Job("zz-smoke") for _ in range(2)]
+            go = jobs.Job("zz-smoke")
+            for j in (*wait, go):
+                jobs.GPU_QUEUE.put((j, lambda j: ran.append(j.id) or j.finish("done")))
+            lowprofile.before_job = lambda job: True if job is go else None
+            jobs.DEFER_REST_S, rest = 0.0, jobs.DEFER_REST_S
+            try:
+                d = set()
+                for _ in range(3):
+                    jobs._take_one(d)
+            finally:
+                jobs.DEFER_REST_S = rest
+            assert ran == [go.id] and jobs.GPU_QUEUE.qsize() == 2 and not d, (ran, jobs.GPU_QUEUE.qsize(), d)
+            # a waiting job that fails at its next look leaves the queue: it no longer counts toward a whole pass
+            jobs.GPU_QUEUE = queue.Queue()
+            bad = jobs.Job("zz-smoke")
+            jobs.GPU_QUEUE.put((bad, lambda j: None))
+            jobs.START_GATES[:] = [lambda job: 1 / 0]
+            d = {bad.id}
+            jobs._take_one(d)
+            assert bad.state == "error" and not d and jobs.GPU_QUEUE.empty(), (bad.state, d)
+    finally:
+        jobs.GPU_QUEUE, lowprofile.before_job = saved[0], saved[1]
+        jobs.START_GATES[:] = saved[2]
+        jobs.CURRENT[0] = saved[3]
+    return f"rests {jobs.DEFER_REST_S:.0f} s after a whole pass"
+
+
+@check("free space is judged where the work writes (after a Storage move, not the app's drive): the jobs' 3 GB guard, "
+       "Doctor and the Library's free line agree and name that drive")
+def u_work_space():
+    from types import SimpleNamespace
+    from undercover.core import config, doctor, jobs, storage
+    from undercover.safehouse import library
+    saved = (storage.shutil, storage.drive_of)
+    try:
+        with isolated_data() as t:
+            e = t / "E"   # (stands in for another drive: the working files, covers and voices moved there)
+            for k, sub in (("cache_dir", "cache"), ("output_dir", "output"), ("voices_dir", "voices")):
+                config.CONFIG["paths"][k] = str(e / sub)
+            free = {"E:": 100e9, "app": 1e9}
+            on_e = lambda p: storage._inside(Path(p), e)
+            storage.drive_of = lambda p: "E:" if on_e(p) else saved[1](p)
+            storage.shutil = SimpleNamespace(disk_usage=lambda p: SimpleNamespace(free=free["E:" if on_e(p) else "app"]))
+            assert storage.low_work_space() is None, "1 GB on the app's drive refused work that writes to E: (100 GB)"
+            job = jobs.Job("zz-smoke")
+            jobs.run_job(job, lambda j: j.finish("done"))
+            assert job.state == "done", job.events[-1:]
+            lib = library._summary()
+            assert lib["drive"] == "E:" and lib["free"] == 100e9, (lib["drive"], lib["free"])
+            # the total spans both drives (songs, models and themes stayed on the app's): each one's free space, by letter (InternalAffairs, 1.2)
+            spans = {d["drive"]: d["free"] for d in lib["drives"]}
+            assert len(spans) == 2 and spans["E:"] == 100e9 and [f for k, f in spans.items() if k != "E:"] == [1e9], lib["drives"]
+            assert [d["drive"] for d in lib["drives"]] == sorted(spans), lib["drives"]
+            res = {r["id"]: r for r in doctor.c_disk(None)}   # (songs and models on the full drive: bad, but no job refuses)
+            other = [r for k, r in res.items() if k != "disk:E:"]
+            assert res["disk:E:"]["state"] == "ok" and other and all(r["state"] == "bad" and "refuse" not in r["say"]
+                                                                     for r in other), res
+            from undercover.app import server as S
+            assert S._hb_state()["disk_free_gb"] == 100.0, "the heartbeat records the app's drive, not the work's"
+            free.update({"E:": 1e9, "app": 100e9})
+            assert storage.low_work_space() == ("E:", 1e9)
+            job = jobs.Job("zz-smoke")
+            jobs.run_job(job, lambda j: j.finish("done"))
+            assert job.state == "error" and "1.0 GB free on drive E:" in job.events[-1]["message"], job.events[-1:]
+            res = {r["id"]: r for r in doctor.c_disk(None)}
+            assert res["disk:E:"]["state"] == "bad" and "refuse" in res["disk:E:"]["say"], res
+            assert all(r["state"] != "bad" and "refuse" not in r["say"] for k, r in res.items() if k != "disk:E:"), res
+            assert library._summary()["drive"] == "E:"
+    finally:
+        storage.shutil, storage.drive_of = saved
+        library.invalidate()
+    return "E: judged, named by the guard, Doctor and the Library"
+
+
+@check("while a Storage move runs, a dropped song or voice, a song from YouTube, a voice install, a training recording and a theme save, import or delete are refused (409, "
+       "nothing written, the body left unread); an upload under way holds a move back")
+def u_upload_moving():
+    import io
+    from types import SimpleNamespace
+    from undercover.app import server as S
+    from undercover.core import config, storage
+    from undercover.frontman import api as F, songs
+    saved = (dict(storage.MOVING), dict(storage._WRITES), songs.download, dict(S.JOBS))
+    fetched = []
+
+    def handler(cls=None, headers=None, body=b""):
+        h = S.Handler.__new__(S.Handler) if cls else SimpleNamespace()
+        out = {}
+        h.headers = headers or {}
+        h.rfile = io.BytesIO(body)
+        h.close_connection = False
+        h._length = lambda: len(body)
+        h._json = lambda obj, status=200: out.update(obj=obj, status=status)
+        h._error = lambda msg, status=400: out.update(obj={"error": msg}, status=status)
+        return h, out
+    try:
+        with isolated_data():
+            up = config.path("uploads_dir")
+            up.mkdir(parents=True, exist_ok=True)
+            songs.download = lambda *a, **k: fetched.append(a) or {}
+            storage.MOVING.update(group="library", job="x")
+            h, out = handler(headers={"X-Filename": "song.mp3"}, body=b"\0" * 4096)
+            F._upload(h)
+            assert out["status"] == 409 and "being moved" in out["obj"]["error"] and h.close_connection, out
+            assert h.rfile.tell() == 0 and not any(up.iterdir()), "the song was read or written during the move"
+            h, out = handler()
+            F._song_from_youtube(h, {"id": "dQw4w9WgXcQ", "title": "t", "raw_title": "t", "channel": "c", "duration": 1})
+            assert out["status"] == 409 and not fetched, out
+            h, out = handler(cls=True, headers={"X-Filename": "v.zip"}, body=b"PK" + b"\0" * 100)
+            h._voice_upload()
+            assert out["status"] == 409 and h.close_connection and h.rfile.tell() == 0, out
+            h, out = handler(cls=True)
+            before = len(S.JOBS)
+            h._start_install({"url": "https://huggingface.co/x/y/resolve/main/v.zip", "name": "v"})
+            assert out["status"] == 409 and len(S.JOBS) == before, out
+            from undercover.app import themes_api
+            from undercover.doubleagent import api as DA
+            h, out = handler(headers={"X-Filename": "take.wav"}, body=b"\0" * 4096)   # (a recording for a training)
+            DA._upload(h, None, {})
+            assert out["status"] == 409 and h.close_connection and h.rfile.tell() == 0, out
+            for method, route in (("POST", "/api/themes/import"), ("POST", "/api/themes"), ("DELETE", "/api/themes/my-theme")):
+                h, out = handler(body=b"PK" + b"\0" * 100)
+                assert themes_api.handle(h, method, route) and out["status"] == 409 and h.rfile.tell() == 0, (route, out)
+            h, out = handler()
+            assert themes_api.handle(h, "GET", "/api/themes") and out["status"] == 200, "reading the themes was refused"
+            assert storage._WRITES["n"] == 0, storage._WRITES
+            # the other way round: an upload under way, and a move waits for it
+            storage.MOVING.clear()
+            assert storage.start_writing() is None
+            try:
+                assert storage._busy() == "the file being added", storage._busy()
+            finally:
+                storage.done_writing()
+            assert storage._busy() != "the file being added" and storage._WRITES["n"] == 0
+    finally:
+        storage.MOVING.clear()
+        storage.MOVING.update(saved[0])
+        storage._WRITES.clear()
+        storage._WRITES.update(saved[1])
+        songs.download = saved[2]
+        S.JOBS.clear()
+        S.JOBS.update(saved[3])
+    return "seven routes refused with the move's own words; a move waits for an upload"
+
+
 @check("perf: history.jsonl is parsed once per change (a hit, a rewrite misses, a write drops it, rows are copies); titles remembered")
 def u_perf_history():
     from undercover.frontman import history as hstore, pipeline
@@ -13232,6 +15992,434 @@ def u_perf_library():
 
 
 # every route the server answers, as (method, an example path): the walk below and a_phone go through all of them
+@check("perf: voices' meta.json read once per change (a rewrite misses, callers' changes stay theirs, safe across threads); the preview's record kept by stat")
+def u_perf_voices():
+    import threading
+    from undercover.core import fsutil, voicepreview, voices as V
+    from undercover.core.config import path
+    with isolated_data():
+        vdir = path("voices_dir")
+        for i in range(3):
+            d = vdir / f"pv-{i}"
+            d.mkdir(parents=True)
+            (d / "model.pth").write_bytes(b"\0" * 100)
+            if i != 2:
+                (d / "model.index").write_bytes(b"\0" * 50)
+            meta = {"name": d.name, "dir": "X:/elsewhere", "pth": "X:/elsewhere/model.pth",
+                    "index": "X:/elsewhere/model.index", "version": "v2", "sr": 40000, "extra": {"person": f"P {i}"}}
+            fsutil.write_text(d / "meta.json", json.dumps(meta))
+        (vdir / "no-meta").mkdir()
+        V._META.clear()
+        vs = V.list_voices()
+        assert [v.name for v in vs] == ["pv-0", "pv-1", "pv-2"], [v.name for v in vs]
+        assert vs[0].dir == vdir / "pv-0" and vs[0].pth == vdir / "pv-0" / "model.pth" and vs[0].index == vdir / "pv-0" / "model.index", vs[0]
+        assert vs[2].index == Path("X:/elsewhere/model.index"), "a file not next to meta.json isn't the stored path any more"
+        f0 = str(vdir / "pv-0" / "meta.json")
+        assert len(V._META) == 3 and f0 in V._META, list(V._META)
+        stamp, text = V._META[f0]
+        V._META[f0] = (stamp, text.replace('"P 0"', '"From the memo"'))   # same stat: served from the memo
+        assert V.get_voice("pv-0").extra["person"] == "From the memo", "an unchanged meta.json was read again"
+        vs = V.list_voices()
+        vs[1].extra["person"] = "changed by a caller"   # (callers do change their Voice's extra in place)
+        assert V.get_voice("pv-1").extra["person"] == "P 1", "a caller's change reached the memo"
+        v = V.get_voice("pv-0")
+        v.extra = {"person": "Rewritten"}
+        fsutil.write_text(v.dir / "meta.json", json.dumps(v.to_json()))   # a writer anywhere: the stat changes
+        assert V.get_voice("pv-0").extra["person"] == "Rewritten", "a rewritten meta.json came from the memo"
+        V.set_display("pv-1", "Shown")
+        assert V.get_voice("pv-1").display == "Shown"
+        errors = []
+
+        def reader():
+            try:
+                for _ in range(30):
+                    names = [x.name for x in V.list_voices()]
+                    assert names == ["pv-0", "pv-1", "pv-2"], names
+            except Exception as e:   # noqa: BLE001
+                errors.append(e)
+
+        def writer():
+            try:
+                for k in range(30):
+                    x = V.get_voice("pv-2")
+                    x.display = f"Name {k}"
+                    fsutil.write_text(x.dir / "meta.json", json.dumps(x.to_json()))
+            except Exception as e:   # noqa: BLE001
+                errors.append(e)
+        ts = [threading.Thread(target=reader) for _ in range(4)] + [threading.Thread(target=writer)]
+        for t_ in ts:
+            t_.start()
+        for t_ in ts:
+            t_.join(60)
+        assert not errors, errors[:2]
+        assert V.get_voice("pv-2").display == "Name 29", V.get_voice("pv-2").display
+        # the preview line's record: read by stat, a new record (another key) misses
+        v = V.get_voice("pv-0")
+        (v.dir / "preview.mp3").write_bytes(b"\0" * 10)
+        fsutil.write_text(v.dir / "preview.json", json.dumps({"key": voicepreview.key(v)}))
+        voicepreview._RECS.clear()
+        assert voicepreview.fresh(v) and len(voicepreview._RECS) == 1
+        rec = str(v.dir / "preview.json")
+        voicepreview._RECS[rec] = (voicepreview._RECS[rec][0], "not-the-key")   # same stat: the memo answers
+        assert not voicepreview.fresh(v), "an unchanged preview.json was read again"
+        fsutil.write_text(v.dir / "preview.json", json.dumps({"key": voicepreview.key(v)}))
+        assert voicepreview.fresh(v), "a rewritten preview.json came from the memo"
+        v.display = "Another name"   # what the line says changed: not fresh, whatever the memo holds
+        assert not voicepreview.fresh(v)
+        (v.dir / "preview.mp3").unlink()
+        v.display = ""
+        assert not voicepreview.fresh(v), "fresh without its clip"
+        # an engine's readiness is kept READY_TTL seconds, then asked again
+        voicepreview._READY.clear()
+        voicepreview._READY[("chatterbox", None)] = (time.monotonic(), "kept")
+        assert voicepreview._pack_ready("chatterbox", None) == "kept"
+        voicepreview._READY[("chatterbox", None)] = (time.monotonic() - voicepreview.READY_TTL - 1, "kept")
+        assert voicepreview._pack_ready("chatterbox", None) in (True, False), "a readiness past its time wasn't asked again"
+        voicepreview._READY[("chatterbox", None)] = (time.monotonic(), "kept")
+        assert voicepreview._pack_ready("chatterbox", None, fresh=True) in (True, False), "a render recorded a kept readiness"
+        assert voicepreview._pack_ready("chatterbox", ["not", "a", "name"]) in (True, False)   # (unhashable: asked, not kept)
+        assert 'key(v, fresh=True)' in __import__("inspect").getsource(voicepreview.make), "make() records a kept readiness"
+        voicepreview._READY.clear()
+    V._META.clear()
+    voicepreview._RECS.clear()
+    # a read while a writer swaps meta.json in: Windows refuses the open mid-replace; the read waits it out (Q, 2026-11-09)
+    import builtins, tempfile
+    real_open, calls = builtins.open, {"n": 0}
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError(13, "mid-replace")
+        return real_open(*a, **k)
+    with tempfile.TemporaryDirectory() as td:
+        tf = Path(td) / "meta.json"
+        tf.write_text("{}", encoding="utf-8")
+        builtins.open = flaky
+        try:
+            assert fsutil.read_text(tf) == "{}" and calls["n"] == 3, calls
+        finally:
+            builtins.open = real_open
+    return f"3 voices, a rewrite and a display change seen at once; 4 readers + 1 writer x 30; readiness kept {voicepreview.READY_TTL:.0f} s"
+
+
+@check("perf: page files carry an ETag (304 when unchanged), the CSP made once per change, gzip only when asked (phones)")
+def u_perf_static():
+    import gzip
+    import http.client
+    import tempfile
+    import threading
+    from undercover.app import server
+    idx = (server.WEB / "index.html").resolve()
+    page = server.static_page(idx)
+    body = idx.read_bytes()
+    assert page.body == body and page.csp == server.csp(body) and page.etag.startswith('"') and page.vary
+    assert server.static_page(idx) is page, "an unchanged page was made again"
+    assert gzip.decompress(page.gzipped()) == body and page.etag_gz != page.etag
+    for header, want in (("gzip, deflate, br", True), ("br;q=1.0, gzip;q=0.8", True), ("gzip;q=0", False),
+                         ("deflate", False), (None, False), ("GZIP", True), ("gzip;q=x", False)):
+        assert server.takes_gzip(header) is want, (header, want)
+    with tempfile.TemporaryDirectory(prefix="uc-smoke-") as td:   # a rewritten file: its stat moves, it's made again
+        f = Path(td) / "a.js"
+        f.write_text("let a = 1;\n" * 200, encoding="utf-8")
+        a = server.static_page(f)
+        time.sleep(0.02)
+        f.write_text("let b = 2;\n" * 200, encoding="utf-8")
+        b = server.static_page(f)
+        assert b is not a and b.body != a.body and b.etag != a.etag and b.csp is None, "a changed file came from the memo"
+        small = Path(td) / "s.css"
+        small.write_text("a{}", encoding="utf-8")
+        assert not server.static_page(small).vary and server.static_page(small).gzipped() is None
+        server._STATIC.pop(str(f), None)
+        server._STATIC.pop(str(small), None)
+    with isolated_data():   # (the real Handler answers: on the test's own config, never the user's)
+        _static_over_http(server, page, body)
+    return f"index {len(body) // 1024} KB, gzip {len(page.gzipped()) // 1024} KB; 304 with no body, kept-alive after it"
+
+
+def _static_over_http(server, page, body):
+    import http.client
+    import threading
+    srv = server.ExclusiveServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+
+        def get(p, **h):
+            conn.request("GET", p, headers=h)
+            r = conn.getresponse()
+            return r.status, r.read(), {k.lower(): v for k, v in r.getheaders()}
+        st, b1, h = get("/", **{"Accept-Encoding": "gzip"})
+        assert st == 200 and b1 == body and "content-encoding" not in h, "this PC got gzip (only phones do)"
+        assert h["etag"] == page.etag and h["cache-control"] == "no-cache" and h["content-security-policy"] == page.csp, h
+        st, b2, h = get("/", **{"If-None-Match": page.etag})
+        assert st == 304 and b2 == b"" and h["etag"] == page.etag and "content-length" not in h, (st, len(b2), h)
+        st, b3, _ = get("/", **{"If-None-Match": '"stale", W/' + page.etag})
+        assert st == 304 and not b3, "a list holding the tag (weak form) wasn't a 304"
+        st, b4, _ = get("/", **{"If-None-Match": '"stale"'})
+        assert st == 200 and b4 == body, "another tag got a 304"
+        st, js, h = get("/static/app.js")   # the same connection after a 304: still in step
+        assert st == 200 and js == (server.WEB / "app.js").read_bytes(), st
+        assert get("/static/../config.toml")[0] == 404 and get("/static/nope.js")[0] == 404
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+class _CountingModels:
+    """Stand-ins for RMVPE, HuBERT, the converter and the speaker embedder that count their calls (perf2's checks)."""
+
+    def __init__(self):
+        import torch
+        self.calls = {"f0": 0, "hubert": 0, "embed": 0, "convert": 0}
+        self.device, self.half = torch.device("cpu"), False
+        outer = self
+
+        class Rmvpe:
+            def infer_from_audio(self, x, thred=0.03, one_line=False):
+                import numpy as np
+                outer.calls["f0"] += 1
+                return np.where(np.abs(x[::160]) > 1e-4, 110.0 + 10 * np.abs(x[::160]), 0.0).astype(np.float32)
+
+        class Hubert:
+            def extract(self, wav, version):
+                outer.calls["hubert"] += 1
+                w = wav[0].float()
+                n = w.shape[0] // 320
+                return w[: n * 320].reshape(1, n, 320)[..., :8] + (0.5 if version == "v1" else 0.0)
+        self.rmvpe, self.hubert = Rmvpe(), Hubert()
+        self.model_key = ("fake-embedder",)
+
+    def convert(self, x, voice, s=None):
+        import numpy as np
+        self.calls["convert"] += 1
+        return (np.asarray(x, np.float32) * 0.9 + 0.001 * len(str(voice))), 16000
+
+    def embed(self, x):
+        import numpy as np
+        self.calls["embed"] += 1
+        v = np.array([np.abs(x).mean(), x.std(), np.abs(np.diff(x)).mean(), 1.0], np.float32)
+        return v / np.linalg.norm(v)
+
+
+@check("perf: a voice check works out the voice-independent side once (pitch, prints, features, the person's range); a re-cut clip misses")
+def u_perf_voicecheck():
+    import tempfile
+    import numpy as np
+    import threading
+    from types import SimpleNamespace
+    import soundfile as sf
+    from undercover.doubleagent import voicecheck as vc
+    m = _CountingModels()
+    with tempfile.TemporaryDirectory(prefix="uc-smoke-") as td:
+        clips = Path(td)
+        rng = np.random.default_rng(3)
+        phrases = []
+        for i in range(3):
+            sf.write(str(clips / f"c{i}.wav"), (0.3 * np.sin(np.arange(16000 * 3) / 16000 * 2 * np.pi * (120 + 10 * i))).astype(np.float32), 16000)
+            phrases.append(SimpleNamespace(id=f"c{i}", dur=3.0, score=1.0 - i / 10))
+        proj = SimpleNamespace(training_phrases=lambda: phrases, clip_path=lambda pid: clips / f"{pid}.wav")
+        tests = ([(0.2 * rng.standard_normal(16000 * 3)).astype(np.float32) for _ in range(4)],
+                 np.array([0.5, 0.5, 0.5, 0.5], np.float32), "speech")
+        vc._INPUT.clear()
+        vc._RANGE.clear()
+        q1 = vc.check("voice-a", proj, m, m, tests=tests).to_json()
+        first = dict(m.calls)
+        assert first == {"f0": 3 + 2 * 4, "hubert": 2 * 4, "embed": 2 * 4, "convert": 4}, first
+        q2 = vc.check("voice-a", proj, m, m, tests=tests).to_json()
+        again = {k: m.calls[k] - first[k] for k in m.calls}
+        assert again == {"f0": 4, "hubert": 4, "embed": 4, "convert": 4}, f"the input side was worked out again: {again}"
+        assert q1 == q2, (q1, q2)
+        fresh = ([x.copy() for x in tests[0]], tests[1], "speech")   # the same samples in new arrays (a one-shot's
+        n0 = dict(m.calls)                                               # next candidate): kept by content
+        vc.check("voice-b", proj, m, m, tests=fresh)
+        assert m.calls["f0"] - n0["f0"] == 4 and m.calls["embed"] - n0["embed"] == 4, "new arrays of the same phrases missed"
+        f = vc._phrase_f0(m.rmvpe, tests[0][0])
+        f[:] = -1   # a caller's copy: never the kept one
+        assert (vc._phrase_f0(m.rmvpe, tests[0][0]) >= 0).all(), "a caller's change reached the kept pitch track"
+        time.sleep(0.02)
+        sf.write(str(clips / "c0.wav"), np.zeros(16000 * 3, np.float32) + 0.01, 16000)   # a clip re-cut: its range again
+        n1 = m.calls["f0"]
+        vc.target_range(proj, m.rmvpe)
+        assert m.calls["f0"] - n1 == 3, "a changed clip's pitch came from the memo"
+        vc.target_range(proj, m.rmvpe)
+        assert m.calls["f0"] - n1 == 3, "an unchanged range was read again"
+        out, errors = [], []
+
+        def run():
+            try:
+                out.append(vc.check("voice-a", proj, m, m, tests=tests).to_json()["score"])
+            except Exception as e:   # noqa: BLE001
+                errors.append(e)
+        vc._INPUT.clear()
+        ts = [threading.Thread(target=run) for _ in range(6)]
+        for t_ in ts:
+            t_.start()
+        for t_ in ts:
+            t_.join(60)
+        assert not errors and len(set(out)) == 1 and out[0] == q1["score"], (errors[:1], out)
+        other = _CountingModels()   # a converter made again: its models are new objects, never served the old values
+        assert vc._model_token(other.rmvpe) != vc._model_token(m.rmvpe) and vc._model_token(m.rmvpe) == vc._model_token(m.rmvpe)
+        n2 = other.calls["f0"]
+        vc._phrase_f0(other.rmvpe, tests[0][0])
+        assert other.calls["f0"] == n2 + 1, "a new pitch model was served another's values"
+        for i in range(vc.INPUT_KEEP + 5):   # bounded: the oldest go
+            vc._phrase_f0(m.rmvpe, np.full(1600, i / 1000, np.float32))
+        assert len(vc._INPUT) == vc.INPUT_KEEP, len(vc._INPUT)
+    vc._INPUT.clear()
+    vc._RANGE.clear()
+    return f"a second check of the same phrases: RMVPE {again['f0']} calls (was {first['f0']}), HuBERT {again['hubert']} (was {first['hubert']}), prints {again['embed']} (was {first['embed']}); 6 threads agree"
+
+
+@check("perf: a duet's two voices share one HuBERT pass per chunk inside shared_f0 (kept by the samples and the RVC version)")
+def u_perf_duet_feats():
+    import numpy as np
+    from types import SimpleNamespace
+    from undercover.core.engine import convert as C
+    m = _CountingModels()
+    conv = C.Converter.__new__(C.Converter)
+    conv.device, conv.half, conv.hubert, conv.rmvpe = m.device, False, m.hubert, m.rmvpe
+    conv._f0_memo = conv._feat_memo = None
+
+    class Net:
+        def infer(self, feats, lengths, *rest):
+            return ((feats.mean(-1, keepdim=True).transpose(1, 2)[:, :, :] * 1.0)[None][0][None],)
+    lv2 = SimpleNamespace(version="v2", index=None, net=Net(), tgt_sr=40000)
+    lv1 = SimpleNamespace(version="v1", index=None, net=Net(), tgt_sr=40000)
+    s = C.Settings(protect=0.5)
+    x = (0.1 * np.sin(np.arange(16000 * 2) / 16000 * 2 * np.pi * 200)).astype(np.float32)
+    alone = conv._vc_chunk_raw(lv2, x, None, None, s)
+    alone2 = conv._vc_chunk_raw(lv2, x, None, None, s)
+    assert m.calls["hubert"] == 2, "outside shared_f0 every chunk reads its own features"
+    with conv.shared_f0():
+        a = conv._vc_chunk_raw(lv2, x, None, None, s)
+        b = conv._vc_chunk_raw(lv2, x.copy(), None, None, s)   # the second voice, the same samples
+        assert m.calls["hubert"] == 3, f"the second voice read the features again ({m.calls['hubert']})"
+        c = conv._vc_chunk_raw(lv1, x, None, None, s)   # another RVC version: its own features
+        assert m.calls["hubert"] == 4
+        conv._vc_chunk_raw(lv2, x[:16000], None, None, s)   # other samples: their own
+        assert m.calls["hubert"] == 5
+    assert conv._feat_memo is None and conv._f0_memo is None, "the memo outlived its block"
+    assert np.array_equal(a, alone) and np.array_equal(b, alone) and np.array_equal(alone, alone2), "kept features changed the output"
+    assert not np.array_equal(c, a)
+    return "5 chunks, 3 HuBERT passes inside the block; outputs identical to reading them each time"
+
+
+@check("perf: training's held-out check makes each phrase's own mel once a run (the loss is the same)")
+def u_perf_validate():
+    import torch
+    from undercover.core.engine.rvc import train_parts
+    from undercover.doubleagent.trainer import SR_CFG, Trainer
+    sr = 40000
+    c = SR_CFG[sr]
+    g = torch.Generator().manual_seed(0)
+    hold = [{"wav": 0.1 * torch.randn(sr, generator=g), "phone": torch.zeros(100, 768), "pitch": torch.zeros(100, dtype=torch.long),
+             "pitchf": torch.zeros(100), "n": 100} for _ in range(3)]
+
+    class Net:
+        k = 0
+
+        def eval(self):
+            pass
+
+        def train(self):
+            pass
+
+        def infer(self, phone, n, pitch, pitchf, sid):
+            x = hold[Net.k % len(hold)]["wav"]
+            Net.k += 1
+            return ((x * 0.8)[None, None],)
+    tr = Trainer.__new__(Trainer)
+    tr.device = torch.device("cpu")
+    real, calls = train_parts.mel_spectrogram_torch, [0]
+
+    def counted(*a, **k):
+        calls[0] += 1
+        return real(*a, **k)
+    plain = [{k: v for k, v in x.items()} for x in hold]
+    try:
+        train_parts.mel_spectrogram_torch = counted
+        Net.k = 0
+        v1 = tr._validate(Net(), hold, c, sr)
+        assert calls[0] == 2 * len(hold), calls
+        Net.k = 0
+        v2 = tr._validate(Net(), hold, c, sr)
+        assert calls[0] == 3 * len(hold), f"the held-out mels were made again ({calls[0]})"
+        Net.k = 0
+        c2 = {**c, "mels": c["mels"] // 2}   # other settings: made again for them
+        tr._validate(Net(), hold, c2, sr)
+        assert calls[0] == 5 * len(hold), calls
+    finally:
+        train_parts.mel_spectrogram_torch = real
+    Net.k = 0
+    v0 = tr._validate(Net(), plain, c, sr)   # fresh items, nothing kept: the same loss
+    assert v1 == v2 == v0, (v1, v2, v0)
+    return f"{len(hold)} held-out phrases: mels {2 * len(hold)} on the first epoch, {len(hold)} after; loss identical"
+
+
+@check("perf: a separation pass encodes its stems side by side, the same samples as before, all done before it returns")
+def u_perf_stems_flac():
+    import threading
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.core import separate
+    with isolated_data() as t:
+        song = t / "song.wav"
+        sr = 44100
+        x = (0.2 * np.sin(np.arange(sr * 2) / sr * 2 * np.pi * 330)).astype(np.float32)
+        sf.write(str(song), np.stack([x, x], 1), sr, subtype="PCM_16")
+        sep = separate.StemSeparator()
+        made, threads = {}, set()
+
+        class Fake:
+            model_instance = SimpleNamespace(overlap=None)
+
+            def separate(self, audio):
+                outs = []
+                for k, stem in enumerate(("Vocals", "Instrumental")):
+                    y = np.stack([x * (k + 1) / 3, x * (k + 2) / 4], 1)
+                    f = sep.work_dir / f"song_({stem})_model.wav"
+                    sf.write(str(f), y, sr, subtype="PCM_24")
+                    made[stem.lower()] = sf.read(str(f), dtype="int32")[0]
+                    outs.append(f.name)   # (bare names, as audio-separator returns them)
+                return outs
+        sep._get = lambda model: Fake()
+        real = separate.to_flac
+
+        def to_flac(w):
+            threads.add(threading.get_ident())
+            return real(w)
+        separate.to_flac = to_flac
+        try:
+            out = sep.run(song, "model.ckpt", t / "app" / "cache" / "stems" / "s1" / "main", overlap=2)
+        finally:
+            separate.to_flac = real
+        assert sorted(out) == ["instrumental", "vocals"] and all(p.suffix == ".flac" and p.is_file() for p in out.values()), out
+        assert not list(out["vocals"].parent.glob("*.wav")), "a WAV was left beside its FLAC"
+        for k, p in out.items():
+            y, rate = sf.read(str(p), dtype="int32")
+            assert rate == sr and np.array_equal(y, made[k]) and sf.info(str(p)).subtype == "PCM_24", f"{k}: not the same samples"
+        assert len(threads) == 2, f"the two stems weren't encoded side by side ({len(threads)} thread)"
+        again = sep.run(song, "model.ckpt", t / "app" / "cache" / "stems" / "s1" / "main", overlap=2)   # the cache, as before
+        assert again == out, (again, out)
+
+        class Twice(Fake):   # two outputs naming one stem: one at a time, the last one kept (as before)
+            def separate(self, audio):
+                outs = []
+                for k in range(2):
+                    f = sep.work_dir / f"song{k}_(Vocals)_model.wav"
+                    sf.write(str(f), np.stack([x * (k + 1) / 3] * 2, 1), sr, subtype="PCM_24")
+                    made[k] = sf.read(str(f), dtype="int32")[0]
+                    outs.append(f.name)
+                f = sep.work_dir / "song_(Instrumental)_model.wav"
+                sf.write(str(f), np.stack([x, x], 1), sr, subtype="PCM_24")
+                return outs + [f.name]
+        sep._get = lambda model: Twice()
+        two = sep.run(song, "model.ckpt", t / "app" / "cache" / "stems" / "s2" / "main", overlap=2)
+        assert two["vocals"].is_file() and np.array_equal(sf.read(str(two["vocals"]), dtype="int32")[0], made[1]), two
+    return "2 stems, 2 threads, bit-identical 24-bit FLAC, no WAV left; the second run from the cache"
+
+
 PHONE_SAMPLES = [
     ("GET", "/"), ("GET", "/index.html"), ("GET", "/sw.js"), ("GET", "/static/app.js"), ("GET", "/static/manifest.webmanifest"),
     ("GET", "/static/icon-192.png"), ("GET", "/static/icon-512.png"), ("GET", "/files/output/x.mp3"), ("GET", "/pair"),
@@ -15487,6 +18675,243 @@ def _users_server_training(since: float | None = None) -> set:
             and (j.get("state") in ("queued", "running", "pausing") or during(j))}
 
 
+@check("1.2 ships without the phone link's setup (tailnet.OFFERED False in the tree; the suite turns it on for the phone's checks): the card has no Set up, the tray no Phone link; Set up, a stored phone.json, the old /api/away paths and Forget can't start it; a copy that had it on keeps its phones on the home Wi-Fi and is told once")
+def u_link_offered():
+    from types import SimpleNamespace
+    from undercover.app import phone_api
+    from undercover.core import phone, tailnet, trayicon
+    from undercover.core.phone import PhoneError
+    from undercover.core.voices import ModelError
+    import re as _re
+    src = (ROOT / "undercover" / "core" / "tailnet.py").read_text(encoding="utf-8")
+    assert _re.search(r"^OFFERED = False$", src, _re.M), "the phone link is offered in the tree: only the release that offers it flips this (and this check)"
+    assert 'os.environ.get("UNDERCOVER_TEST_LINK") == "1" and os.environ.get("UNDERCOVER_TEST_ROOTS")' in src   # (test mode only)
+    with isolated_data():
+        phone._FILE[0], phone.PAIRING, phone._UNREADABLE[0] = None, None, None
+        phone._MOVE_CODES.clear(), phone._HANDOVER.clear(), phone._STATE.clear()
+        real_start, started = tailnet.start, []
+        tailnet.OFFERED = False
+        try:
+            s = phone_api.state()
+            assert s["offered"] is False and s["supported"] is False and s["why"] == tailnet.NOT_OFFERED_WHY
+            try:
+                tailnet.start(7871)
+                raise AssertionError("the link started while it isn't offered")
+            except ModelError as e:
+                assert str(e) == tailnet.NOT_OFFERED_WHY
+            tailnet.start = lambda *a, **k: started.append(a)
+            h = SimpleNamespace(remote=False, _body=lambda: {"on": True}, _json=lambda o: o)
+            try:
+                phone_api._route(h, "POST", "/api/phone")
+                raise AssertionError("Set up went ahead while the link isn't offered")
+            except PhoneError as e:
+                assert e.status == 409 and str(e) == tailnet.NOT_OFFERED_WHY
+            assert not phone.enabled()
+            phone.set_enabled(True)   # a copy from before with the phone on: it stays on, its phones on the home Wi-Fi
+            phone_api.away_open()
+            assert started == [] and phone_api._A["srv"] is None, "the link's listener opened while it isn't offered"
+            h = SimpleNamespace(remote=False, _body=lambda: {"on": False}, _json=lambda o: o)
+            assert phone_api._route(h, "POST", "/api/phone")["enabled"] is False   # (Off still works)
+            # a phone.json that says on (a 1.1 copy with Away from home, or a test's): the start opens nothing
+            f = phone.state_file()
+            f.write_text(json.dumps({"enabled": True, "away": True, "devices": []}), encoding="utf-8")
+            phone._STATE.clear()
+            phone._FILE[0] = None
+            assert phone.enabled()
+            made = []
+            saved_make = (phone_api._L["make"], phone_api._A["make"])
+            real_thread = phone_api.threading.Thread
+            phone_api.threading.Thread = lambda *a, **k: SimpleNamespace(start=lambda: None)   # (setup's minute loop: not here)
+            try:
+                phone_api.setup(lambda *a: made.append(("lan", a)), 7999, make_away=lambda *a: made.append(("away", a)))
+            finally:
+                phone_api.threading.Thread = real_thread
+                phone_api._L["make"], phone_api._A["make"] = saved_make
+            assert not [m for m in made if m[0] == "away"] and started == [] and phone_api._A["srv"] is None, made
+            # the old away-from-home routes (1.1, 1.2): gone, so nothing there to turn on
+            for p in ("/api/away", "/api/away/on", "/api/away/start"):
+                assert phone_api.handle(SimpleNamespace(remote=False), "POST", p) is False, p
+            # Forget never starts the daemon while hidden (CI-84): the keys go unread, so the node can't come online
+            sd = tailnet.state_dir()
+            sd.mkdir(parents=True, exist_ok=True)
+            (sd / "tailscaled.state").write_text("{}", encoding="utf-8")
+            real_daemon, ran = tailnet._start_daemon, []
+            tailnet._start_daemon = lambda: ran.append("daemon")
+            try:
+                tailnet.forget()
+            finally:
+                tailnet._start_daemon = real_daemon
+            assert ran == [] and not sd.exists(), "Forget started the daemon, or kept the keys, while the link is hidden"
+        finally:
+            tailnet.OFFERED = True
+            tailnet.start = real_start
+            phone.set_enabled(False)
+            phone._STATE.clear()
+            phone._FILE[0] = None
+    assert not any(i["id"] == "phone" for i in trayicon.menu_model({"models": "ready"}, [], None, False, None)), "the tray offers the link"
+    assert 'ph.get("offered", True) else None' in inspect_src(trayicon)
+    js = (ROOT / "undercover" / "web" / "rooms.js").read_text(encoding="utf-8")
+    assert '$("#set-phone-row").hidden = s.offered === false && !s.enabled;' in js and "if (s.offered === false) say = s.why;" in js
+    wn = (ROOT / "undercover" / "web" / "whatsnew.js").read_text(encoding="utf-8")   # the one-time note (ExteriorDesign's words)
+    assert "<b>Your phone's link is off for now.</b> It comes back in a later version of UnderCover." in wn
+    assert 'lan ? " Phones connected on your home Wi-Fi still work." : ""' in wn and "s.offered !== false || !s.enabled" in wn
+    assert "if (WN.shown || store.get(WN_PHONE, null)) return;" in wn and "wnBoot().then(wnPhoneNote);" in wn
+    return "off: no Set up, no tray item, refused plainly, never started; Off still works; a note once for a PC that had it on; on by default"
+@check("hardening of kept-alive connections: a request answered without its whole body read ends its connection, so the rest is never read as another request; one read in full keeps it; an upload that drops during a Storage move says the move")
+def u_body_close():
+    import http.server, inspect, socket, threading
+    from undercover.app import server
+
+    class H(server.Handler):
+        def do_POST(self):   # a refusal that reads no body (the upload routes' early answers), or a route that reads it all
+            if self.path == "/read":
+                self.rfile.read(int(self.headers["Content-Length"]))
+            body = b'{"error": "no"}'
+            self.send_response(409 if self.path == "/refuse" else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+    seen = []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def talk(raw: bytes) -> bytes:
+        c = socket.create_connection(srv.server_address, timeout=10)
+        c.sendall(raw)
+        got = b""
+        try:
+            while True:
+                d = c.recv(65536)
+                if not d:
+                    break
+                got += d
+        except socket.timeout:
+            got += b"<still open>"
+        c.close()
+        return got
+    try:
+        hidden = b"GET /smuggled HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        got = talk(b"POST /refuse HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % len(hidden) + hidden)
+        assert got.count(b"HTTP/1.1 ") == 1 and b" 409 " in got and b"<still open>" not in got, got
+        assert seen == [], f"the unread body was read as a request: {seen}"
+        two = b"POST /read HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 3\r\n\r\nabc"
+        got = talk(two + two + b"POST /refuse HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+                   + b"GET /after HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        assert got.count(b"HTTP/1.1 ") == 4 and seen == ["/after"], (got, seen)   # (read in full, or nothing to read: kept)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert '"moving": bool(storage.MOVING)' in inspect.getsource(server.Handler.do_GET)
+    app = (ROOT / "undercover" / "web" / "app.js").read_text(encoding="utf-8")
+    train = (ROOT / "undercover" / "web" / "train.js").read_text(encoding="utf-8")
+    assert "async function uploadLost(fallback)" in app and app.count("await uploadLost(") == 2 and "await uploadLost(" in train
+    import ast   # a merge can leave a method twice in one class, the second silently replacing the first (11-08)
+    twice = []
+    for f in sorted((ROOT / "undercover").rglob("*.py")):
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ClassDef):
+                names = [n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and not any(isinstance(d, ast.Attribute) and d.attr in ("setter", "deleter") for d in n.decorator_list)]
+                twice += [f"{f.name}:{node.name}.{n}" for n in set(names) if names.count(n) > 1]
+    assert not twice, f"a method defined twice in one class: {twice}"
+    return "an unread body ends the connection; a read one keeps it; a dropped upload during a move says the move; no method twice"
+
+
+@check("the server's log keeps real errors only: a client that went away mid-request (closed tab, dropped connection) leaves nothing; any other error still leaves its traceback; two known library warnings are filtered by their own words")
+def u_quiet_drops():
+    import contextlib, http.server, io, socket, threading
+    from undercover.app import server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            raise {"/gone": ConnectionAbortedError, "/reset": ConnectionResetError, "/pipe": BrokenPipeError}.get(self.path, ValueError)("x")
+
+        def log_message(self, *a):
+            pass
+    srv = server.ExclusiveServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            for path in ("/gone", "/reset", "/pipe"):
+                c = socket.create_connection(srv.server_address, timeout=5)
+                c.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+                c.recv(10)   # (the handler ends; the connection closes)
+                c.close()
+            time.sleep(0.3)
+            assert err.getvalue() == "", err.getvalue()[:300]
+            c = socket.create_connection(srv.server_address, timeout=5)
+            c.sendall(b"GET /bug HTTP/1.1\r\nHost: x\r\n\r\n")
+            c.recv(10)
+            c.close()
+            for _ in range(20):
+                if "ValueError" in err.getvalue():
+                    break
+                time.sleep(0.1)
+        assert "ValueError" in err.getvalue(), "a real error lost its traceback"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    import inspect, warnings   # two library warnings repeated on every run: filtered by their own message, nothing wider
+    from undercover.core import quiet
+    from undercover.core.cadence import worker
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        quiet.known_warnings()
+        warnings.warn("Failed to launch Triton kernels, likely due to missing CUDA toolkit; falling back", UserWarning)
+        warnings.warn("`torch.cuda.amp.autocast(args...)` is deprecated. Please use `torch.amp.autocast('cuda', args...)`", FutureWarning)
+        warnings.warn("a library's own news", UserWarning)
+    assert [str(x.message) for x in w] == ["a library's own news"], [str(x.message) for x in w]
+    assert "known_warnings()" in inspect.getsource(server.main) and "known_warnings()" in inspect.getsource(worker.main)
+    return "dropped clients: nothing logged; a real error: its traceback; two known library warnings out of the logs"
+
+
+@check("a new user's likely failures say what to do: a full disk, the PC's own memory, no internet (rather than 'Something went wrong (OSError)'); anything else still points at the log")
+def u_plain_error2():
+    import socket, urllib.error
+    import requests
+    from undercover.core import jobs
+    with isolated_data():   # (the unknown errors write logs/errors.log: the test's own)
+        said = lambda e: jobs.friendly(e, "testing")
+        assert said(MemoryError()).startswith("The PC ran out of memory (RAM).")
+        assert said(OSError(28, "No space left on device")).startswith("The disk is full.")
+        if os.name == "nt":
+            assert said(OSError(None, "There is not enough space on the disk", None, 112)).startswith("The disk is full.")
+        for e in (urllib.error.URLError("x"), socket.gaierror(11001, "getaddrinfo failed"),
+                  requests.exceptions.ConnectionError("Max retries exceeded (Failed to establish a new connection)")):
+            assert said(e) == "UnderCover couldn't reach the internet. Check the connection and try again.", (type(e), said(e))
+        assert said(ConnectionResetError("x")).startswith("Something went wrong while testing"), "a dropped pipe isn't the internet"
+        assert said(OSError(13, "x")).startswith("Something went wrong") or "Windows blocked" in said(OSError(13, "x"))
+        return "disk full, RAM, no internet: plain; the rest: the log"
+@check("a night item's job names the training project it writes under (improve, a queued project, a new voice), so the real-folder check can tell the user's own server's training from a run's")
+def u_job_project():
+    import inspect
+    from undercover.core import jobs
+    from undercover.doubleagent import night, service
+    j = jobs.Job("night", title="Improve someone")
+    j.resume_spec = {"kind": "night", "item": "abc", "label": "Improve someone"}
+    assert j.snapshot()["project"] is None
+    j.project = "someone"
+    assert j.snapshot()["project"] == "someone"
+    k = jobs.Job("train", title="t")
+    k.resume_spec = {"kind": "train", "project": "other"}
+    assert k.snapshot()["project"] == "other", "a training's own project went missing"
+    src = inspect.getsource(night._improve)
+    assert src.index("job.project = proj.name") > src.index("proj = _project_for_item(item, create=True)")
+    src = inspect.getsource(night._project)
+    assert src.index('job.project = item["target"]') < src.index("service.run_project(")
+    src = inspect.getsource(service.train_new_voice)
+    assert src.index("job.project = proj.name") < src.index("busy = next(")
+    return "improve, a queued project and a new voice each name their project"
+
+
 @check("the real folders (uploads, output, models, cache, voices) and settings files are exactly as they were when this run started")
 def a_untouched(before: dict, dirs: dict, busy: set = frozenset(), since: float | None = None):
     """busy: the projects the user's server was training when the run started; with the ones it trained during the
@@ -15535,12 +18960,12 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_tailnet_guard, u_tailnet_peers, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage,
+    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
-               u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden,
+               u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_phone_routes, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray,
-               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_perf_history, u_perf_library):
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
+               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac):
         fn()
     if not a.unit_only:
         if a.port:   # someone else's server (7861 for a manual look): nothing that writes

@@ -3,31 +3,59 @@
 What changed in UnderCover, by release. The headings summarise; the detail is in the git history, under the names
 in brackets.
 
-## Not released yet
+## 1.2.0 (2026-11-10)
 
-**Your phone** (onephone)
-- One setup and one link for your phone, at home and anywhere else. Set up on the PC gets the secure-link piece and
-  asks you to sign in to Tailscale once; then your phone scans a code and you press Allow on the PC. Away from home is
-  no longer a separate switch.
-- A phone paired on the home Wi-Fi before keeps working there and gets one Switch button to move to the new link.
-- Removing a phone ends its way in at once and clears what it kept. Turn off the phone link and nothing reaches the PC
-  from a phone.
-- A phone can have three jobs waiting or running at a time. Deleting covers, speech, songs and training projects is
-  done on the PC.
-- Hardening of the phone link's switch between public and private.
+**Duets** (nobacking, holdparts, residue, notop, chordnote, duetpolish, duetwords, shapeh)
+- The one-shot names both singers from the start ("<one singer> & <the other>, taking turns"), and when it's done it
+  says how far the song moved to suit them both.
+- A backing with harmonies is sung as one part, held through a crossing, instead of hopping between parts.
+- In a chorus kept as it is, what's left of the lead under those lines stays silent, and the notes say who sings them.
+- Before Convert, a duet says when the song has almost no backing, so the second singer has little to take there.
+- Where the backing is a chord of several voices, the notes name the times, since one singer may waver there.
+- The duet's words read plainly: who takes the verses and who the choruses, and who sings the backing.
 
-**FrontMan** (nobacking, holdparts, residue, notop, firstopen)
-- Under Low profile, opening Shape it for the first time and a duet's verses and choruses hear the words again: the
-  speech worker gets the room Whisper needs, then gives it back. A limit too small for it says so.
-- Before Convert, a duet says when a song already split has almost no backing, so you know the second singer has
-  little to take there.
-- A backing stem with harmonies is sung as one part, held through a crossing: where two parts cross inside a note, the
-  voice stays on the part it was on instead of hopping to the other.
-- In a chorus kept as it is, what's left of the lead under those lines is silent, and the cover's note says who sings
-  them. With the top voice moved to the lead, a line with no top voice to move stays where it was.
+**Shape it** (editpage, octprice2, shapeia, bugs-fm, firstopen, shapeh)
+- Pick a stretch of a finished cover's words, give it to the other singer or move it an octave, hear it sung again in
+  seconds, undo, and keep the version you like as a new cover.
+- Before an octave change, it says plainly when the voice won't fit there.
+- It says in one sentence where a change lands, and when the backing goes to the other singer, giving away a stretch's
+  lead takes its backing with it.
+- The first and last lines of a song can be changed, and a change is sung from the cover's own cleaned-up lead vocal.
+- It works by keyboard, and a kept version has one name everywhere.
 
-**Installer** (xttssize)
-- Ticking the XTTS-v2 add-on counts its 2 GB in the space setup checks for.
+**The page** (bones1, findset, wave2, bones2p, polish3, polish4, polish5, polish6, polish7, firstpolish, phonecopy)
+- Find a setting: type what you're after ("backup", "theme", "restart") and the right row comes up, Storage's
+  included.
+- Text sizes and spacing are even across the page, buttons are easier to hit on a phone, and lines and grey text are
+  easier to see on every theme.
+- A song's stems, a voice card's numbers and other expert detail stay in Deep Cover; Settings reads in a narrower
+  column; the app's own housekeeping stays out of the basic view.
+- A list that couldn't load says so, with Try again, and a failed refresh keeps what's on screen.
+- A first install reads right: the demo voice and the sample song say what they are, and restart and quit say to use
+  the Start menu.
+
+**Quicker and steadier** (perf1, perf2, cap16k, bugs-core, bugs-da, bugs-vault, metaread, voicemissing)
+- The Library, the voice list, voice checks and page loads are faster.
+- Changing a setting no longer asks for a restart, and Restart and Quit wait for work that can't be paused.
+- Overnight Improve and retraining start from the right place; a crash early in a training can't wipe its saves.
+- Every form of `[pause]` is a pause, never read aloud, and SpeakEasy names any text that isn't English and leaves it out.
+- Vault restores and Clean up stay safe, and settings written by hand keep working.
+- A voice whose model file is missing says so by name, and how to get it back.
+
+**Fixes** (quietdrops, plainerr2, bodyclose)
+- The server's log keeps real problems only: a closed tab or a dropped connection no longer leaves an error there.
+- A full disk, the PC running out of memory and no internet connection each say what to do, instead of "Something went wrong".
+- An upload that drops while UnderCover's files are being moved says so, instead of saying contact was lost.
+- Hardening of how the server answers an upload it refuses.
+
+**Installer** (inst12, xttssize, xttsmeasured, port1)
+- A PC with an NVIDIA card whose driver isn't working is told so plainly; Repair finds a card that works now.
+- An update with moved folders counts space right, and uninstalling clears UnderCover's own cache but keeps your work.
+- Ticking the XTTS-v2 add-on counts its 2 GB.
+
+**Your phone** (onephone, linkflag)
+- The phone link is off in this version and comes back in a later one. Phones paired on the home Wi-Fi before keep
+  working there.
 
 ## 1.1.4 (2026-11-05)
 
