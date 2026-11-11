@@ -14683,6 +14683,27 @@ def u_first_walk():
     drawPlan(planned); const sampleLine = $("#os-plan").textContent;
     drawPlan({ ...planned, from_library: undefined, person: "Some One", voice: { how: "installed", name: "some-one-uc", display: "Some One", trained: true, quality: { ok: true, problems: [] } } });
     const trainedLine = $("#os-plan").textContent;
+    // download first (the brief oneshot-download; BackEnd's voice.path / can_download / download_s / train_s / total_s): the voice row
+    // says its path and time, a basic switch offers training instead, nothing to download offers tonight, a voice of yours offers nothing
+    const dl = { ...planned, from_library: undefined, person: "Peter Griffin", total_s: 240,
+      voice: { how: "check", path: "download", can_download: true, download_s: 240, train_s: 9000, candidates: ["pg-1"] } };
+    OS.train = false; drawPlan(dl);
+    const dlText = $("#os-plan").textContent, sw = $("#os-switch");
+    ok(`download first: the row and the switch (${dlText.slice(0, 160)})`, /Peter Griffin, a voice shared online, downloaded first · about 4 min/.test(dlText)
+       && !!sw && !sw.closest("[data-deep]") && /Train my own voice instead/.test(sw.textContent) && /About 2½ hours\. A voice you train here is yours to improve\./.test(sw.textContent)
+       && $("#os-go").textContent === "Make it · about 4 min");
+    const wasStore = store.get("uc-os-train", null), realPreview = window.previewPlan;
+    window.previewPlan = async () => null;   // (no API here: the redraw is the next drawPlan)
+    sw.click();
+    ok("the switch flips and is remembered in this browser", OS.train === true && store.get("uc-os-train", null) === true);
+    drawPlan({ ...dl, total_s: 9000, voice: { ...dl.voice, path: "train" } });
+    ok(`switched on: trained first, the download's time offered back (${$("#os-switch")?.textContent.trim().slice(0, 80)})`, /a new Peter Griffin voice, trained here first/.test($("#os-plan").textContent)
+       && $("#os-train").getAttribute("aria-checked") === "true" && /Off: download one, about 4 min in all\./.test($("#os-switch").textContent) && /^Train a voice, then make it · about 2½ hours$/.test($("#os-go").textContent));
+    window.previewPlan = realPreview; OS.train = false; store.set("uc-os-train", wasStore);
+    drawPlan({ ...dl, total_s: 9000, voice: { how: "train", path: "train", can_download: false, download_s: null, train_s: 9000 } });
+    ok("nothing to download: no switch, Train it tonight instead", !$("#os-switch") && /Nobody has shared a voice of Peter Griffin yet/.test($("#os-plan").textContent) && !!$("#os-tonight"));
+    drawPlan({ ...planned, voice: { ...planned.voice, path: "installed", can_download: false } });
+    ok("a voice of yours: no switch, no tonight line", !$("#os-switch") && !$("#os-tonight"));
     ok(`F7 the sample song and the demo voice (${sampleLine.slice(0, 140)})`, /Hold On, a 46-second excerpt: the sample song that comes with UnderCover/.test(sampleLine)
        && /Agent Smoke, the demo voice/.test(sampleLine) && !/album version|your voice/.test(sampleLine));
     ok(`F7 a voice trained here is said so once (${trainedLine.slice(0, 140)})`, (trainedLine.match(/trained (here|in UnderCover)/g) || []).length === 1);
