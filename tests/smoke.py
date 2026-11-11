@@ -2358,6 +2358,10 @@ def u_tailnet_peers():
         st["Peer"] = {"k1": {"HostName": "laptop", "Tags": []},
                       "k2": {"HostName": "ingress", "Tags": list(tailnet.INGRESS_TAGS)}}
         assert tailnet.peers(st) == 1, "Funnel's ingress counted as a device"
+        live = {f"i{i}": {"HostName": "funnel-ingress-node", "DNSName": "", "OS": "", "Tags": ["tag:ingress"]} for i in range(23)}
+        assert tailnet.peers({"Peer": live}) == 0, "the live test's fresh account (23 ingress peers, tag:ingress) held"
+        live["d"] = {"HostName": "funnel-ingress-node", "Tags": []}   # (a device can take any name: tags decide)
+        assert tailnet.peers({"Peer": live}) == 1, "a device named like the ingress wasn't counted"
         assert tailnet.tick() == "shared" and not ran and calls == [("set", "--shields-up=true"), ("funnel", "reset"), ("down",)], (ran, calls)
         assert not tailnet._P["open"], "the shields stayed down on a shared account"
         assert tailnet.STATE["held"], "the node stayed on the tailnet"

@@ -51,7 +51,9 @@ STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
       "public": False, "open": False}   # open: shields down this run, after a look that found the account alone
 SHIELDS_UP = ["set", "--shields-up=true"]   # no new connection from the tailnet: what the node is, except while open
-INGRESS_TAGS = ("tag:funnel-ingress-node",)   # peers that are Funnel's own way in, not devices (to check live)
+# peers that are Funnel's own way in, not devices: matched by tag only, never by name. A fresh account showed 23 of them,
+# named funnel-ingress-node and tagged tag:ingress (the live test, 2026-11-10, the maintainers' notes, phone-live-test)
+INGRESS_TAGS = ("tag:ingress", "tag:funnel-ingress-node")
 OUT_LINES = 200          # the CLI's output kept for its sign-in and approval links (the newest lines)
 LOG_MAX = 5 << 20        # tailscaled.log past this at a start: set aside as tailscaled.old.log
 EXPOSE = ("funnel", "serve")   # the CLI commands that publish the away listener: public, or the tailnet only
