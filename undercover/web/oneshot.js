@@ -89,7 +89,8 @@ function voiceLine(v, p) {
   if (v.how === "installed") return `<b>${vname(v.name, !v.trained)}</b>, ${v.demo ? "the demo voice" : `your voice${v.trained ? ", trained here" : ""}`}`;
   // download first (the user, 2026-11-10: hours of training is too much for a first track): the path and its own time (BackEnd's
   // voice.path, voice.download_s / train_s); a server without them reads as before
-  const own = (s, none) => `<span class="meta"> · ${s != null ? etaWords({ low: s, high: s }) : none}</span>`;
+  // (the row's own time: the download and its check, or the training, without the cover, which is BackEnd's cover_s; the Time row has the whole)
+  const own = (s, none) => { const t = s != null && p?.cover_s != null ? Math.max(0, s - p.cover_s) : s; return `<span class="meta"> · ${t != null ? etaWords({ low: t, high: t }) : none}</span>`; };
   const cands = v.candidates?.length ? `<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b></span>` : "";
   if (v.path === "download") return `<b>${who}</b>, a voice shared online, downloaded first${own(v.download_s, "a few minutes")}${cands}`;
   if (v.path === "train" && !v.after_failed) return `a new <b>${who}</b> voice, trained here first${own(v.train_s, "a few hours")}<span class="meta" data-deep> (~2 GB while training)</span>`;
@@ -444,7 +445,7 @@ function osFollow(id, title) {
     const plan = ev.plan || OS.plan || {};
     setRunning(false);
     const next = ev.next || ev.final?.next;
-    if (ev.state === "done" && next) {   // every shared voice checked wrong: say so, and ask (it never trains for hours by itself)
+    if (next && ev.state !== "cancelled") {   // every shared voice checked wrong (a plain error, BackEnd): say so, and ask; it never trains for hours by itself
       const said = ev.message || ev.final?.message || "", who = next.target || plan.person || "this person";
       $("#os-plan").innerHTML = `<div class="os-next"><b>No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online.
         <div class="row"><button class="btn primary" type="button" id="os-next-now">Train one now · ${esc(next.train_s != null ? etaWords({ low: next.train_s, high: next.train_s }) : "a few hours")}</button>

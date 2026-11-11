@@ -14786,11 +14786,11 @@ def u_first_walk():
     const trainedLine = $("#os-plan").textContent;
     // download first (the brief oneshot-download; BackEnd's voice.path / can_download / download_s / train_s / total_s): the voice row
     // says its path and time, a basic switch offers training instead, nothing to download offers tonight, a voice of yours offers nothing
-    const dl = { ...planned, from_library: undefined, person: "Peter Griffin", total_s: 240,
+    const dl = { ...planned, from_library: undefined, person: "Peter Griffin", total_s: 240, cover_s: 120,
       voice: { how: "check", path: "download", can_download: true, download_s: 240, train_s: 9000, candidates: ["pg-1"] } };
     OS.train = false; drawPlan(dl);
     const dlText = $("#os-plan").textContent, sw = $("#os-switch");
-    ok(`download first: the row and the switch (${dlText.slice(0, 160)})`, /Peter Griffin, a voice shared online, downloaded first · about 4 min/.test(dlText)
+    ok(`download first: the row and the switch (${dlText.slice(0, 160)})`, /Peter Griffin, a voice shared online, downloaded first · about 2 min/.test(dlText) && /Time\s*about 4 min/i.test(dlText.replace(/TIME/, "Time"))
        && !!sw && !sw.closest("[data-deep]") && /Train my own voice instead/.test(sw.textContent) && /About 2½ hours\. A voice you train here is yours to improve\./.test(sw.textContent)
        && $("#os-go").textContent === "Make it · about 4 min");
     ok("Set it up yourself keeps the card's gap under a plan", getComputedStyle($(".os-line > .os-else")).marginTop === "12px");
