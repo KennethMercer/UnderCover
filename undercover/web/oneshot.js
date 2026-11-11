@@ -208,7 +208,7 @@ function trainSwitchHtml(p) {
   if (!v.can_download) return `<p class="meta os-tonight" id="os-tonight-line">Nobody has shared a voice of ${who} yet, so UnderCover trains one from clips found online.
     <button class="linkbtn" type="button" id="os-tonight">Train it tonight instead ›</button> The voice is ready in the morning; make the cover then.</p>`;
   const time = (s, none) => s != null ? etaWords({ low: s, high: s }) : none;
-  const label = twoVoices(p) ? `Train my own ${who} too` : "Train my own voice instead";
+  const label = twoVoices(p) ? `Train my own ${who} instead` : "Train my own voice instead";   // (a duet: only the first singer has a choice)
   const say = OS.train ? `Off: download one, ${time(v.download_s, "a few minutes")} in all.` : `${upFirst(time(v.train_s, "a few hours"))}. A voice you train here is yours to improve.`;
   return `<div class="os-switch" id="os-switch"><button class="switch" id="os-train" type="button" role="switch" aria-checked="${OS.train}" aria-labelledby="os-train-l" aria-describedby="os-train-say"></button>
     <span><b id="os-train-l">${label}</b><small class="meta" id="os-train-say">${say}</small></span></div>`;
@@ -445,10 +445,10 @@ function osFollow(id, title) {
     setRunning(false);
     const next = ev.next || ev.final?.next;
     if (ev.state === "done" && next) {   // every shared voice checked wrong: say so, and ask (it never trains for hours by itself)
-      const said = ev.message || ev.final?.message || "The voices shared online don't sound enough like the real clips.";
-      $("#os-plan").innerHTML = `<div class="os-next"><b>${esc(said)}</b>
+      const said = ev.message || ev.final?.message || "", who = next.target || plan.person || "this person";
+      $("#os-plan").innerHTML = `<div class="os-next"><b>No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online.
         <div class="row"><button class="btn primary" type="button" id="os-next-now">Train one now · ${esc(next.train_s != null ? etaWords({ low: next.train_s, high: next.train_s }) : "a few hours")}</button>
-        <button class="btn" type="button" id="os-next-tonight">Train it tonight</button></div></div>`;
+        <button class="btn" type="button" id="os-next-tonight">Train it tonight</button></div>${said ? `<p class="meta" data-deep>${esc(said)}</p>` : ""}</div>`;
       $("#os-next-now").onclick = () => osTrainNow(plan.request || $("#os-text").value.trim());
       $("#os-next-tonight").onclick = e => queueTonight(next.target || plan.person, e.currentTarget);
     } else if (ev.state === "done") {

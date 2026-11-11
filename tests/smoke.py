@@ -14692,6 +14692,7 @@ def u_first_walk():
     ok(`download first: the row and the switch (${dlText.slice(0, 160)})`, /Peter Griffin, a voice shared online, downloaded first · about 4 min/.test(dlText)
        && !!sw && !sw.closest("[data-deep]") && /Train my own voice instead/.test(sw.textContent) && /About 2½ hours\. A voice you train here is yours to improve\./.test(sw.textContent)
        && $("#os-go").textContent === "Make it · about 4 min");
+    ok("Set it up yourself keeps the card's gap under a plan", getComputedStyle($(".os-line > .os-else")).marginTop === "12px");
     const wasStore = store.get("uc-os-train", null), realPreview = window.previewPlan;
     window.previewPlan = async () => null;   // (no API here: the redraw is the next drawPlan)
     sw.click();
@@ -14824,6 +14825,13 @@ def u_token_ratios():
     assert "& .cats { flex-wrap: wrap; }" in look and "& .cats { flex-wrap: nowrap; overflow-x: auto;" not in look
     assert "& .hbtns .icon-btn, & #se-clear { min-width: 44px; }" in look and "& .se-tags-hint > summary { padding-block: 11px; }" in look
     assert "& :is(.check, .toggle, .se-toggle):has(> input[type=checkbox]) { min-height: 44px; }" in look
+    # download first (the brief oneshot-download): Deep Cover's checkbox is gone; a duet's switch says "instead"; shared voices that
+    # don't hold up end the job asking, in ExteriorDesign's words, the job's own message in Deep; it never trains by itself
+    osj = (web / "oneshot.js").read_text(encoding="utf-8")
+    assert 'id="os-train-row"' not in ix and '$("#os-train").checked' not in osj and "prefer_train: OS.train," in osj
+    assert "`Train my own ${who} instead`" in osj and "`Train my own ${who} too`" not in osj
+    assert "No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online." in osj
+    assert '<p class="meta" data-deep>${esc(said)}</p>' in osj and 'prefer_train: true, choice: OS.choice' in osj
     # the RC sign-off: Shape it's small controls pressed through hit areas (32 on the PC, 44 on a phone), its choices 32/44 tall, a
     # disabled Keep on the panel's tone, Low profile's opener 32 wide between its neighbours
     app_css = (web / "app.css").read_text(encoding="utf-8")

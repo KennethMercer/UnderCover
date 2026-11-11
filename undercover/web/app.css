@@ -97,6 +97,7 @@ a { color: inherit; }
 .os-line > #os-plan { margin: 0; }
 .os-line > #os-plan:has(.os-plan-grid, .os-oct, .os-versions, .os-pick, div) { flex-basis: 100%; }
 .os-line > .os-else { margin: 0; }
+.os-line > #os-plan:has(.os-plan-grid) + .os-else { margin-top: 12px; }   /* the card's, not the switch's third line (ExteriorDesign) */
 .build { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; }
 .build .setup .panel, .build details.adv, .build .go, .build #preview { background: var(--panel-2); }
 .build-h b { font-size: 15px; }
