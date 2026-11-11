@@ -311,11 +311,16 @@ def state() -> dict:
     out = {"enabled": on, "supported": snap["supported"], "why": snap["why"], "offered": snap["offered"],
            "phase": snap["phase"] if on else "off",
            "progress": snap["progress"] if on else None, "error": snap["error"] if on else "",
-           "auth_url": snap["auth_url"] if on and snap["phase"] == "sign-in" else None,
+           "auth_url": snap["auth_url"] if on and snap["phase"] == "sign-in" else None, "auth_qr": None,
            "approve_url": snap["approve_url"] if on and snap["phase"] == "approve" else None,
            "link": link, "private": phone.away_private(), "name": snap["name"],
+           "peers": snap["peers"] if on else 0, "account": snap["account"] if on else None,
            "listening": _A["srv"] is not None, "port": _A["port"], "problem": _A["problem"] if on else None,
            "lan": lan, "devices": phone.devices(), "pending": phone.pending(), "pairing": None}
+    if out["auth_url"]:   # Tailscale's sign-in as a QR code too: signed in on the phone, where the person already is
+        if _QR.get("auth") != out["auth_url"]:
+            _QR.update(auth=out["auth_url"], auth_svg=qr.svg(out["auth_url"]))
+        out["auth_qr"] = _QR["auth_svg"]
     if p and link:
         plink = f"{link}/pair#{p['code']}"
         if _QR.get("link") != plink:   # the card asks every few seconds while a code is shown
@@ -385,6 +390,10 @@ def _route(h, method, p):
     if method != "POST":
         raise LookupError("Not found")
     b = h._body()
+    if p == "/api/phone" and b.get("recheck") and "on" not in b:   # Check again: the account, after devices were removed
+        from ..core import tailnet
+        tailnet.recheck()
+        return h._json(state())
     if p == "/api/phone" and "private" in b and "on" not in b:   # Deep Cover: "Private: my phone runs Tailscale"
         from ..core import tailnet
         phone.set_away_private(bool(b["private"]))
