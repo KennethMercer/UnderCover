@@ -46,7 +46,11 @@ is plain first.
 | SafeHouse | | everything: lists, renames, exports, deletes, moves, backs up |
 
 FrontMan's one-shot asks DoubleAgent for "a good voice of X" (`doubleagent.service.resolve_voice`): a voice trained
-here, else a community voice that passes a measured check against real clips of the person, else a new training.
+here, else the closest community voice that a measured check against real clips of the person finds usable (up to 4,
+v1 models after v2 ones, stopping at the first good one), else a new training. A first cover comes from a download in
+minutes rather than a training in hours: the plan says the path and both paths' times before anything starts, and a
+training starts only when nothing was found or the user asked (Train). When every voice found is the wrong person or
+broken, the job ends plainly with the training as the next step (`next`), never hours started unasked.
 Pause / Resume and the overnight queue are suite-level (`core/worklist.py`). Every voice gets a preview line, "Go
 undercover as <name>.", rendered by SpeakEasy as the last step of whatever made or changed it (`core/voicepreview.py`).
 
@@ -620,7 +624,9 @@ A community voice found for a one-shot is checked before it is used (`doubleagen
 other people in clips of the target (interviewers, hosts; the bundled Readers when the clips have none) are converted
 with the model, shifted by whole octaves toward the target's pitch, and their voice prints are compared with the
 target's real voice. The other speakers' own similarity is the baseline. Verdicts: good from 0.45, weak from 0.30, bad
-below, with a bootstrap lower bound because few phrases leave a wide interval. A voice that fails never joins the
+below, with a bootstrap lower bound because few phrases leave a wide interval. A one-shot uses a good voice first, then
+a weak one, then a rough one (`voicecheck.usable`: bad but from 0.15 and 0.10 over the baseline; on singing from 0.10
+and holding the melody), each said plainly; wrong-person checks sit near 0 and are never used. A voice that fails never joins the
 voices. What a check works out from the test alone (each phrase's pitch, voice print and HuBERT features, the person's
 pitch range from their clips) is kept by the phrases' samples and the clips' files, so a training's saves and a
 one-shot's candidates pay for it once. The subject of a request is read from what a search finds (`doubleagent/subject.py`): a real person gets
