@@ -87,35 +87,45 @@ function voiceLine(v, p) {
   if (!v) return "";
   // (a voice trained here says so in the line, so its name doesn't say it again to a screen reader; the demo voice isn't yours)
   if (v.how === "installed") return `<b>${vname(v.name, !v.trained)}</b>, ${v.demo ? "the demo voice" : `your voice${v.trained ? ", trained here" : ""}`}`;
-  // download first (the user, 2026-11-10: hours of training is too much for a first track): the path and its own time (BackEnd's
-  // voice.path, voice.download_s / train_s); a server without them reads as before
-  // (the row's own time: the download and its check, or the training, without the cover, which is BackEnd's cover_s; the Time row has the whole)
-  const own = (s, none) => { const t = s != null && p?.cover_s != null ? Math.max(0, s - p.cover_s) : s; return `<span class="meta"> · ${t != null ? etaWords({ low: t, high: t }) : none}</span>`; };
-  const cands = v.candidates?.length ? `<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b></span>` : "";
-  // (the last check couldn't be done on these clips: the best shared voice is used as it is, said so; why in Deep: BackEnd's voice.unchecked)
-  if (v.path === "download" && v.unchecked) return `<b>${who}</b>, a voice shared online and untested, downloaded first${own(v.download_s, "a few minutes")}<span class="meta" data-deep> (${esc(v.unchecked)})</span>${cands}`;
-  if (v.path === "download") return `<b>${who}</b>, a voice shared online, downloaded first${own(v.download_s, "a few minutes")}${cands}`;
-  if (v.path === "train" && !v.after_failed) return `a new <b>${who}</b> voice, trained here first${own(v.train_s, "a few hours")}<span class="meta" data-deep> (~2 GB while training)</span>`;
+  const line = pathLine(v, who, p);
+  if (line) return line;
   if (v.how === "check") return `${a} ${who} voice from the community, checked against real clips first<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b>; none close enough trains one (~2 GB while training)</span>`;
   // the last check couldn't be done on these clips (rc-polish1): what works instead, not the same check again
   if (v.after_failed) return `a new <b>${who}</b> voice is trained first: the last check couldn't be done (${esc(v.after_failed)}). Adding clips of ${who} in DoubleAgent lets it check again`;
   return `none yet: a new <b>${who}</b> voice is trained first<span class="meta" data-deep> (~2 GB while training)</span>`;
 }
+// Download first (the user, 2026-11-10: hours of training is too much for a first track): a singer's path and its own time, from
+// BackEnd's path, download_s / train_s (plan.voice, or plan.duet for a second singer who isn't a voice here); "" without them, so a
+// server without the fields reads as before. The row's own time leaves out the cover (cover_s); the Time row has the whole.
+// who: already escaped.
+function pathLine(v, who, p) {
+  const own = (s, none) => { const t = s != null && p?.cover_s != null ? Math.max(0, s - p.cover_s) : s; return `<span class="meta"> · ${t != null ? etaWords({ low: t, high: t }) : none}</span>`; };
+  const cands = v.candidates?.length ? `<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b></span>` : "";
+  // (the last check couldn't be done on these clips: the best shared voice, untested; why in Deep: BackEnd's unchecked)
+  if (v.path === "download" && v.unchecked) return `<b>${who}</b>, a voice shared online and untested, downloaded first${own(v.download_s, "a few minutes")}<span class="meta" data-deep> (${esc(v.unchecked)})</span>${cands}`;
+  if (v.path === "download") return `<b>${who}</b>, a voice shared online, downloaded first${own(v.download_s, "a few minutes")}${cands}`;
+  if (v.path === "train" && !v.after_failed) return `a new <b>${who}</b> voice, trained here first${own(v.train_s, "a few hours")}<span class="meta" data-deep> (~2 GB while training)</span>`;
+  return "";
+}
 // A duet ("Hold On as A and B", 1.2): two voices taking turns, named wherever the one voice is (Internal Affairs D1: the
 // plan, the voice step and the done line named only the first). duet.alone: one voice sings it after all, said as a line.
-const twoVoices = p => !!(p?.duet?.voice && !p.duet.alone && p.duet.voice !== p.voice?.name);
+const twoVoices = p => !!(p?.duet && !p.duet.alone && (p.duet.path || (p.duet.voice && p.duet.voice !== p.voice?.name)));   // (path: a second singer to get, duetdl)
 const duetWith = p => p.duet.display || p.duet.with;
 function voiceRows(p) {
   if (!twoVoices(p)) return `<span class="k">Voice</span><span>${voiceLine(p.voice, p)}</span>`;
-  if (p.voice?.how === "installed" && !p.voice_ask)
+  if (p.voice?.how === "installed" && !p.voice_ask && !p.duet.path)
     return `<span class="k">Voices</span><span><b>${vname(p.voice.name)}</b> &amp; <b>${esc(duetWith(p))}</b>, taking turns</span>`;
-  return `<span class="k">Voice</span><span>${voiceLine(p.voice, p)}</span><span class="k">With</span><span><b>${esc(duetWith(p))}</b>, taking turns</span>`;
+  const withLine = (p.duet.path && pathLine(p.duet, esc(duetWith(p)), p)) || `<b>${esc(duetWith(p))}</b>`;
+  return `<span class="k">Voice</span><span>${voiceLine(p.voice, p)}</span><span class="k">With</span><span>${withLine}, taking turns</span>`;
 }
 // how the plan goes: "train" (a voice first), "check" (community voices first), "installed" (a voice of yours), or "" (no plan, or a pick missing)
 function planPath(p) {
   if (!p) return "";
   if (p.voice_ask) { const c = pickedVoice(p); return !c ? "" : c.choice === "train" ? "train" : c.choice === "check" ? "check" : "installed"; }
-  if (p.voice?.path) return p.voice.path === "download" ? "check" : p.voice.path;   // (download first: "check" is the download's word here)
+  if (p.voice?.path || p.duet?.path) {   // (download first: "check" is the download's word here; a duet goes by the slower singer)
+    const ways = [p.voice?.path || p.voice?.how, twoVoices(p) ? p.duet.path : null];
+    return ways.includes("train") ? "train" : ways.includes("download") ? "check" : "installed";
+  }
   return p.voice?.how || "";
 }
 // the button says what one press does, with its time inside (consult 2: no second press, no sentence with a semicolon)
@@ -128,7 +138,7 @@ function syncGo(p) {
 }
 function planTime(p) {
   if (p.voice_ask) { const c = pickedVoice(p); return c ? etaWords(c.eta_s) : "depends on your pick"; }
-  if (p.total_s != null && p.voice?.path && p.voice.path !== "installed") return etaWords({ low: p.total_s, high: p.total_s });   // the chosen path's whole time
+  if (p.total_s != null && (firstToGet(p) || secondToGet(p))) return etaWords({ low: p.total_s, high: p.total_s });   // the chosen path's whole time (a duet: both)
   const eta = p.eta_s;   // an installed voice: the server's own range, in seconds
   if (eta && p.voice?.how === "installed") {
     const lo = Math.max(1, Math.round(eta.low / 60)), hi = Math.round(eta.high / 60);
@@ -204,17 +214,26 @@ $("#os-text").addEventListener("keydown", e => { if (e.key === "Enter") $("#os-g
 // ("Train my own voice instead", with the other path's time); none for a voice of yours, a pick, or a server without the plan's
 // path. With nothing to download: no switch, a line, and "Train it tonight instead ›" (tonight's new-voice item). A duet: only
 // the first singer can be downloaded or trained (a second singer is a voice here, BackEnd's note), so the switch names them.
-// the switch is offered (and so means anything) only for a voice to get, never one of yours: a remembered "on" never trains past one
-const trainOffered = p => !!(p?.voice?.path && !p.voice_ask && p.voice.path !== "installed" && !p.voice.after_failed);
+// the switch is offered (and so means anything) only for a voice to get, never one of yours: a remembered "on" never trains past one.
+// Either singer of a duet may be the one to get (duetdl); one switch trains whichever would be downloaded (BackEnd: one bool)
+const firstToGet = p => !!(p?.voice?.path && !p.voice_ask && p.voice.path !== "installed" && !p.voice.after_failed);
+const secondToGet = p => !!(twoVoices(p) && p.duet.path && !p.voice_ask);
+const trainOffered = p => firstToGet(p) || secondToGet(p);
 function trainSwitchHtml(p) {
   const v = p.voice;
   if (!trainOffered(p)) return "";
-  const who = esc(p.person || v.display || v.name || "");
-  if (!v.can_download) return `<p class="meta os-tonight" id="os-tonight-line">Nobody has shared a voice of ${who} yet, so UnderCover trains one from clips found online.
-    <button class="linkbtn" type="button" id="os-tonight">Train it tonight instead ›</button> The voice is ready in the morning; make the cover then.</p>`;
+  const who = esc(p.person || v.display || v.name || ""), who2 = twoVoices(p) ? esc(duetWith(p)) : "";
+  const a = firstToGet(p) && v.can_download, b = secondToGet(p) && p.duet.can_download;
+  if (!a && !b) return firstToGet(p) && !v.can_download ? `<p class="meta os-tonight" id="os-tonight-line">Nobody has shared a voice of ${who} yet, so UnderCover trains one from clips found online.
+    <button class="linkbtn" type="button" id="os-tonight">Train it tonight instead ›</button> The voice is ready in the morning; make the cover then.</p>` : "";
   const time = (s, none) => s != null ? etaWords({ low: s, high: s }) : none;
-  const label = twoVoices(p) ? `Train my own ${who} instead` : "Train my own voice instead";   // (a duet: only the first singer has a choice)
-  const say = OS.train ? `Off: download one, ${time(v.download_s, "a few minutes")} in all.` : `${upFirst(time(v.train_s, "a few hours"))}. A voice you train here is yours to improve.`;
+  // the whole time if it's flipped: the plan's total, each switchable singer's path swapped for the other (each path time has the cover in it once)
+  const swap = x => x?.download_s != null && x?.train_s != null ? (OS.train ? x.train_s - x.download_s : x.download_s - x.train_s) : null;
+  const sw = [a ? swap(v) : 0, b ? swap(p.duet) : 0];
+  const flipped = p.total_s != null && !sw.includes(null) ? p.total_s - sw[0] - sw[1] : (OS.train ? (a ? v.download_s : p.duet.download_s) : (a ? v.train_s : p.duet.train_s));
+  const label = a && b ? "Train my own voices instead" : !twoVoices(p) ? "Train my own voice instead" : `Train my own ${a ? who : who2} instead`;
+  const say = OS.train ? `Off: download ${a && b ? "both" : "one"}, ${time(flipped, "a few minutes")} in all.`
+    : `${upFirst(time(flipped, "a few hours"))}. ${a && b ? "Voices you train here are" : "A voice you train here is"} yours to improve.`;
   return `<div class="os-switch" id="os-switch"><button class="switch" id="os-train" type="button" role="switch" aria-checked="${OS.train}" aria-labelledby="os-train-l" aria-describedby="os-train-say"></button>
     <span><b id="os-train-l">${label}</b><small class="meta" id="os-train-say">${say}</small></span></div>`;
 }
@@ -476,6 +495,14 @@ function osFollow(id, title) {
       osOctaves(plan, ev.result);   // two octaves fit about as well: a quick blind pick (phase 22)
       $("#os-plan").insertAdjacentHTML("beforeend", qualityHtml(plan.voice));   // a weak voice is said with the cover too
       bindQuality();
+      const dn = plan.duet?.next;
+      if (dn) {   // the second singer's shared voices didn't hold up: the first sang it alone; offer theirs (it never trains by itself)
+        $("#os-plan").insertAdjacentHTML("beforeend", `<div class="os-next">${plan.duet.alone ? `<b>${esc(plan.duet.alone)}</b> ` : ""}UnderCover can train one of ${esc(dn.target || "them")} from clips found online.
+          <div class="row"><button class="btn primary" type="button" id="os-duet-now">Train one now · ${esc(dn.train_s != null ? etaWords({ low: dn.train_s, high: dn.train_s }) : "a few hours")}</button>
+          <button class="btn" type="button" id="os-duet-tonight">Train it tonight</button></div></div>`);
+        $("#os-duet-now").onclick = () => osTrainNow(plan.request || $("#os-text").value.trim());
+        $("#os-duet-tonight").onclick = e => queueTonight(dn.target, e.currentTarget);
+      }
       const others = (plan.song?.compared || []).filter(x => !x.chosen && x.id);
       if (others.length) {   // the versions it compared: one click to hear the same voice on another
         $("#os-plan").insertAdjacentHTML("beforeend", `<div class="os-versions"><span class="meta">Other versions it compared:</span>` +

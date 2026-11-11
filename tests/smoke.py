@@ -14976,6 +14976,19 @@ def u_first_walk():
     const unchecked = $("#os-plan .os-plan-grid").textContent;
     ok(`a shared voice used without a check says so, the reason in Deep and as text (${unchecked.slice(0, 120)})`, /Peter Griffin, a voice shared online and untested, downloaded first · about 2 min/.test(unchecked)
        && !!$$("#os-plan [data-deep]").find(e => /<b>found<\/b> couldn't be compared/.test(e.textContent)) && !$("#os-plan .os-plan-grid b + b, #os-plan [data-deep] b:not(:first-child)")?.textContent?.includes("found"));
+    // a duet (duetdl): each singer's row has its path and time; one switch names who has a choice; its line is the whole time flipped
+    const lois = { with: "Lois Griffin", display: "Lois Griffin", path: "download", can_download: true, download_s: 240, train_s: 9000 };
+    OS.train = false; drawPlan({ ...dl, total_s: 360, duet: lois });
+    const both = $("#os-plan").textContent;
+    ok(`a duet, both downloaded: each row, one switch for both (${both.slice(0, 200)})`, /With\s*Lois Griffin, a voice shared online, downloaded first · about 2 min, taking turns/i.test(both)
+       && $("#os-train-l")?.textContent === "Train my own voices instead" && /About 5 hours\. Voices you train here are yours to improve\./.test($("#os-train-say").textContent)
+       && $("#os-go").textContent === "Make it · about 6 min");
+    drawPlan({ ...planned, from_library: undefined, total_s: 9000 + 72 - 120, cover_s: 120, duet: { ...lois, path: "train", can_download: false, download_s: null } });
+    ok(`a duet, your voice and a second singer to train: no switch, the button trains (${$("#os-go").textContent})`, !$("#os-switch") && !$("#os-tonight")
+       && /a new Lois Griffin voice, trained here first/.test($("#os-plan").textContent) && /^Train a voice, then make it/.test($("#os-go").textContent));
+    drawPlan({ ...planned, from_library: undefined, total_s: 312, cover_s: 72, duet: lois });
+    ok(`a duet, your voice and a second singer to download: the switch names them (${$("#os-train-l")?.textContent})`, $("#os-train-l")?.textContent === "Train my own Lois Griffin instead"
+       && $("#os-go").textContent === "Make it · about 5 min");
     ok(`F7 the sample song and the demo voice (${sampleLine.slice(0, 140)})`, /Hold On, a 46-second excerpt: the sample song that comes with UnderCover/.test(sampleLine)
        && /Agent Smoke, the demo voice/.test(sampleLine) && !/album version|your voice/.test(sampleLine));
     ok(`F7 a voice trained here is said so once (${trainedLine.slice(0, 140)})`, (trainedLine.match(/trained (here|in UnderCover)/g) || []).length === 1);
@@ -15100,9 +15113,11 @@ def u_token_ratios():
     # don't hold up end the job asking, in ExteriorDesign's words, the job's own message in Deep; it never trains by itself
     osj = (web / "oneshot.js").read_text(encoding="utf-8")
     assert 'id="os-train-row"' not in ix and '$("#os-train").checked' not in osj and "prefer_train: OS.train && trainOffered(last.plan)," in osj
-    assert "`Train my own ${who} instead`" in osj and "`Train my own ${who} too`" not in osj
+    assert "`Train my own ${a ? who : who2} instead`" in osj and "Train my own voices instead" in osj and " too`" not in osj
     assert "No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online." in osj
     assert '<p class="meta" data-deep>${esc(said)}</p>' in osj and 'prefer_train: true, choice: OS.choice' in osj
+    # a duet's second singer not found (duetdl): the first sang it alone, and the done card offers their training; it never trains by itself
+    assert "const dn = plan.duet?.next;" in osj and 'id="os-duet-now"' in osj and "queueTonight(dn.target, e.currentTarget)" in osj and '${esc(dn.target || "them")}' in osj
     # the RC sign-off: Shape it's small controls pressed through hit areas (32 on the PC, 44 on a phone), its choices 32/44 tall, a
     # disabled Keep on the panel's tone, Low profile's opener 32 wide between its neighbours
     app_css = (web / "app.css").read_text(encoding="utf-8")
