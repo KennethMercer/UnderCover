@@ -459,8 +459,9 @@ setTimeout(loadDoctor, 4000);   // once after the page opens, so a problem shows
 const PH = { st: null, tick: null, poll: null, seen: null, drawn: {} };
 const phoneDraw = (id, html) => { if (PH.drawn[id] === html) return false; PH.drawn[id] = html; $(`#${id}`).innerHTML = html; return true; };
 const PHONE_STEP = { fetching: "Getting the secure link (about 39 MB, once).", starting: "Starting the secure link…",
-  "sign-in": "Sign in to Tailscale, the free service that carries the link. A Google, Microsoft, Apple or GitHub account works.",
-  approve: "One more click in that tab: approve the link." };
+  "sign-in": "Sign in to Tailscale, the free service that carries the link. Pick one sign-in you don't use for Tailscale already, like a Google, Microsoft, Apple or GitHub account, and finish with that one. Switching partway through ends in Tailscale's “session expired”.",
+  approve: "One more click in that tab: approve the link.",
+  shared: "This Tailscale account has other devices on it (even ones that are off), and they could reach programs on this PC while the link is on, so it's off. Sign in with an account just for UnderCover, or remove the other devices on Tailscale's site and check again." };
 // a retried error in basic view: what it means, not the driver's words (those are Deep Cover's)
 const PHONE_NET = /dial tcp|no such host|getaddrinfo|connectex|connection (?:refused|reset)|network is unreachable|i\/o timeout|timed out|TLS handshake|\bEOF\b/i;
 async function loadPhone(after) {
@@ -488,9 +489,18 @@ function renderPhone() {
   step.hidden = !say; step.replaceChildren(say, deep);
   const si = $("#phone-signin"), ap = $("#phone-approve");
   si.hidden = !s.auth_url; if (s.auth_url) si.href = s.auth_url;
+  // the sign-in as a QR code only when asked for (a code on screen can be read by any camera or screen share)
+  if (!s.auth_qr) PH.qrAsked = false;
+  $("#phone-signin-phone").hidden = !s.auth_qr || PH.qrAsked;
+  $("#phone-signin-qr").hidden = !(s.auth_qr && PH.qrAsked); if (s.auth_qr && PH.qrAsked) phoneDraw("phone-signin-qr", s.auth_qr);   // (an SVG the server made)
+  // which Tailscale account this PC is signed in to: someone else's sign-in would show here
+  $("#phone-account").hidden = !s.account;
+  if (s.account) phoneDraw("phone-account", `Signed in to Tailscale as <b>${esc(s.account)}</b>. Not you? <button class="linkbtn" id="phone-notme" type="button">Sign in with another account</button>`) && ($("#phone-notme").onclick = () => $("#phone-reaccount").click());
   ap.hidden = !s.approve_url; if (s.approve_url) ap.href = s.approve_url;
   $("#phone-ct").hidden = !s.approve_url;
   $("#set-away-private").setAttribute("aria-checked", !!s.private);
+  $("#phone-shared").hidden = s.phase !== "shared";
+  $("#phone-private-note").hidden = !s.private;
   // the phones asking in: a new one (it scanned the QR or typed the code) or one from before switching to the link
   phoneDraw("phone-asks", s.pending.map(d => `
     <div class="sys" data-ask="${esc(d.id)}"><span><b>${esc(d.name)}</b> ${d.asks === "move" ? "wants to switch to the new link." : "wants to connect."} Allow only if your phone shows <b class="mono">${esc(d.match || "")}</b>.</span>
@@ -565,6 +575,13 @@ $("#set-away-private").onclick = async () => {   // Deep Cover: Serve on the tai
   await phoneDo("/api/phone", { private: priv }, "Couldn't change Private")();
 };
 confirmClick($("#away-forget"), "Forget? Click again", async () => { PH.st = await api("/api/phone/forget", { json: {} }); renderPhone(); });
+$("#phone-recheck").onclick = phoneDo("/api/phone", { recheck: true }, "Couldn't check");
+$("#phone-signin-phone").onclick = () => { PH.qrAsked = true; renderPhone(); };
+// another Tailscale account: sign this one out, then set up again (the card shows the new sign-in)
+$("#phone-reaccount").onclick = async () => {
+  try { await api("/api/phone/forget", { json: {} }); PH.st = await api("/api/phone", { json: { on: true } }); renderPhone(); }
+  catch (e) { showError(e.message, "Couldn't change the account"); loadPhone(); }
+};
 // a phone from before, on the home Wi-Fi: Switch asks for its one-use move code and opens the link with it (app.js
 // shows #ph-move only on such a phone)
 $("#ph-move-go").onclick = async () => {

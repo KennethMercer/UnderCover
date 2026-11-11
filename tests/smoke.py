@@ -2311,6 +2311,13 @@ def u_tailnet_guard():
         tailnet._cli = lambda *a, **k: json.dumps({"AllowFunnel": {":443": True}, "Web": {}})
         tailnet.STATE.update(private=False, port=7871)
         assert tailnet._funnel_on({"Self": {"DNSName": ""}}) is False, "a node with no name was ready"
+        me = {"Self": {"DNSName": "uc-x.tail.ts.net."}}
+        web = lambda target: {"uc-x.tail.ts.net:443": {"Handlers": {"/": {"Proxy": target}}}}
+        tailnet._cli = lambda *a, **k: json.dumps({"AllowFunnel": {"uc-x.tail.ts.net:443": True}, "Web": {}})
+        assert tailnet._funnel_on(me) is False, "Funnel on with no proxy target was ready"
+        for target, ready in (("http://127.0.0.1:7871", True), ("http://127.0.0.1:7860", False), ("http://127.0.0.1:9999", False)):
+            tailnet._cli = lambda *a, t=target, **k: json.dumps({"AllowFunnel": {"uc-x.tail.ts.net:443": True}, "Web": web(t)})
+            assert tailnet._funnel_on(me) is ready, (target, ready)
     finally:
         tailnet._cmd, tailnet._cli = saved_cmd, saved_cli
         tailnet.STATE.clear()
@@ -2334,13 +2341,128 @@ def u_tailnet_guard():
     return "a stale publish doesn't run; no name, not ready; output and log bounded"
 
 
-@check("hardening: a release without the link ends, at startup, a tailscaled an older UnderCover left running from this install's own models folder (matched by its full path and the start time it had, so never another Tailscale and never a later process given that pid; not this process); logged once; nothing when the link is offered or on another OS")
+@check("the phone link waits for a Tailscale account of its own: with other devices on it the public link stays off (nothing published, the card and the Doctor say why); Funnel's ingress isn't a device; Private says what it shares; there's no 'anyway'")
+def u_tailnet_peers():
+    from undercover.app import phone_api
+    from undercover.core import doctor, tailnet
+    from undercover.core.voices import ModelError
+    saved = dict(tailnet.STATE)
+    real = (tailnet.have_binaries, tailnet.status, tailnet._cli, tailnet._run_bg, tailnet._funnel_on)
+    calls, ran = [], []
+    st = {"BackendState": "Running", "Self": {"DNSName": "uc-x.tail.ts.net."}, "Peer": {}}
+    tailnet.have_binaries = lambda: True
+    tailnet.status = lambda: st
+    tailnet._cli = lambda *a, **k: calls.append(a) or "{}"
+    tailnet._run_bg = lambda key, args: ran.append(key)
+    tailnet._funnel_on = lambda s: False
+    try:
+        tailnet.STATE.update(want=True, private=False, phase="starting", port=7871, peers=0)
+        tailnet._P.update(funnel=None, serve=None, open=False)
+        assert tailnet.tick() == "starting" and not ran and calls == [("set", "--shields-up=false")], "the look first"
+        assert tailnet.tick() == "starting" and ran == ["funnel"], "an account of its own: the link goes ahead"
+        ran.clear()
+        calls.clear()
+        st["Peer"] = {"k1": {"HostName": "laptop", "Tags": []},
+                      "k2": {"HostName": "funnel-ingress-node", "DNSName": "", "OS": "", "Tags": ["tag:ingress"]}}
+        assert tailnet.peers(st) == 1, "Funnel's ingress counted as a device"
+        live = {f"i{i}": {"HostName": "funnel-ingress-node", "DNSName": "", "OS": "", "Tags": ["tag:ingress"]} for i in range(23)}
+        assert tailnet.peers({"Peer": live}) == 0, "the live test's fresh account (23 ingress peers, tag:ingress) held"
+        live["d"] = {"HostName": "funnel-ingress-node", "Tags": []}   # (a device can take any name: no tag, it counts)
+        assert tailnet.peers({"Peer": live}) == 1, "a device named like the ingress wasn't counted"
+        tagged = {"HostName": "laptop", "DNSName": "laptop.tail.ts.net.", "OS": "windows", "Tags": ["tag:ingress"]}
+        for k, v in (("HostName", "laptop"), ("DNSName", "laptop.tail.ts.net."), ("OS", "windows")):   # an admin's tagged device
+            one = {**live["i0"], k: v}
+            assert tailnet.peers({"Peer": {"x": one}}) == 1, f"a tagged peer with a {k} was left out of the hold"
+        assert tailnet.peers({"Peer": {"x": tagged, "y": "?"}}) == 2, "a tagged laptop (or an odd entry) was left out"
+        assert tailnet.tick() == "shared" and not ran and calls == [("set", "--shields-up=true"), ("funnel", "reset"), ("down",)], (ran, calls)
+        assert not tailnet._P["open"], "the shields stayed down on a shared account"
+        assert tailnet.STATE["held"], "the node stayed on the tailnet"
+        st["BackendState"] = "Stopped"   # (down: off the tailnet, the sign-in kept)
+        assert tailnet.tick() == "shared" and len(calls) == 3 and not ran, "the held node went up again by itself"
+        snap = tailnet.snapshot()
+        assert snap["peers"] == 1 and snap["link"] is None and "override" not in snap
+        rows = doctor.c_away({})
+        assert rows[0]["state"] == "warn" and "other devices" in rows[0]["say"] and rows[0]["detail"] == "1 other device", rows
+        assert not hasattr(tailnet, "set_allow_shared") and "allow_shared" not in tailnet.STATE, "an 'anyway' is back"
+        tailnet.recheck()   # Check again: up, and held again while the devices are still there
+        st["BackendState"] = "Running"
+        calls.clear()
+        assert tailnet.tick() == "shared" and calls == [("set", "--shields-up=true"), ("funnel", "reset"), ("down",)]
+        tailnet.STATE.update(private=True, held=False)   # Private: shared by design, the card says so
+        assert tailnet.tick() == "starting" and not ran   # (shields down first)
+        assert tailnet.tick() == "starting" and ran == ["serve"]
+        ran.clear()
+        tailnet.STATE.update(private=False)
+        tailnet._hold()
+        st["Peer"] = {}   # the other devices removed on Tailscale's site, then Check again: the link goes ahead
+        tailnet.recheck()
+        assert not tailnet.STATE["held"] and tailnet.tick() == "starting" and not ran
+        assert tailnet.tick() == "starting" and ran == ["funnel"]
+    finally:
+        (tailnet.have_binaries, tailnet.status, tailnet._cli, tailnet._run_bg, tailnet._funnel_on) = real
+        tailnet.STATE.clear()
+        tailnet.STATE.update(saved)
+    src = inspect_src(tailnet.stop)
+    assert "peers=0, held=False" in src, "Off keeps the account's answers"
+    assert "held=False" in inspect_src(tailnet.set_private) and '_P["open"] = False' in inspect_src(tailnet.set_private)
+    for fn in (tailnet.stop, tailnet.at_exit, tailnet._hold, tailnet.set_private):   # the node is left with its shields up
+        assert "SHIELDS_UP" in inspect_src(fn), fn.__name__
+    assert '"--shields-up"])' in inspect_src(tailnet.tick) and '_P["open"] = False' in inspect_src(tailnet._start_daemon)
+    import inspect
+    assert '"peers": snap["peers"] if on else 0' in inspect.getsource(phone_api.state)
+    js = (ROOT / "undercover" / "web" / "rooms.js").read_text(encoding="utf-8")
+    html = (ROOT / "undercover" / "web" / "index.html").read_text(encoding="utf-8")
+    assert "shared: \"This Tailscale account has other devices on it" in js and '$("#phone-shared").hidden = s.phase !== "shared";' in js
+    assert "phone-shared-anyway" not in js + html and "allow_shared" not in js and 'phoneDo("/api/phone", { recheck: true }' in js
+    assert 'id="phone-private-note" hidden' in html
+    # Tailscale's sign-in as a QR code too (signed in on the phone), and the one line on which sign-in to pick
+    from undercover.app import phone_api as PA
+    from undercover.core import phone, tailnet as T
+    saved_t, was = dict(T.STATE), phone.enabled
+    try:
+        phone.enabled = lambda: True
+        T.STATE.update(want=True, phase="sign-in", auth_url="https://login.tailscale.com/a/abc123def456")
+        s = PA.state()
+        assert s["auth_url"] and s["auth_qr"].startswith("<svg") and s["auth_qr"] == PA._QR["auth_svg"]
+        T.STATE.update(phase="approve", auth_url=None)
+        assert PA.state()["auth_qr"] is None, "the sign-in's QR outlived the sign-in"
+    finally:
+        phone.enabled = was
+        T.STATE.clear()
+        T.STATE.update(saved_t)
+    assert 'id="phone-signin-qr" hidden' in html and 'phoneDraw("phone-signin-qr", s.auth_qr)' in js
+    assert '$("#phone-signin-qr").hidden = !(s.auth_qr && PH.qrAsked)' in js and 'id="phone-signin-phone"' in html, "the QR shows unasked"
+    # the card names the account it's signed in to (someone else's sign-in would show)
+    st = {"Self": {"UserID": 42}, "User": {"42": {"LoginName": "uc-only@example.com"}, "7": {"LoginName": "x"}}}
+    assert T.account(st) == "uc-only@example.com" and T.account({"Self": {}}) is None and T.account({}) is None
+    assert 'Signed in to Tailscale as <b>${esc(s.account)}</b>. Not you?' in js and 'id="phone-account" hidden' in html
+    assert "account=None" in inspect_src(T.stop) and '"account": snap["account"] if on else None' in inspect.getsource(PA.state)
+    assert "Pick one sign-in you don't use for Tailscale already" in js and "and finish with that one. Switching partway through" in js
+    # Private (the phone on the tailnet, where every device on it reaches the PC's programs) stays out of the basic path:
+    # Deep Cover only, off by default, set from the PC only; Funnel is what Set up gives
+    assert '<div class="setting" data-deep id="set-away-private-row"' in html, "Private left Deep Cover"
+    assert any(r[1] == r"/api/phone" and r[2] == "pc" for r in PA.ROUTES), "a phone can switch Private"
+    with isolated_data():
+        phone._FILE[0] = None
+        phone._STATE.clear()
+        try:
+            assert phone.away_private() is False, "a fresh copy starts Private"
+        finally:
+            phone._FILE[0] = None
+            phone._STATE.clear()
+    return "other devices: off, said; ingress not a device; Private goes on (Deep Cover only, off by default); 'anyway' only when offered"
+
+
+@check("hardening: at startup UnderCover ends a tailscaled an older UnderCover left running from this install's own models folder (matched by its full path and the start time it had, so never another Tailscale and never a later process given that pid; not this process, not its own daemon); logged once; never in a sandbox or test server (they can share the real models folder), nothing on another OS")
 def u_link_leftovers():
     import inspect
+    from types import SimpleNamespace
     from undercover.app import phone_api
     from undercover.core import doctor, tailnet
     from undercover.core import platform as P
     saved = (tailnet.OFFERED, dict(tailnet.CMD), P.processes, P.process_started, P.process_path, os.kill, doctor.log)
+    saved_env = {k: os.environ.pop(k, None) for k in ("UNDERCOVER_TEST_ROOTS", "UNDERCOVER_CONFIG")}
+    saved_daemon = tailnet._P["daemon"]
     killed, logged = [], []
     with isolated_data():
         prog = tailnet.bin_dir() / P.tailscale_names()[0]
@@ -2363,9 +2485,17 @@ def u_link_leftovers():
             assert tailnet.end_leftovers() == 2 and sorted(killed) == [101, 104], killed
             assert len(logged) == 1 and "older UnderCover" in logged[0], logged
             killed.clear(), logged.clear()
-            tailnet.OFFERED = True
-            assert tailnet.end_leftovers() == 0 and not killed, "the link's own release ended its daemon"
-            tailnet.OFFERED = False
+            tailnet.OFFERED = True   # (a release that offers the link: an older daemon is still a leftover)
+            procs[105] = ours   # this copy's own daemon, started by now
+            tailnet._P["daemon"] = SimpleNamespace(pid=105, poll=lambda: None)
+            assert tailnet.end_leftovers() == 2 and sorted(killed) == [101, 104], "this copy's own daemon was ended"
+            killed.clear(), logged.clear()
+            tailnet._P["daemon"] = saved_daemon
+            procs.pop(105)
+            for k in ("UNDERCOVER_TEST_ROOTS", "UNDERCOVER_CONFIG"):   # a sandbox or test server: never
+                os.environ[k] = "x"
+                assert tailnet.end_leftovers() == 0 and not killed, f"a sandbox ({k}) ended a daemon (the user's own?)"
+                os.environ.pop(k)
             tailnet.CMD.update({"tailscaled": ["x"]})
             assert tailnet.end_leftovers() == 0 and not killed, "a test's fake daemon was swept"
             tailnet.CMD.clear()
@@ -2381,12 +2511,16 @@ def u_link_leftovers():
             assert tailnet.end_leftovers() == 0 and not killed, "no program of ours, yet one was ended"
         finally:
             tailnet.OFFERED = saved[0]
+            tailnet._P["daemon"] = saved_daemon
+            for k, v in saved_env.items():
+                if v is not None:
+                    os.environ[k] = v
             tailnet.CMD.clear()
             tailnet.CMD.update(saved[1])
             P.processes, P.process_started, P.process_path, os.kill, doctor.log = saved[2:]
     src = inspect.getsource(phone_api.setup)
     assert "tailnet.end_leftovers()" in src.split("if phone.lan_needed()")[0], "startup doesn't sweep before the listeners"
-    return "our leftover ended (by path, case-blind); another Tailscale, a reused pid and this process kept; off when offered"
+    return "our leftover ended (by path, case-blind); another Tailscale, a reused pid, this process and its daemon kept; never in a sandbox"
 
 
 @check("two hidden Tailscales side by side (an install and a sandbox, two test runs): each daemon's pipe is named after its own state folder and that folder's random key (nothing to guess), so each CLI reaches its own daemon and never the other's; a daemon this state folder left running from before is ended before a new one starts, and nobody else's")
@@ -18853,7 +18987,7 @@ def _users_server_training(since: float | None = None) -> set:
             and (j.get("state") in ("queued", "running", "pausing") or during(j))}
 
 
-@check("1.2 ships without the phone link's setup (tailnet.OFFERED False in the tree; the suite turns it on for the phone's checks): the card has no Set up, the tray no Phone link; Set up, a stored phone.json, the old /api/away paths and Forget can't start it; a copy that had it on keeps its phones on the home Wi-Fi and is told once")
+@check("the phone link's setup is offered (tailnet.OFFERED True in the tree since 1.2.1, after the live test; 1.2 shipped without it), and a release can still hide it: the card has no Set up, the tray no Phone link; Set up, a stored phone.json, the old /api/away paths and Forget can't start it; a copy that had it on keeps its phones on the home Wi-Fi and is told once")
 def u_link_offered():
     from types import SimpleNamespace
     from undercover.app import phone_api
@@ -18862,7 +18996,7 @@ def u_link_offered():
     from undercover.core.voices import ModelError
     import re as _re
     src = (ROOT / "undercover" / "core" / "tailnet.py").read_text(encoding="utf-8")
-    assert _re.search(r"^OFFERED = False$", src, _re.M), "the phone link is offered in the tree: only the release that offers it flips this (and this check)"
+    assert _re.search(r"^OFFERED = True$", src, _re.M), "the phone link is hidden in the tree: only a release that hides it flips this (and this check)"
     assert 'os.environ.get("UNDERCOVER_TEST_LINK") == "1" and os.environ.get("UNDERCOVER_TEST_ROOTS")' in src   # (test mode only)
     with isolated_data():
         phone._FILE[0], phone.PAIRING, phone._UNREADABLE[0] = None, None, None
@@ -19138,7 +19272,7 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard,
+    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
