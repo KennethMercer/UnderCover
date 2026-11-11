@@ -51,9 +51,12 @@ STATE = {"want": False, "phase": "off", "auth_url": None, "approve_url": None, "
 _P = {"daemon": None, "up": None, "funnel": None, "serve": None, "driver": None, "out": [], "fetch_failed": 0.0,
       "public": False, "open": False}   # open: shields down this run, after a look that found the account alone
 SHIELDS_UP = ["set", "--shields-up=true"]   # no new connection from the tailnet: what the node is, except while open
-# peers that are Funnel's own way in, not devices: matched by tag only, never by name. A fresh account showed 23 of them,
-# named funnel-ingress-node and tagged tag:ingress (the live test, 2026-11-10, the maintainers' notes, phone-live-test)
+# peers that are Funnel's own way in, not devices. A fresh account showed 23 of them, named funnel-ingress-node, tagged
+# tag:ingress, with no DNS name and no OS (the live test, 2026-11-10, the maintainers' notes, phone-live-test). A peer is
+# left out only with both, the tag and that look: a tag alone would let an admin's tagged laptop past the hold. If
+# Tailscale changes those fields, the hold fires when it needn't (safe: the card says why)
 INGRESS_TAGS = ("tag:ingress", "tag:funnel-ingress-node")
+INGRESS_HOST = "funnel-ingress-node"
 OUT_LINES = 200          # the CLI's output kept for its sign-in and approval links (the newest lines)
 LOG_MAX = 5 << 20        # tailscaled.log past this at a start: set aside as tailscaled.old.log
 EXPOSE = ("funnel", "serve")   # the CLI commands that publish the away listener: public, or the tailnet only
@@ -325,13 +328,16 @@ def _funnel_on(st: dict) -> bool:
     return allowed and (not targets or set(targets) == {funnel_target(STATE["port"])})
 
 
+def _ingress(p: dict) -> bool:
+    """One of Funnel's ingress peers, as they look live: an ingress tag, the ingress host name, no DNS name, no OS."""
+    return (bool(set(p.get("Tags") or ()) & set(INGRESS_TAGS)) and p.get("HostName") == INGRESS_HOST
+            and not p.get("DNSName") and not p.get("OS"))
+
+
 def peers(st: dict) -> int:
-    """The other devices on this PC's Tailscale account (the peer list, without Funnel's ingress)."""
-    n = 0
-    for p in (st.get("Peer") or {}).values():
-        if isinstance(p, dict) and not set(p.get("Tags") or ()) & set(INGRESS_TAGS):
-            n += 1
-    return n
+    """The other devices on this PC's Tailscale account (the peer list, without Funnel's ingress). Anything that isn't a
+    dict entry shaped like ingress counts: the count fails closed."""
+    return sum(1 for p in (st.get("Peer") or {}).values() if not (isinstance(p, dict) and _ingress(p)))
 
 
 def account(st: dict) -> str | None:
