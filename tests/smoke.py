@@ -14852,6 +14852,10 @@ def u_first_walk():
     ok("nothing to download: no switch, Train it tonight instead", !$("#os-switch") && /Nobody has shared a voice of Peter Griffin yet/.test($("#os-plan").textContent) && !!$("#os-tonight"));
     drawPlan({ ...planned, voice: { ...planned.voice, path: "installed", can_download: false } });
     ok("a voice of yours: no switch, no tonight line", !$("#os-switch") && !$("#os-tonight"));
+    drawPlan({ ...dl, voice: { ...dl.voice, unchecked: "the clips <b>found</b> couldn't be compared" } });
+    const unchecked = $("#os-plan .os-plan-grid").textContent;
+    ok(`a shared voice used without a check says so, the reason in Deep and as text (${unchecked.slice(0, 120)})`, /Peter Griffin, a voice shared online, used without a check · about 2 min/.test(unchecked)
+       && !!$$("#os-plan [data-deep]").find(e => /<b>found<\/b> couldn't be compared/.test(e.textContent)) && !$("#os-plan .os-plan-grid b + b, #os-plan [data-deep] b:not(:first-child)")?.textContent?.includes("found"));
     ok(`F7 the sample song and the demo voice (${sampleLine.slice(0, 140)})`, /Hold On, a 46-second excerpt: the sample song that comes with UnderCover/.test(sampleLine)
        && /Agent Smoke, the demo voice/.test(sampleLine) && !/album version|your voice/.test(sampleLine));
     ok(`F7 a voice trained here is said so once (${trainedLine.slice(0, 140)})`, (trainedLine.match(/trained (here|in UnderCover)/g) || []).length === 1);
