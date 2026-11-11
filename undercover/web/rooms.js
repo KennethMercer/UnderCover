@@ -459,7 +459,7 @@ setTimeout(loadDoctor, 4000);   // once after the page opens, so a problem shows
 const PH = { st: null, tick: null, poll: null, seen: null, drawn: {} };
 const phoneDraw = (id, html) => { if (PH.drawn[id] === html) return false; PH.drawn[id] = html; $(`#${id}`).innerHTML = html; return true; };
 const PHONE_STEP = { fetching: "Getting the secure link (about 39 MB, once).", starting: "Starting the secure link…",
-  "sign-in": "Sign in to Tailscale, the free service that carries the link. Pick a sign-in you don't use for Tailscale already (a Google, Microsoft, Apple or GitHub account works), and use that one sign-in, start to finish.",
+  "sign-in": "Sign in to Tailscale, the free service that carries the link. Pick one sign-in you don't use for Tailscale already, like a Google, Microsoft, Apple or GitHub account, and finish with that one. Switching partway through ends in Tailscale's “session expired”.",
   approve: "One more click in that tab: approve the link.",
   shared: "This Tailscale account has other devices on it (even ones that are off), and they could reach programs on this PC while the link is on, so it's off. Sign in with an account just for UnderCover, or remove the other devices on Tailscale's site and check again." };
 // a retried error in basic view: what it means, not the driver's words (those are Deep Cover's)

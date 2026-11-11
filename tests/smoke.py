@@ -2425,7 +2425,7 @@ def u_tailnet_peers():
     assert T.account(st) == "uc-only@example.com" and T.account({"Self": {}}) is None and T.account({}) is None
     assert 'Signed in to Tailscale as <b>${esc(s.account)}</b>. Not you?' in js and 'id="phone-account" hidden' in html
     assert "account=None" in inspect_src(T.stop) and '"account": snap["account"] if on else None' in inspect.getsource(PA.state)
-    assert "Pick a sign-in you don't use for Tailscale already" in js and "use that one sign-in, start to finish" in js
+    assert "Pick one sign-in you don't use for Tailscale already" in js and "and finish with that one. Switching partway through" in js
     return "other devices: off, said; ingress not a device; Private goes on; 'anyway' only when offered"
 @check("hardening: a release without the link ends, at startup, a tailscaled an older UnderCover left running from this install's own models folder (matched by its full path and the start time it had, so never another Tailscale and never a later process given that pid; not this process); logged once; nothing when the link is offered or on another OS")
 def u_link_leftovers():
