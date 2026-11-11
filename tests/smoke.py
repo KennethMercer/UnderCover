@@ -10576,8 +10576,7 @@ def u_duets():
     def inst(person):
         key = "-".join(person.lower().replace("&", "and").split())
         return [SimpleNamespace(name=n) for n, who in vs.items() if who == person.lower().strip() or n.startswith(key + "-")]
-    real_listed = V.listed_voices
-    OS.installed_for, V.listed_voices = inst, (lambda: [])   # (never the real library: names alone decide here)
+    OS.installed_for = inst
     try:
         for text in ("Michael Jackson and Barry White", "Michael Jackson with Barry White", "a duet of Michael Jackson & Barry White",
                      "Michael Jackson and Barry White duet"):
@@ -10594,12 +10593,19 @@ def u_duets():
         assert OS.split_duet("Daryl Hall and John Oates", by_only=True) == {"person": "Daryl Hall", "with": "John Oates", "voice": None}
         for band in ("Hall and Oates", "Glenn Miller and His Orchestra", "Tom Petty and the Heartbreakers", "Peter, Paul and Mary", "Earth, Wind and Fire", "Sly and the Family Stone", "Mumford & Sons"):
             assert OS.split_duet(band, by_only=True) is None, band
-        # the whole name one voice by its display name alone (any case): that voice, not two singers
-        V.listed_voices = lambda: [SimpleNamespace(name="pas-v2", display="Plankton And SpongeBob", extra={})]
-        assert OS.split_duet("Plankton and Spongebob") is None
+        assert OS.split_duet("Elvis with reverb") is None and OS.split_duet("Michael Jackson with Prince")["with"] == "Prince"
+        assert OS.split_duet("Simon & Garfunkel") is None   # "&" read as "and" for the whole name
+        # the whole name one voice by its display name (any case, "&" as "and"): that voice, not two singers
+        pas = SimpleNamespace(name="pas-v2", display="Plankton And SpongeBob", extra={})
+        OS.installed_for = lambda p: [pas] if "sponge" in p.lower() and "plankton" in p.lower() else []
+        assert OS.split_duet("Plankton and Spongebob") is None and OS.split_duet("Plankton & Spongebob") is None
+        # a voice that answers to the first name too ("plankton-spongebob") is never the second singer's
+        both = SimpleNamespace(name="plankton-spongebob", display="Plankton (SpongeBob)", extra={})
+        OS.installed_for = lambda p: {"plankton": [SimpleNamespace(name="plankton-uc"), both], "spongebob": [both]}.get(p.lower(), [])
+        assert OS.split_duet("Plankton and Spongebob") == {"person": "Plankton", "with": "Spongebob", "voice": None}
         assert OS.split_duet("Michael Jackson") is None and OS.split_duet("Michael Jackson and Michael Jackson") is None
     finally:
-        OS.installed_for, V.listed_voices = real_inst, real_listed
+        OS.installed_for = real_inst
     assert OS.parse_request("Hello by Adele as Michael Jackson and Barry White")["person"] == "Michael Jackson and Barry White"
     from undercover.frontman.pipeline import CoverOptions
     handed = OS.cover_options_of(CoverOptions(voice="a", duet_voice="b", duet_plan=[[0.0, 9.0, "A"]]))
