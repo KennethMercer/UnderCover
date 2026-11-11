@@ -7001,7 +7001,7 @@ def u_rcpolish1():
     assert 'voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined' in page
     assert "_remember_failed(person, why, proj)" in inspect.getsource(service.no_check) and rv.count("community, plan, push, proj)") == 2
     ap = inspect.getsource(FA._auto_plan)
-    assert 'online = [] if prefer_train or (failed and not inst) else service.online_for(person)' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
+    assert 'found = [] if (failed and not inst) else service.online_for(person)' in ap and 'online = [] if prefer_train else found' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
     assert "if (v.after_failed)" in page
     # 4. left out for a reason: stays out, the reason shown; a training short of voice tops up only from the rest
     S = lambda note: types.SimpleNamespace(note=note)
