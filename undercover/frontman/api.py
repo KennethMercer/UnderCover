@@ -473,6 +473,7 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
     else:
         # the last check couldn't be done on these clips (rc-polish1): not offered again as it was; with no voice of
         # theirs here the plan trains, and says why and how a check can work (adding clips)
+        prefer_train = prefer_train and not inst   # (the switch only passes a download, never a voice that's here: Q)
         failed = None if prefer_train else service.check_failed(person)
         # (looked up with Train switched on too: the switch says the download's own time, one click back)
         found = [] if (failed and not inst) else service.online_for(person)

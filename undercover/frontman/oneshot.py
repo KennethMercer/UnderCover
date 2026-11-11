@@ -352,8 +352,9 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
         try:
             from ..doubleagent.service import ONLINE_TYPICAL, check_estimate_s, online_for, train_estimate_s
             n = len(installed_for(person))
-            online = [] if prefer_train or voice_choice == "train" else online_for(person)
-            trains = prefer_train or voice_choice == "train" or not (n or online)   # (no voice anywhere: it trains)
+            switch = prefer_train and not n   # (the switch only passes a download, never a voice that's here: resolve_voice)
+            online = [] if switch or voice_choice == "train" else online_for(person)
+            trains = switch or voice_choice == "train" or not (n or online)   # (no voice anywhere: it trains)
             plan["train_est_s"] = train_estimate_s(person)   # once: the voice step trains by this same number (rc-eta T2)
             job.stage_est["voice"] = plan["train_est_s"] if trains else check_estimate_s(person, n + min(len(online), ONLINE_TYPICAL))
         except Exception:   # noqa: BLE001 - the stage's typical length, as before
@@ -491,7 +492,7 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
         spec = job.resume_spec or {}
         spec["song_url"] = (plan.get("song") or {}).get("url") or spec.get("song_url")
         if (plan.get("voice") or {}).get("how") == "train":
-            spec["prefer_train"] = True
+            spec["prefer_train"], spec["voice_choice"] = True, "train"   # (a training past a voice that's here too)
         raise
 
     if duet and duet["voice"] and duet["voice"] != v.name:   # a duet's step names both singers (Internal Affairs pass 15)
@@ -768,4 +769,5 @@ def start_oneshot(body: dict):
 worklist.register_pausable("auto", partly=True)
 worklist.register_resume("oneshot", lambda spec: start_oneshot({"text": spec["text"], "prefer_train": spec.get("prefer_train"),
                                                                  "song_url": spec.get("song_url"), "choice": spec.get("choice"),
-                                                                 "subject": spec.get("subject")}))
+                                                                 "subject": spec.get("subject"),
+                                                                 "voice_choice": spec.get("voice_choice")}))

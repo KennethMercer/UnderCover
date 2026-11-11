@@ -4404,6 +4404,16 @@ def u_oneshot_rough():
     assert "raise NothingToUse(" in rv and rv.index("raise NothingToUse(") < rv.index("train_new_voice(job")
     assert "not voicecheck.usable(cached)" in rv, "a weak or rough candidate judged before on these clips is skipped"
     assert "skipped[0] += 1" in rv and "+ skipped[0]" in rv, "the all-wrong end can say 'None of the 0 voices'"
+    assert "The one shared voice of {person} didn't sound like them" in rv and "None of the {n} shared voices of {person}" in rv
+    assert "a shared voice that sounds {like} {person}. One trained here" in rv and "({good[0]['score']:.2f})" not in rv.split('"summary"')[1][:300], "a score in the basic view's note"
+    # the Train switch never trains past a voice of theirs that's here (Q): plan, run and resolve agree; the plan's own
+    # "train a better one" (voice_choice train) still does, and a paused training resumes as one
+    from undercover.frontman import api as FA, oneshot as OS
+    assert "prefer_train and cands and not any(v.extra.get(\"trained\") for v in cands)" in rv and rv.index("prefer_train = False") < rv.index('if choice == "train":')
+    assert "prefer_train = prefer_train and not inst" in inspect.getsource(FA._auto_plan)
+    run = inspect.getsource(OS.run)
+    assert "switch = prefer_train and not n" in run and 'spec["prefer_train"], spec["voice_choice"] = True, "train"' in run
+    assert '"voice_choice": spec.get("voice_choice")' in inspect.getsource(OS)
     return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good; all wrong: a plain end with next"
 
 
@@ -6514,7 +6524,7 @@ def u_rcfix7():
     assert 'out["train_s"] = round(service.train_estimate_s(person) + oneshot.cover_eta("", here)["high"])' in inspect.getsource(FA._auto_plan)
     assert "if (p.train_s != null) return etaWords({ low: p.train_s, high: p.train_s });" in (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
     run = inspect.getsource(oneshot.run)
-    assert 'trains = prefer_train or voice_choice == "train" or not (n or online)' in run
+    assert 'trains = switch or voice_choice == "train" or not (n or online)' in run
     assert 'job.after_eta_s = plan.get("cover_s", 60.0) + 60.0' in run
     # the job's countdown during the song step: past runs say a voice step takes 5 min (quick checks); this one-shot's
     # own estimate says 2 hours of training, and that's what the countdown carries
@@ -8440,7 +8450,7 @@ def u_paused():
             import inspect
             from undercover.frontman import oneshot
             src = inspect.getsource(oneshot.run)
-            assert 'spec["song_url"]' in src and 'spec["prefer_train"] = True' in src
+            assert 'spec["song_url"]' in src and 'spec["prefer_train"], spec["voice_choice"] = True, "train"' in src
         finally:
             worklist.PAUSABLE.discard("zz-smoke")
             jobs.PORT, worklist._STATE = old_port, old_state

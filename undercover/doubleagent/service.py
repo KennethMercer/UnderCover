@@ -632,6 +632,11 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                          "checked": "your pick (not checked against real clips)"}
         push("voice", 1.0, f"Using “{display_name(v)}”, as you picked")
         return v
+    if prefer_train and cands and not any(v.extra.get("trained") for v in cands):
+        # the Train switch only passes a download, never a voice of theirs that's here (Q, 2026-11-11: the plan doesn't
+        # offer it then, and a flag left from another page mustn't start hours of training); the plan's own "train a
+        # better one" (choice "train") is how to train past one
+        prefer_train = False
     if choice == "train":
         prefer_train = True
     trained = [v for v in cands if v.extra.get("trained")]
@@ -812,13 +817,13 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
             plan["voice"] = {"name": v.name, "display": display_name(v), "how": good[0]["where"] if good[0]["where"] == "online" else "installed",
                              "repo": good[0].get("repo"), "checked": f"sounds like {person}: {good[0]['score']:.2f} (pass {voicecheck.SUNG_GOOD if good[0].get('test') == 'sung' else voicecheck.GOOD}{', tested on singing' if good[0].get('test') == 'sung' else ', tested with Reader voices' if good[0].get('test') == 'readers' else ''})"}
             if quick:
-                like = "somewhat like" if quick == "weak" else "only a little like"
+                like, closer = ("somewhat like", "closer") if quick == "weak" else ("only a little like", "much closer")
                 plan["voice"].update(quick=True, rough=quick == "rough",
                                      checked=f"sounds {like} {person}: {good[0]['score']:.2f} (a close match is {voicecheck.GOOD})")
                 plan["voice"]["quality"] = {
                     "ok": False, "quick": True, "rough": quick == "rough",
-                    "summary": f"Quick: using “{display_name(v)}”, which sounds {like} {person} ({good[0]['score']:.2f}). "
-                               f"For a closer voice, train one tonight ({jobs.eta_words(plan.get('train_est_s') or train_estimate_s(person))}).",
+                    "summary": f"Quick: using “{display_name(v)}”, a shared voice that sounds {like} {person}. One trained here "
+                               f"from their own clips sounds {closer} and takes {jobs.eta_words(plan.get('train_est_s') or train_estimate_s(person))}.",
                     "advice": f"Train a proper voice for {person} tonight",
                     "action": {"kind": "new", "target": person, "now": False}}
                 push("voice", 1.0, plan["voice"]["quality"]["summary"])
@@ -830,9 +835,10 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
             # hours by itself (rc-fix2); it ends plainly with the training as the next step (now, or tonight)
             n = len([c for c in checked if c.get("name") != "-"]) + skipped[0]
             tr = plan.get("train_est_s") or train_estimate_s(person)
-            raise NothingToUse(f"None of the {n} voice{'s' if n != 1 else ''} of {person} found sounded like {person}, "
-                               f"so no cover was made yet. A new voice of {person} takes {jobs.eta_words(tr)} to train: "
-                               "now, or tonight.", {"train_s": round(tr), "others": n, "target": person})
+            said = (f"The one shared voice of {person} didn't sound like them" if n == 1 else
+                    f"None of the {n} shared voices of {person} sounded like them")
+            raise NothingToUse(f"{said}, so no cover was made yet. Training one here takes {jobs.eta_words(tr)}: now, or "
+                               "tonight.", {"train_s": round(tr), "others": n, "target": person})
     if weak_trained is not None:   # nothing better: the weak voice makes a quick cover, said plainly (the gate)
         tq = voice_quality(weak_trained)
         plan["voice"] = {"name": weak_trained.name, "display": display_name(weak_trained), "how": "installed",
