@@ -378,6 +378,15 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
             pass
     else:
         job.stage_est["voice"] = 10.0   # a voice that's here (trained here, picked, the demo): chosen in seconds
+    if duet and not duet["voice"]:   # the second singer's own voice work comes after the first's (duetdl)
+        try:
+            from ..doubleagent.service import ONLINE_TYPICAL, check_estimate_s, online_for, train_estimate_s
+            nb = [] if prefer_train else online_for(duet["with"])
+            plan["duet"]["train_est_s"] = train_estimate_s(duet["with"])
+            job.stage_est["voice"] = job.stage_est.get("voice", 10.0) + (
+                plan["duet"]["train_est_s"] if not nb else check_estimate_s(duet["with"], min(len(nb), ONLINE_TYPICAL)))
+        except Exception:   # noqa: BLE001
+            pass
 
     # 1. song (a version like "acoustic" means a cover by someone else, so candidates are tried until one
     #    actually has singing in it)
@@ -524,6 +533,9 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
     if not q["ok"] and not q.get("quick"):   # (a quick cover's label was said already)
         push("voice", 1.0, f"Heads-up: {q['summary']}")
 
+    if duet and not duet["voice"]:
+        _second_singer(job, duet, prefer_train, control, push, plan, v)
+
     # 3. settings + cover
     vhz, speech = voice_f0(v)
     from ..core.voices import sound_range
@@ -583,7 +595,7 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
             plan["settings"].pop("say", None)   # (the first voice's fit alone, in words: the duet's own why comes with the cover)
             push("cover", 0.0, f"{label_of(v.name)} and {label_of(duet['voice'])} take turns")
         else:
-            plan["duet"]["alone"] = duet_alone(duet["with"], duet["voice"], label_of(v.name), first_new)
+            plan["duet"].setdefault("alone", duet_alone(duet["with"], duet["voice"], label_of(v.name), first_new))   # (or why the second wasn't found: _second_singer)
             push("cover", 0.0, plan["duet"]["alone"])
     # the exact options this cover used, for "Convert to try a variation" (Internal Affairs m1: the page assumed the
     # backing was converted, so a variation of a stacked-harmony song converted the harmonies after all)
@@ -680,6 +692,42 @@ def cover_options_of(opts: "CoverOptions") -> dict:
     plan stays with its cover: it's cut for that song's lines, never for the next song the form converts."""
     from dataclasses import asdict
     return {k: v for k, v in asdict(opts).items() if k not in ("voice", "duet_plan") and v is not None}
+
+
+def _second_singer(job, duet: dict, prefer_train: bool, control, push, plan: dict, first) -> None:
+    """A duet's second singer who isn't a voice here (duetdl; the user, 2026-11-10: a duet where neither voice exists):
+    found the way the first was, with its own plan (resolve_voice writes the voice, its pitch and range there): a shared
+    voice downloaded and checked, or one trained when nothing's found or Train is on. With nothing usable, the first
+    sings it alone, said plainly, and the training is offered as the next step (plan["duet"]["next"]). Sets
+    duet["voice"] when it's found."""
+    from ..doubleagent.service import NothingToUse
+    who, pb = duet["with"], {"train_est_s": plan["duet"].get("train_est_s")}
+    try:
+        pb["subject"] = subject_of(who, None)
+    except Exception:   # noqa: BLE001 - found by name alone, as before
+        pb["subject"] = None
+    try:
+        vb = resolve_voice(job, who, prefer_train, control, push, pb)
+    except NothingToUse as e:
+        plan["duet"].update(alone=f"None of the shared voices of {who} sounded like them, so {label_of(first.name)} sings "
+                                  "it alone.", next=e.next)
+        return
+    except jobs.Paused:
+        spec = job.resume_spec or {}
+        spec["song_url"] = (plan.get("song") or {}).get("url") or spec.get("song_url")
+        if (pb.get("voice") or {}).get("how") == "train":
+            spec["prefer_train"] = True   # (the first is a voice here by now: the switch only reaches the second)
+        raise
+    except ModelError as e:   # nothing to check with and nothing found: the first alone, the reason said
+        plan["duet"]["alone"] = f"{e} {label_of(first.name)} sings it alone."
+        return
+    pv = pb.get("voice") or {}
+    plan["duet"].update(how=pv.get("how"), checked=pv.get("checked"), quality=pv.get("quality"))
+    if vb.name == first.name:   # (the same voice answers to both: said as before)
+        return
+    duet["voice"] = vb.name
+    plan["duet"].update(voice=vb.name, display=label_of(vb.name))
+    push("voice", 1.0, both_voices(label_of(first.name), label_of(vb.name)))
 
 
 def both_voices(first: str, second: str) -> str:

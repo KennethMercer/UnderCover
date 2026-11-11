@@ -560,8 +560,9 @@ stitched by the plan.
   display name). A list with commas stays one act. "<song> by A and B" with no "as" (the name may be the song's artist)
   and "A with B" split only when one is a voice here, or when neither is but both are full names. The plan, the voice
   step and the done line name both, and the done line's key is the cover's own (the fit for two). A second singer who
-  isn't a voice here is said before anything starts; when neither is, the plan says the first comes first and sings
-  alone, and the second's voice is got in DoubleAgent for the duet.
+  isn't a voice here is found the way the first is (`oneshot._second_singer`, its own plan: a shared voice downloaded
+  and checked, or trained when nothing's found or Train is on), and the plan gives it its own path and times. With
+  nothing usable for it, the first sings alone, said, with the second's training as the next step.
 
 A song sung as a duet already (`separate.lead_missing`: the split finds no lead line) is sung by one voice, and the
 notes say why; a duet's two singers take turns on its whole vocal instead, backing and all. The cover's
