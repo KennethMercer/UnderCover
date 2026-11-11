@@ -325,7 +325,7 @@ def _funnel_on(st: dict) -> bool:
     targets = _proxies(f.get("Web") or {})
     if STATE["private"]:
         return not allowed and set(targets) == {funnel_target(STATE["port"])}
-    return allowed and (not targets or set(targets) == {funnel_target(STATE["port"])})
+    return allowed and set(targets) == {funnel_target(STATE["port"])}   # (with its target, as the live CLI writes it)
 
 
 def _ingress(p: dict) -> bool:

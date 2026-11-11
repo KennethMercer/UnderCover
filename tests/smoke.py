@@ -2311,6 +2311,13 @@ def u_tailnet_guard():
         tailnet._cli = lambda *a, **k: json.dumps({"AllowFunnel": {":443": True}, "Web": {}})
         tailnet.STATE.update(private=False, port=7871)
         assert tailnet._funnel_on({"Self": {"DNSName": ""}}) is False, "a node with no name was ready"
+        me = {"Self": {"DNSName": "uc-x.tail.ts.net."}}
+        web = lambda target: {"uc-x.tail.ts.net:443": {"Handlers": {"/": {"Proxy": target}}}}
+        tailnet._cli = lambda *a, **k: json.dumps({"AllowFunnel": {"uc-x.tail.ts.net:443": True}, "Web": {}})
+        assert tailnet._funnel_on(me) is False, "Funnel on with no proxy target was ready"
+        for target, ready in (("http://127.0.0.1:7871", True), ("http://127.0.0.1:7860", False), ("http://127.0.0.1:9999", False)):
+            tailnet._cli = lambda *a, t=target, **k: json.dumps({"AllowFunnel": {"uc-x.tail.ts.net:443": True}, "Web": web(t)})
+            assert tailnet._funnel_on(me) is ready, (target, ready)
     finally:
         tailnet._cmd, tailnet._cli = saved_cmd, saved_cli
         tailnet.STATE.clear()
