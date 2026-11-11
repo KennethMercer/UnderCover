@@ -352,9 +352,10 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
         try:
             from ..doubleagent.service import check_estimate_s, online_for, train_estimate_s
             n = len(installed_for(person))
-            trains = prefer_train or voice_choice == "train" or not (n or online_for(person, 2))   # (no voice anywhere: it trains)
+            online = [] if prefer_train or voice_choice == "train" else online_for(person)
+            trains = prefer_train or voice_choice == "train" or not (n or online)   # (no voice anywhere: it trains)
             plan["train_est_s"] = train_estimate_s(person)   # once: the voice step trains by this same number (rc-eta T2)
-            job.stage_est["voice"] = plan["train_est_s"] if trains else check_estimate_s(person, n + 2)
+            job.stage_est["voice"] = plan["train_est_s"] if trains else check_estimate_s(person, n + len(online))
         except Exception:   # noqa: BLE001 - the stage's typical length, as before
             pass
     else:

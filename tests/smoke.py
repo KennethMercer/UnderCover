@@ -4353,6 +4353,46 @@ def u_arm_paused():
     return "paused B and D queued again in place; armed, not held"
 
 
+@check("the one-shot downloads first (the user, 2026-11-10: a first track in minutes, not hours): a voice only a little like the person ('rough': speech 0.15-0.30 and 0.10 over its baseline; singing 0.10-0.40, holding the melody) is still used, said plainly; the wrong person, a broken or silent file never; up to 4 candidates, v1 after every v2, one checked weak or rough before comes back, one found wrong or broken doesn't; the check stops at the first good one")
+def u_oneshot_rough():
+    import inspect
+    from types import SimpleNamespace
+    from undercover.core import voices as V
+    from undercover.doubleagent import service, voicecheck as VC
+    q = lambda verdict, score, base=0.0, test="speech", cents=None: {"verdict": verdict, "score": score, "baseline": base,
+                                                                     "test": test, "pitch_cents": cents}
+    for got, want in ((q("good", 0.6), "good"), (q("weak", 0.33), "weak"), (q("bad", 0.22, 0.05), "rough"),
+                      (q("bad", 0.22, 0.15), None), (q("bad", -0.02), None), (q("bad", 0.14), None),
+                      (q("broken", 0.0), None), (q("bad", 0.20, 0.36, "sung"), "rough"), (q("bad", 0.05, 0.3, "sung"), None),
+                      (q("bad", 0.30, 0.36, "sung", 150.0), None), (q("unknown", None), None)):
+        assert VC.usable(got) == want, (got, want)
+    assert VC.usable(VC.Quality("v", 0.2, 0.0, 8, 30.0, "bad")) == "rough"   # (a Quality as well as its JSON)
+    R = lambda name, repo, version="v2", size=60e6: SimpleNamespace(name=name, file=f"{name}.zip", repo=repo, version=version, size=size)
+    found = [R("Plankton (wrong)", "a/wrong"), R("Plankton weak", "a/weak"), R("Plankton old", "a/old", "v1"),
+             R("Somebody else", "a/other"), R("Plankton huge", "a/huge", size=500e6), R("Plankton broken", "a/broken"),
+             R("Plankton one", "a/one"), R("Plankton two", "a/two"), R("Plankton three", "a/three")]
+    cache = {service._qkey("Plankton", r.repo + "/" + r.file): c for r, c in (
+        (found[0], {**q("bad", -0.01), "v": service.CHECK_VERSION}), (found[1], {**q("weak", 0.33), "v": service.CHECK_VERSION}),
+        (found[5], q("broken", 0.0)))}
+    real = (V.search, service._quality_cache)
+    with isolated_data():
+        try:
+            V.search = lambda query, limit=None: list(found)
+            service._quality_cache = lambda: cache
+            got = [r.repo for r in service.online_for("Plankton")]
+            assert got == ["a/weak", "a/one", "a/two", "a/three"], got
+            got = [r.repo for r in service.online_for("Plankton", 9)]
+            assert got == ["a/weak", "a/one", "a/two", "a/three", "a/old"], "v1 isn't last, or a wrong/broken/huge one came back"
+            assert service.ONLINE_MAX == 4 and [r.repo for r in service.online_for("Plankton", 1)] == ["a/weak"]
+        finally:
+            V.search, service._quality_cache = real
+    rv = inspect.getsource(service.resolve_voice)
+    assert 'for tier in ("weak", "rough"):' in rv and "voicecheck.usable(c) == tier" in rv and '"only a little like"' in rv
+    assert rv.index('if any(c.get("verdict") == "good" for c in checked):') < rv.index("V.download_staged(r"), "the check doesn't stop at the first good one"
+    assert "online_for(person)" in rv and "online_for(person, 2)" not in rv
+    return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good"
+
+
 @check("a one-shot asks which voice when downloaded voices match (smallfix3, 'Ask me each time'): use one now / check against real clips / train a better one, each with its time; /api/auto takes voice_choice and does exactly that; candidate ids listed once; the check's own countdown")
 def u_voice_ask():
     import inspect
@@ -4376,7 +4416,7 @@ def u_voice_ask():
         ambiguity.recall = lambda *a, **k: None
         ambiguity.choices_for = lambda *a, **k: []
         service.installed_for = lambda person: vs
-        service.online_for = lambda person, n: [type("R", (), {"name": "plankton-spongebob"})()]
+        service.online_for = lambda person, n=4: [type("R", (), {"name": "plankton-spongebob"})()]
         service.subject_of = lambda *a, **k: None
 
         class H:
@@ -6408,7 +6448,7 @@ def u_rcfix7():
     assert 'out["train_s"] = round(service.train_estimate_s(person) + oneshot.cover_eta("", here)["high"])' in inspect.getsource(FA._auto_plan)
     assert "if (p.train_s != null) return etaWords({ low: p.train_s, high: p.train_s });" in (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
     run = inspect.getsource(oneshot.run)
-    assert 'trains = prefer_train or voice_choice == "train" or not (n or online_for(person, 2))' in run
+    assert 'trains = prefer_train or voice_choice == "train" or not (n or online)' in run
     assert 'job.after_eta_s = plan.get("cover_s", 60.0) + 60.0' in run
     # the job's countdown during the song step: past runs say a voice step takes 5 min (quick checks); this one-shot's
     # own estimate says 2 hours of training, and that's what the countdown carries
@@ -6895,12 +6935,12 @@ def u_rcpolish1():
     assert 'failed = None if prefer_train or choice == "check" or community else check_failed(person)' in rv
     # never a training nobody asked for (rc-fix2): without the plan's "train", a held failure stops the job and says so
     fl = rv[rv.index("failed = None if prefer_train"):]
-    assert fl.index("if failed:\n        raise ModelError(") < fl.index("online = [] if prefer_train else online_for(person, 2)") and "_remember_failed(person, None)" in rv
+    assert fl.index("if failed:\n        raise ModelError(") < fl.index("online = [] if prefer_train else online_for(person)") and "_remember_failed(person, None)" in rv
     assert rv.index('if choice == "train":\n        prefer_train = True') < rv.index("failed = None if prefer_train")
     assert 'voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined' in page
     assert "_remember_failed(person, why, proj)" in inspect.getsource(service.no_check) and rv.count("community, plan, push, proj)") == 2
     ap = inspect.getsource(FA._auto_plan)
-    assert 'online = [] if prefer_train or (failed and not inst) else service.online_for(person, 2)' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
+    assert 'online = [] if prefer_train or (failed and not inst) else service.online_for(person)' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
     assert "if (v.after_failed)" in page
     # 4. left out for a reason: stays out, the reason shown; a training short of voice tops up only from the rest
     S = lambda note: types.SimpleNamespace(note=note)
@@ -18871,7 +18911,7 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard,
+    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,

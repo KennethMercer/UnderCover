@@ -474,7 +474,7 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         # the last check couldn't be done on these clips (rc-polish1): not offered again as it was; with no voice of
         # theirs here the plan trains, and says why and how a check can work (adding clips)
         failed = None if prefer_train else service.check_failed(person)
-        online = [] if prefer_train or (failed and not inst) else service.online_for(person, 2)
+        online = [] if prefer_train or (failed and not inst) else service.online_for(person)
         community = [] if prefer_train else inst
         cands = {}   # id -> what people read; an online result already installed is listed once
         for k, d in [(v.name, display_name(v)) for v in community] + [(r.name, r.name) for r in online]:

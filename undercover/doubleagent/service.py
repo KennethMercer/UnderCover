@@ -71,29 +71,33 @@ def find_online(person: str):
     return r[0] if r else None
 
 
-def online_for(person: str, n: int = 2) -> list:
-    """Community models online whose name contains every word of the person's name (best ranked first),
-    skipping ones already installed and ones that failed the quality check before."""
+ONLINE_MAX = 4   # community voices a one-shot downloads and checks at most (stopping at the first good one): a first
+# cover from a download takes minutes, a training hours (the user, 2026-11-10; the maintainers' notes, oneshot-fastest)
+
+
+def online_for(person: str, n: int = ONLINE_MAX) -> list:
+    """Community models online whose name contains every word of the person's name (best ranked first, v1 models after
+    every v2 one), skipping ones already installed and ones a check found unusable before (wrong person, broken). A
+    weak or rough one checked before comes back: it's still better than hours of training."""
+    from . import voicecheck
     from ..core.voices import search, voices_dir
     toks = [w for w in re.findall(r"\w+", person.lower()) if len(w) > 1]
     try:
         results = search(person, limit=15)
     except ModelError:
         return []
-    out = []
+    v2, v1 = [], []
     for r in results:
         text = f"{r.name} {r.file} {r.repo}".lower()
-        if not all(t in text for t in toks) or (r.version or "v2") != "v2" or (r.size or 0) >= 400e6:
+        if not all(t in text for t in toks) or (r.version or "v2") not in ("v1", "v2") or (r.size or 0) >= 400e6:
             continue
         if (voices_dir() / slug(r.name)).exists():
             continue
         q = _quality_cache().get(_qkey(person, r.repo + "/" + r.file))
-        if q and q["verdict"] != "good" and (q.get("v") == CHECK_VERSION or q["verdict"] == "broken"):
+        if q and (q["verdict"] == "broken" or (q.get("v") == CHECK_VERSION and not voicecheck.usable(q))):
             continue
-        out.append(r)
-        if len(out) >= n:
-            break
-    return out
+        (v2 if (r.version or "v2") == "v2" else v1).append(r)
+    return (v2 + v1)[:n]
 
 
 # ---------------------------------------------------------------- measured quality (voicecheck.py)
@@ -645,7 +649,7 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
     if failed:
         raise ModelError(f"The last check of {person}'s voices couldn't be done ({failed}). Add clips of {person} in "
                          "DoubleAgent, or pick Train a new voice.")
-    online = [] if prefer_train else online_for(person, 2)
+    online = [] if prefer_train else online_for(person)
     have = {slug(v.name) for v in community} | {v.source for v in community if v.source}
     seen, uniq = set(), []
     for r in online:   # P8-4: the same candidate was downloaded twice (installed already, or listed twice)
@@ -716,9 +720,9 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                 q = test(v, _ident(v))
                 checked.append({"name": v.name, "where": "installed", **q.to_json()})
                 one_done()
-            if any(c["verdict"] == "good" for c in checked):
-                online = []   # an installed voice already passes: no need to download more
             for r in online:
+                if any(c.get("verdict") == "good" for c in checked):
+                    break   # one passes (installed, or the last download): no need to download more
                 if job.cancel:
                     raise jobs.Cancelled()
                 ident = r.repo + "/" + r.file
@@ -766,10 +770,14 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         quick = False
         if not good and not prefer_train:
             # quick first (phase 15): a voice that sounds somewhat like them makes a cover in minutes; training one
-            # takes hours. Said plainly, with the way to a closer voice (tick Train a new voice).
-            good = ear.prefer(sorted([c for c in checked if c.get("verdict") == "weak"], key=lambda c: -c["score"]),
-                              name=lambda c: c["name"], score=lambda c: c["score"])[:1]
-            quick = bool(good)
+            # takes hours. Said plainly, with the way to a closer voice (Train a better one tonight, after the cover).
+            # Weak first, then rough (only a little like them: still a first cover in minutes, the user 2026-11-10)
+            for tier in ("weak", "rough"):
+                good = ear.prefer(sorted([c for c in checked if voicecheck.usable(c) == tier], key=lambda c: -c["score"]),
+                                  name=lambda c: c["name"], score=lambda c: c["score"])[:1]
+                if good:
+                    quick = tier
+                    break
         drop_downloads(keep=good[0]["name"] if good else None)
         if good and good[0]["where"] == "online":   # the chosen download joins the voices only now, checked
             good[0]["name"] = V.promote(good[0]["name"]).name
@@ -793,12 +801,13 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
             plan["voice"] = {"name": v.name, "display": display_name(v), "how": good[0]["where"] if good[0]["where"] == "online" else "installed",
                              "repo": good[0].get("repo"), "checked": f"sounds like {person}: {good[0]['score']:.2f} (pass {voicecheck.SUNG_GOOD if good[0].get('test') == 'sung' else voicecheck.GOOD}{', tested on singing' if good[0].get('test') == 'sung' else ', tested with Reader voices' if good[0].get('test') == 'readers' else ''})"}
             if quick:
-                plan["voice"].update(quick=True, checked=f"sounds somewhat like {person}: {good[0]['score']:.2f} "
-                                                         f"(a close match is {voicecheck.GOOD})")
+                like = "somewhat like" if quick == "weak" else "only a little like"
+                plan["voice"].update(quick=True, rough=quick == "rough",
+                                     checked=f"sounds {like} {person}: {good[0]['score']:.2f} (a close match is {voicecheck.GOOD})")
                 plan["voice"]["quality"] = {
-                    "ok": False, "quick": True,
-                    "summary": f"Quick: using “{display_name(v)}”, which sounds somewhat like {person} ({good[0]['score']:.2f}). "
-                               f"For a closer voice, tick Train a new voice ({jobs.eta_words(plan.get('train_est_s') or train_estimate_s(person))}).",
+                    "ok": False, "quick": True, "rough": quick == "rough",
+                    "summary": f"Quick: using “{display_name(v)}”, which sounds {like} {person} ({good[0]['score']:.2f}). "
+                               f"For a closer voice, train one tonight ({jobs.eta_words(plan.get('train_est_s') or train_estimate_s(person))}).",
                     "advice": f"Train a proper voice for {person} tonight",
                     "action": {"kind": "new", "target": person, "now": False}}
                 push("voice", 1.0, plan["voice"]["quality"]["summary"])
