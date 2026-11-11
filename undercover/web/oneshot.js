@@ -93,7 +93,7 @@ function voiceLine(v, p) {
   const own = (s, none) => { const t = s != null && p?.cover_s != null ? Math.max(0, s - p.cover_s) : s; return `<span class="meta"> · ${t != null ? etaWords({ low: t, high: t }) : none}</span>`; };
   const cands = v.candidates?.length ? `<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b></span>` : "";
   // (the last check couldn't be done on these clips: the best shared voice is used as it is, said so; why in Deep: BackEnd's voice.unchecked)
-  if (v.path === "download" && v.unchecked) return `<b>${who}</b>, a voice shared online, used without a check${own(v.download_s, "a few minutes")}<span class="meta" data-deep> (${esc(v.unchecked)})</span>${cands}`;
+  if (v.path === "download" && v.unchecked) return `<b>${who}</b>, a voice shared online and untested, downloaded first${own(v.download_s, "a few minutes")}<span class="meta" data-deep> (${esc(v.unchecked)})</span>${cands}`;
   if (v.path === "download") return `<b>${who}</b>, a voice shared online, downloaded first${own(v.download_s, "a few minutes")}${cands}`;
   if (v.path === "train" && !v.after_failed) return `a new <b>${who}</b> voice, trained here first${own(v.train_s, "a few hours")}<span class="meta" data-deep> (~2 GB while training)</span>`;
   if (v.how === "check") return `${a} ${who} voice from the community, checked against real clips first<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b>; none close enough trains one (~2 GB while training)</span>`;
