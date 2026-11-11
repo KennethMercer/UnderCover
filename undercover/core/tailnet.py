@@ -176,20 +176,23 @@ def _end_orphans():
 
 
 def end_leftovers() -> int:
-    """At startup, while this release doesn't offer the link: a tailscaled still running from this install's own
-    models folder is a leftover from an older UnderCover (a crash, End task, an update over a running copy), which kept
-    no record of it, so _end_orphans can't find it. It's ended, so nothing keeps the PC on the tailnet after the update.
-    Only our own program, matched by its full path and again (with the start time read at the listing) just before it's
-    ended; never another Tailscale. Logged once. -> how many were ended."""
-    if OFFERED or CMD:
+    """At startup, before this copy starts a daemon of its own: a tailscaled still running from this install's own
+    models folder is a leftover from an older UnderCover (a crash, End task, an update over a running copy), which may
+    have kept no record of it (1.1 didn't), so _end_orphans can't find it. It's ended, so nothing keeps the PC on the
+    tailnet unwatched after the update, and two daemons never share the state folder. Only our own program, matched by
+    its full path and again (with the start time read at the listing) just before it's ended; never another Tailscale,
+    never this copy's own daemon. Never in a sandbox or test server (UNDERCOVER_TEST_ROOTS / UNDERCOVER_CONFIG): it can
+    share the real models folder, and the user's own daemon isn't its to end. Logged once. -> how many were ended."""
+    if CMD or os.environ.get("UNDERCOVER_TEST_ROOTS") or os.environ.get("UNDERCOVER_CONFIG"):
         return 0
     prog = bin_dir() / platform.tailscale_names()[0]
     try:
         if not prog.is_file():
             return 0
-        want = {os.path.normcase(str(prog.absolute())), os.path.normcase(str(prog.resolve()))}   # (a folder reached by a link: either name)
+        want = {os.path.normcase(str(prog.absolute())), os.path.normcase(str(prog.resolve()))}
+        mine = _P["daemon"].pid if _P["daemon"] is not None and _P["daemon"].poll() is None else None   # (a folder reached by a link: either name)
         found = {pid: platform.process_started(pid) for pid, p in platform.processes().items()
-                 if pid != os.getpid() and os.path.normcase(p) in want}
+                 if pid not in (os.getpid(), mine) and os.path.normcase(p) in want}
     except (platform.NotOnThisOS, OSError):
         return 0
     ended = 0

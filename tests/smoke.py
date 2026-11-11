@@ -2451,13 +2451,18 @@ def u_tailnet_peers():
             phone._FILE[0] = None
             phone._STATE.clear()
     return "other devices: off, said; ingress not a device; Private goes on (Deep Cover only, off by default); 'anyway' only when offered"
-@check("hardening: a release without the link ends, at startup, a tailscaled an older UnderCover left running from this install's own models folder (matched by its full path and the start time it had, so never another Tailscale and never a later process given that pid; not this process); logged once; nothing when the link is offered or on another OS")
+
+
+@check("hardening: at startup UnderCover ends a tailscaled an older UnderCover left running from this install's own models folder (matched by its full path and the start time it had, so never another Tailscale and never a later process given that pid; not this process, not its own daemon); logged once; never in a sandbox or test server (they can share the real models folder), nothing on another OS")
 def u_link_leftovers():
     import inspect
+    from types import SimpleNamespace
     from undercover.app import phone_api
     from undercover.core import doctor, tailnet
     from undercover.core import platform as P
     saved = (tailnet.OFFERED, dict(tailnet.CMD), P.processes, P.process_started, P.process_path, os.kill, doctor.log)
+    saved_env = {k: os.environ.pop(k, None) for k in ("UNDERCOVER_TEST_ROOTS", "UNDERCOVER_CONFIG")}
+    saved_daemon = tailnet._P["daemon"]
     killed, logged = [], []
     with isolated_data():
         prog = tailnet.bin_dir() / P.tailscale_names()[0]
@@ -2480,9 +2485,17 @@ def u_link_leftovers():
             assert tailnet.end_leftovers() == 2 and sorted(killed) == [101, 104], killed
             assert len(logged) == 1 and "older UnderCover" in logged[0], logged
             killed.clear(), logged.clear()
-            tailnet.OFFERED = True
-            assert tailnet.end_leftovers() == 0 and not killed, "the link's own release ended its daemon"
-            tailnet.OFFERED = False
+            tailnet.OFFERED = True   # (a release that offers the link: an older daemon is still a leftover)
+            procs[105] = ours   # this copy's own daemon, started by now
+            tailnet._P["daemon"] = SimpleNamespace(pid=105, poll=lambda: None)
+            assert tailnet.end_leftovers() == 2 and sorted(killed) == [101, 104], "this copy's own daemon was ended"
+            killed.clear(), logged.clear()
+            tailnet._P["daemon"] = saved_daemon
+            procs.pop(105)
+            for k in ("UNDERCOVER_TEST_ROOTS", "UNDERCOVER_CONFIG"):   # a sandbox or test server: never
+                os.environ[k] = "x"
+                assert tailnet.end_leftovers() == 0 and not killed, f"a sandbox ({k}) ended a daemon (the user's own?)"
+                os.environ.pop(k)
             tailnet.CMD.update({"tailscaled": ["x"]})
             assert tailnet.end_leftovers() == 0 and not killed, "a test's fake daemon was swept"
             tailnet.CMD.clear()
@@ -2498,12 +2511,16 @@ def u_link_leftovers():
             assert tailnet.end_leftovers() == 0 and not killed, "no program of ours, yet one was ended"
         finally:
             tailnet.OFFERED = saved[0]
+            tailnet._P["daemon"] = saved_daemon
+            for k, v in saved_env.items():
+                if v is not None:
+                    os.environ[k] = v
             tailnet.CMD.clear()
             tailnet.CMD.update(saved[1])
             P.processes, P.process_started, P.process_path, os.kill, doctor.log = saved[2:]
     src = inspect.getsource(phone_api.setup)
     assert "tailnet.end_leftovers()" in src.split("if phone.lan_needed()")[0], "startup doesn't sweep before the listeners"
-    return "our leftover ended (by path, case-blind); another Tailscale, a reused pid and this process kept; off when offered"
+    return "our leftover ended (by path, case-blind); another Tailscale, a reused pid, this process and its daemon kept; never in a sandbox"
 
 
 @check("two hidden Tailscales side by side (an install and a sandbox, two test runs): each daemon's pipe is named after its own state folder and that folder's random key (nothing to guess), so each CLI reaches its own daemon and never the other's; a daemon this state folder left running from before is ended before a new one starts, and nobody else's")
