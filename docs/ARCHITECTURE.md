@@ -555,16 +555,19 @@ stitched by the plan.
   no strip, because only the engine can find a plan. A way that isn't ready is hidden (`lines`; I'll choose isn't on the
   page until its editor is built). With one way shown, the box says it as a sentence ("They take turns.") instead of a
   lone button.
-- **In the one-shot** (`oneshot.split_duet`): "<song> as A and B" is two singers when one of them is a voice here, or
-  when neither is but both are full names (a band's name, such as "Hall and Oates" or "Tom Petty and the Heartbreakers",
-  stays one). The plan, the voice step and the done line name both, and the done line's key is the cover's own (the fit
-  for two). A second singer who isn't a voice here is said before anything starts.
+- **In the one-shot** (`oneshot.split_duet`): after "as", "A and B" (or "A & B") is always two singers, never one voice
+  trained from clips of two people. The one exception is a whole name that is already one voice here (by its name or
+  display name). A list with commas stays one act. "<song> by A and B" with no "as" (the name may be the song's artist)
+  and "A with B" split only when one is a voice here, or when neither is but both are full names. The plan, the voice
+  step and the done line name both, and the done line's key is the cover's own (the fit for two). A second singer who
+  isn't a voice here is said before anything starts; when neither is, the plan says the first comes first and sings
+  alone, and the second's voice is got in DoubleAgent for the duet.
 
 A song sung as a duet already (`separate.lead_missing`: the split finds no lead line) is sung by one voice, and the
 notes say why; a duet's two singers take turns on its whole vocal instead, backing and all. The cover's
 options take `duet_voice` (an installed voice that isn't the lead), `duet_way`, `duet_backing`, `duet_octave` (-2 to 2) and a plan in
 `duets.check_plan`'s shape, all checked in `frontman/api._duet_options`. The one-shot reads "<song> as A and B" (also
-"with", "&", "a duet of ...") when the second singer is a voice here (`oneshot.split_duet`).
+"with", "&", "a duet of ...") as two singers, as above (`oneshot.split_duet`).
 
 ### Edit list
 
