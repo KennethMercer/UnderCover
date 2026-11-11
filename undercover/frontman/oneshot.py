@@ -709,8 +709,10 @@ def _second_singer(job, duet: dict, prefer_train: bool, control, push, plan: dic
     try:
         vb = resolve_voice(job, who, prefer_train, control, push, pb)
     except NothingToUse as e:
-        plan["duet"].update(alone=f"None of the shared voices of {who} sounded like them, so {label_of(first.name)} sings "
-                                  "it alone.", next=e.next)
+        n = (e.next or {}).get("others") or 0
+        said = (f"The one shared voice of {who} wasn't close enough" if n == 1 else
+                f"None of the {n} shared voices of {who} was close enough" if n else f"No shared voice of {who} was close enough")
+        plan["duet"].update(alone=f"{said}, so {label_of(first.name)} sings it alone.", next=e.next)
         return
     except jobs.Paused:
         spec = job.resume_spec or {}
@@ -718,8 +720,9 @@ def _second_singer(job, duet: dict, prefer_train: bool, control, push, plan: dic
         if (pb.get("voice") or {}).get("how") == "train":
             spec["prefer_train"] = True   # (the first is a voice here by now: the switch only reaches the second)
         raise
-    except ModelError as e:   # nothing to check with and nothing found: the first alone, the reason said
-        plan["duet"]["alone"] = f"{e} {label_of(first.name)} sings it alone."
+    except ModelError as e:   # nothing to check with and nothing found: the first alone, the short reason said
+        why = getattr(e, "why", None) or str(e).rstrip(".")
+        plan["duet"]["alone"] = f"{who} couldn't be made this time: {why}. {label_of(first.name)} sings it alone."
         return
     pv = pb.get("voice") or {}
     plan["duet"].update(how=pv.get("how"), checked=pv.get("checked"), quality=pv.get("quality"))

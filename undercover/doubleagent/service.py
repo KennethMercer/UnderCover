@@ -898,8 +898,10 @@ def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None
     v = _use_unchecked(person, why, online or [], plan, push, job)
     if v is not None:
         return v
-    raise ModelError(f"Couldn't check any voice of {person}: {why}. Add clips of {person} in DoubleAgent, or pick "
-                     "Train a new voice.")
+    e = ModelError(f"Couldn't check any voice of {person}: {why}. Add clips of {person} in DoubleAgent, or turn on "
+                   "“Train my own voice instead”.")
+    e.why = why   # (the short reason alone: a duet's second singer says it in its own sentence)
+    raise e
 
 
 def _use_unchecked(person: str, why: str, online: list, plan: dict, push, job=None):
@@ -1150,8 +1152,8 @@ def train_note(v, q: dict) -> dict:
     """Train a new voice ticked while a voice trained here exists: it's used, not trained over (that's Improve's job,
     which keeps the project's clips and choices). Said plainly in the plan instead of silently ignoring the box."""
     who = (v.extra or {}).get("person") or display_name(v)
-    return {**q, "kept": f"You already have “{display_name(v)}”, trained here: Train a new voice uses it and doesn't "
-                         f"train over it. To train it again on better clips, use Improve.",
+    return {**q, "kept": f"You already have “{display_name(v)}”, trained here, so the one-shot uses it rather than "
+                         f"training over it. To train it again on better clips, use Improve.",
             "advice": q.get("advice") or f"Find better clips of {who} and train it again",
             "action": q.get("action") or {"kind": "improve", "target": v.name}}
 

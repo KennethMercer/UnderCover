@@ -4701,19 +4701,27 @@ def u_duet_second_download():
         assert "alone" not in plan_["duet"] and any("Plankton" in str(a) and "Spongebob" in str(a) for a in pushed)
 
         def nothing(*a, **k):
-            raise service.NothingToUse("None of the 2 shared voices of Spongebob sounded like them", {"train_s": 9000, "others": 2, "target": "Spongebob"})
+            raise service.NothingToUse("x", {"train_s": 9000, "others": cnt[0], "target": "Spongebob"})
+        cnt = [2]
         OS.resolve_voice = nothing
         duet, plan_ = {"with": "Spongebob", "voice": None}, {"duet": {"with": "Spongebob"}}
         OS._second_singer(None, duet, False, None, lambda *a, **k: None, plan_, first)
         assert duet["voice"] is None and plan_["duet"]["next"]["target"] == "Spongebob"
-        assert plan_["duet"]["alone"] == "None of the shared voices of Spongebob sounded like them, so Plankton sings it alone.", plan_
+        assert plan_["duet"]["alone"] == "None of the 2 shared voices of Spongebob was close enough, so Plankton sings it alone.", plan_
+        cnt[0], plan_ = 1, {"duet": {"with": "Spongebob"}}
+        OS._second_singer(None, {"with": "Spongebob", "voice": None}, False, None, lambda *a, **k: None, plan_, first)
+        assert plan_["duet"]["alone"] == "The one shared voice of Spongebob wasn't close enough, so Plankton sings it alone.", plan_
 
         def cant(*a, **k):
-            raise OS.ModelError("Couldn't check any voice of Spongebob: no clean clips of Spongebob came through.")
+            e = OS.ModelError("Couldn't check any voice of Spongebob: no clean clips of Spongebob came through. Add clips ...")
+            e.why = "no clean clips of Spongebob came through"
+            raise e
         OS.resolve_voice = cant
         duet, plan_ = {"with": "Spongebob", "voice": None}, {"duet": {"with": "Spongebob"}}
         OS._second_singer(None, duet, False, None, lambda *a, **k: None, plan_, first)
-        assert duet["voice"] is None and plan_["duet"]["alone"].endswith("came through. Plankton sings it alone."), plan_
+        assert duet["voice"] is None and plan_["duet"]["alone"] == ("Spongebob couldn't be made this time: no clean clips of "
+                                                                     "Spongebob came through. Plankton sings it alone."), plan_
+        assert "e.why = why" in inspect_src(service.no_check) and "or pick Train a new voice" not in inspect_src(service)
     finally:
         OS.resolve_voice, OS.subject_of, OS.label_of = real
     run = inspect_src(OS.run)
@@ -12029,7 +12037,7 @@ def u_characters():
         assert not q["ok"] and len(q["problems"]) == 2, q
         # Train a new voice ticked with a trained voice there: it's used, said plainly, Improve offered (not trained over)
         n = service.train_note(get_voice(w.name), {"ok": True, "problems": []})
-        assert n["ok"] and "doesn't train over it" in n["kept"] and n["action"] == {"kind": "improve", "target": w.name}, n
+        assert n["ok"] and "uses it rather than training over it" in n["kept"] and n["action"] == {"kind": "improve", "target": w.name}, n
         assert service.voice_quality(get_voice(_fake_voice("zz-dl", "https://x/y").name))["ok"]   # not trained here: not judged
     # the subject, in plain words, from what the search finds (subject.py), and the user's picks over it
     from undercover.doubleagent import subject as SJ
