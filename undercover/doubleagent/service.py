@@ -71,29 +71,34 @@ def find_online(person: str):
     return r[0] if r else None
 
 
-def online_for(person: str, n: int = 2) -> list:
-    """Community models online whose name contains every word of the person's name (best ranked first),
-    skipping ones already installed and ones that failed the quality check before."""
+ONLINE_MAX = 4   # community voices a one-shot downloads and checks at most (stopping at the first good one): a first
+# cover from a download takes minutes, a training hours (the user, 2026-11-10; the maintainers' notes, oneshot-fastest)
+ONLINE_TYPICAL = 2   # ...and how many a plan's time counts on (the first is usually good; the countdown follows the work)
+
+
+def online_for(person: str, n: int = ONLINE_MAX) -> list:
+    """Community models online whose name contains every word of the person's name (best ranked first, v1 models after
+    every v2 one), skipping ones already installed and ones a check found unusable before (wrong person, broken). A
+    weak or rough one checked before comes back: it's still better than hours of training."""
+    from . import voicecheck
     from ..core.voices import search, voices_dir
     toks = [w for w in re.findall(r"\w+", person.lower()) if len(w) > 1]
     try:
         results = search(person, limit=15)
     except ModelError:
         return []
-    out = []
+    v2, v1 = [], []
     for r in results:
         text = f"{r.name} {r.file} {r.repo}".lower()
-        if not all(t in text for t in toks) or (r.version or "v2") != "v2" or (r.size or 0) >= 400e6:
+        if not all(t in text for t in toks) or (r.version or "v2") not in ("v1", "v2") or (r.size or 0) >= 400e6:
             continue
         if (voices_dir() / slug(r.name)).exists():
             continue
         q = _quality_cache().get(_qkey(person, r.repo + "/" + r.file))
-        if q and q["verdict"] != "good" and (q.get("v") == CHECK_VERSION or q["verdict"] == "broken"):
+        if q and (q["verdict"] == "broken" or (q.get("v") == CHECK_VERSION and not voicecheck.usable(q))):
             continue
-        out.append(r)
-        if len(out) >= n:
-            break
-    return out
+        (v2 if (r.version or "v2") == "v2" else v1).append(r)
+    return (v2 + v1)[:n]
 
 
 # ---------------------------------------------------------------- measured quality (voicecheck.py)
@@ -596,6 +601,14 @@ def demo_for(person: str, cands: list | None = None):
     return next((v for v in cands if (v.extra or {}).get("demo") and slug(person) in (v.name, slug(display_name(v)))), None)
 
 
+class NothingToUse(ModelError):
+    """Every voice of the person a one-shot found and checked is the wrong person or broken. `next`: what the page offers
+    instead ({train_s, others, target}: Train one now, or tonight); the job carries it (jobs.fail)."""
+    def __init__(self, message: str, next_step: dict):
+        super().__init__(message)
+        self.next = next_step
+
+
 def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dict, choice: str | None = None):
     """-> installed Voice to use (training one if nothing measured good enough).
     choice: the user's answer to the plan's voice question ("Ask me each time"): "use:<voice>" uses that installed
@@ -619,6 +632,11 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                          "checked": "your pick (not checked against real clips)"}
         push("voice", 1.0, f"Using “{display_name(v)}”, as you picked")
         return v
+    if prefer_train and cands and not any(v.extra.get("trained") for v in cands):
+        # the Train switch only passes a download, never a voice of theirs that's here (Q, 2026-11-11: the plan doesn't
+        # offer it then, and a flag left from another page mustn't start hours of training); the plan's own "train a
+        # better one" (choice "train") is how to train past one
+        prefer_train = False
     if choice == "train":
         prefer_train = True
     trained = [v for v in cands if v.extra.get("trained")]
@@ -642,10 +660,9 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
     # unless asked ("check"); the plan offers the training (voice_choice "train": prefer_train above). Never a training
     # nobody asked for (rc-fix2): without either, the job says so and stops
     failed = None if prefer_train or choice == "check" or community else check_failed(person)
-    if failed:
-        raise ModelError(f"The last check of {person}'s voices couldn't be done ({failed}). Add clips of {person} in "
-                         "DoubleAgent, or pick Train a new voice.")
-    online = [] if prefer_train else online_for(person, 2)
+    if failed:   # (the same clips again: the check isn't tried again; the best shared voice is used unchecked, said so)
+        return no_check(person, failed, [], plan, push, online=online_for(person), job=job, remember=False)
+    online = [] if prefer_train else online_for(person)
     have = {slug(v.name) for v in community} | {v.source for v in community if v.source}
     seen, uniq = set(), []
     for r in online:   # P8-4: the same candidate was downloaded twice (installed already, or listed twice)
@@ -676,7 +693,7 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         proj = reference_clips(job, person, control, push, plan.get("subject"), left=until)
         why = clips_missing(proj, plan.get("subject"))
         if why:   # rc-fix2: no clips to judge by is said plainly, never a failed check that goes on to train
-            return no_check(person, why, community, plan, push, proj)
+            return no_check(person, why, community, plan, push, proj, online=online, job=job)
         t_voices = time.time()
         conv, emb = gpu.MODELS.converter, SpeakerEmbedder()
 
@@ -705,7 +722,7 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         # it's the one chosen (promote); every other one, and all of them when the check fails or stops, is discarded.
         # (A failed check once left a community voice installed, unchecked, offered next time: the same person twice.)
         V.discard_staged()   # what a check that stopped before (the app closed mid-check) left there
-        downloaded = []
+        downloaded, skipped = [], [0]   # (skipped: found unusable on these clips before, still counted as found)
 
         def drop_downloads(keep=None):
             for name in downloaded:
@@ -716,16 +733,18 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                 q = test(v, _ident(v))
                 checked.append({"name": v.name, "where": "installed", **q.to_json()})
                 one_done()
-            if any(c["verdict"] == "good" for c in checked):
-                online = []   # an installed voice already passes: no need to download more
             for r in online:
+                if any(c.get("verdict") == "good" for c in checked):
+                    break   # one passes (installed, or the last download): no need to download more
                 if job.cancel:
                     raise jobs.Cancelled()
                 ident = r.repo + "/" + r.file
                 cached = _quality_cache().get(_qkey(person, ident))
-                if cached and (cached["verdict"] == "broken" or (cached["verdict"] != "good" and cached.get("clips") == clips)):
+                if cached and (cached["verdict"] == "broken" or (cached.get("clips") == clips and not voicecheck.usable(cached))):
+                    skipped[0] += 1
                     one_done()
-                    continue   # judged on these clips already (a broken file stays broken whatever the clips)
+                    continue   # found unusable on these clips already (a broken file stays broken whatever the clips); a
+                    # weak or rough one is fetched again, its check reused (test: the same clips), for a cover now
                 owner = (r.repo or "").split("/")[0] or None
                 until(0.0)
                 push("voice", 0.16 + 0.04 * len(checked), f"Downloading a community voice of {person}"
@@ -755,7 +774,8 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         plan["checked"] = checked
         if checked and all(c.get("verdict") in ("unknown", "broken") for c in checked) and any(c.get("verdict") == "unknown" for c in checked):
             drop_downloads()
-            return no_check(person, f"the clips of {person} had no other voices to test against", community, plan, push, proj)
+            return no_check(person, f"the clips of {person} had no other voices to test against", community, plan, push, proj,
+                            online=online, job=job)
         tested = [c for c in checked if c.get("verdict") not in (None, "broken", "unknown")]
         if tested:
             _record_check("per_voice", (time.time() - t_voices) / len(tested))
@@ -766,10 +786,14 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         quick = False
         if not good and not prefer_train:
             # quick first (phase 15): a voice that sounds somewhat like them makes a cover in minutes; training one
-            # takes hours. Said plainly, with the way to a closer voice (tick Train a new voice).
-            good = ear.prefer(sorted([c for c in checked if c.get("verdict") == "weak"], key=lambda c: -c["score"]),
-                              name=lambda c: c["name"], score=lambda c: c["score"])[:1]
-            quick = bool(good)
+            # takes hours. Said plainly, with the way to a closer voice (Train a better one tonight, after the cover).
+            # Weak first, then rough (only a little like them: still a first cover in minutes, the user 2026-11-10)
+            for tier in ("weak", "rough"):
+                good = ear.prefer(sorted([c for c in checked if voicecheck.usable(c) == tier], key=lambda c: -c["score"]),
+                                  name=lambda c: c["name"], score=lambda c: c["score"])[:1]
+                if good:
+                    quick = tier
+                    break
         drop_downloads(keep=good[0]["name"] if good else None)
         if good and good[0]["where"] == "online":   # the chosen download joins the voices only now, checked
             good[0]["name"] = V.promote(good[0]["name"]).name
@@ -793,19 +817,28 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
             plan["voice"] = {"name": v.name, "display": display_name(v), "how": good[0]["where"] if good[0]["where"] == "online" else "installed",
                              "repo": good[0].get("repo"), "checked": f"sounds like {person}: {good[0]['score']:.2f} (pass {voicecheck.SUNG_GOOD if good[0].get('test') == 'sung' else voicecheck.GOOD}{', tested on singing' if good[0].get('test') == 'sung' else ', tested with Reader voices' if good[0].get('test') == 'readers' else ''})"}
             if quick:
-                plan["voice"].update(quick=True, checked=f"sounds somewhat like {person}: {good[0]['score']:.2f} "
-                                                         f"(a close match is {voicecheck.GOOD})")
+                like, closer = ("somewhat like", "closer") if quick == "weak" else ("only a little like", "much closer")
+                plan["voice"].update(quick=True, rough=quick == "rough",
+                                     checked=f"sounds {like} {person}: {good[0]['score']:.2f} (a close match is {voicecheck.GOOD})")
                 plan["voice"]["quality"] = {
-                    "ok": False, "quick": True,
-                    "summary": f"Quick: using “{display_name(v)}”, which sounds somewhat like {person} ({good[0]['score']:.2f}). "
-                               f"For a closer voice, tick Train a new voice ({jobs.eta_words(plan.get('train_est_s') or train_estimate_s(person))}).",
+                    "ok": False, "quick": True, "rough": quick == "rough",
+                    "summary": f"Quick: using “{display_name(v)}”, a shared voice that sounds {like} {person}. One trained here "
+                               f"from their own clips sounds {closer} and takes {jobs.eta_words(plan.get('train_est_s') or train_estimate_s(person))}.",
                     "advice": f"Train a proper voice for {person} tonight",
                     "action": {"kind": "new", "target": person, "now": False}}
                 push("voice", 1.0, plan["voice"]["quality"]["summary"])
                 return v
             push("voice", 1.0, f"Using “{display_name(v)}”: it sounds like {person} ({good[0]['score']:.2f})")
             return v
-        push("voice", 0.2, "None of the existing voices sounded enough like " + person + ", so UnderCover will train one")
+        if weak_trained is None:
+            # every voice found is the wrong person or broken: the plan promised minutes, so the job doesn't turn into
+            # hours by itself (rc-fix2); it ends plainly with the training as the next step (now, or tonight)
+            n = len([c for c in checked if c.get("name") != "-"]) + skipped[0]
+            tr = plan.get("train_est_s") or train_estimate_s(person)
+            said = (f"The one shared voice of {person} didn't sound like them" if n == 1 else
+                    f"None of the {n} shared voices of {person} sounded like them")
+            raise NothingToUse(f"{said}, so no cover was made yet. Training one here takes {jobs.eta_words(tr)}: now, or "
+                               "tonight.", {"train_s": round(tr), "others": n, "target": person})
     if weak_trained is not None:   # nothing better: the weak voice makes a quick cover, said plainly (the gate)
         tq = voice_quality(weak_trained)
         plan["voice"] = {"name": weak_trained.name, "display": display_name(weak_trained), "how": "installed",
@@ -844,13 +877,17 @@ def clips_missing(proj, subject: dict | None) -> str | None:
     return None
 
 
-def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None):
+def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None, online: list | None = None, job=None,
+             remember: bool = True):
     """The check couldn't be done: said plainly. With a voice of theirs installed, it's used as it is (the quick cover
-    the user was promised, marked unchecked); with none, the job stops and says what to do. Never a training the user
-    didn't ask for (rc-fix2: a failed check trained for "about 104 min" after "about 8-9 min"). Remembered on these
-    clips (check_failed): the next plan offers training or adding clips instead of the same check."""
+    the user was promised, marked unchecked); with none, the best shared voice found is downloaded and used unchecked,
+    said so (MasterPlan, 2026-11-11: a first cover in minutes; it still passes every safety check a download does); with
+    nothing found either, the job stops and says what to do. Never a training the user didn't ask for (rc-fix2: a failed
+    check trained for "about 104 min" after "about 8-9 min"). Remembered on these clips (check_failed): the next plan
+    doesn't try the same check again."""
     from ..core import ear
-    _remember_failed(person, why, proj)
+    if remember:
+        _remember_failed(person, why, proj)
     plan["checked"] = [{"name": "-", "verdict": "unknown", "note": f"couldn't check: {why}"}]
     if installed:
         v = ear.prefer(list(installed), name=lambda x: x.name)[0]   # the liked one first, else installed_for's order
@@ -858,8 +895,54 @@ def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None
                          "checked": f"not checked: {why}"}
         push("voice", 1.0, f"Couldn't check the voices ({why}), so “{display_name(v)}” is used as it is")
         return v
-    raise ModelError(f"Couldn't check any voice of {person}: {why}. Add clips of {person} in DoubleAgent, or pick "
-                     "Train a new voice.")
+    v = _use_unchecked(person, why, online or [], plan, push, job)
+    if v is not None:
+        return v
+    e = ModelError(f"Couldn't check any voice of {person}: {why}. Add clips of {person} in DoubleAgent, or turn on "
+                   "“Train my own voice instead”.")
+    e.why = why   # (the short reason alone: a duet's second singer says it in its own sentence)
+    raise e
+
+
+def _use_unchecked(person: str, why: str, online: list, plan: dict, push, job=None):
+    """The best shared voice found, downloaded and used without a likeness check (no clips of the person to check it
+    against), said plainly. Safety is unchanged: the same staged download (size, hashes, no pickles, the config's
+    bounds), then it joins the voices. A broken file is skipped for the next one. -> the voice, or None (none usable)."""
+    from ..core import voices as V
+    from ..core import voicepreview
+    from ..core.voices import get_voice
+    for r in online:
+        if job is not None and job.cancel:
+            raise jobs.Cancelled()
+        owner = (r.repo or "").split("/")[0] or None
+        push("voice", 0.5, f"Downloading a shared voice of {person}" + (f" (from {owner})" if owner else ""))
+        try:
+            staged = V.download_staged(r)
+        except ModelError as e:   # broken/unsafe/unloadable: the next one
+            _remember_broken(person, r.repo + "/" + r.file, r.name, str(e))
+            continue
+        try:
+            v = V.promote(staged.name)
+        except BaseException:
+            V.discard_staged(staged.name)
+            raise
+        _remember_person(v, person)
+        v = get_voice(v.name)
+        push("voice", 0.98, f"Making “{display_name(v)}”'s preview line")
+        voicepreview.after_add(v, job)
+        v = get_voice(v.name)
+        tr = plan.get("train_est_s") or train_estimate_s(person)
+        plan["voice"] = {"name": v.name, "display": display_name(v), "how": "online", "repo": r.repo, "unchecked": True,
+                         "quick": True, "checked": f"not checked: {why}"}
+        plan["voice"]["quality"] = {
+            "ok": False, "quick": True, "unchecked": True,
+            "summary": f"Quick: using “{display_name(v)}”, a shared voice of {person} that couldn't be checked against "
+                       f"their own clips. One trained here from their own clips takes {jobs.eta_words(tr)}.",
+            "advice": f"Train a proper voice for {person} tonight",
+            "action": {"kind": "new", "target": person, "now": False}}
+        push("voice", 1.0, plan["voice"]["quality"]["summary"])
+        return v
+    return None
 
 
 def voice_f0(v) -> tuple[float | None, bool]:
@@ -1069,8 +1152,8 @@ def train_note(v, q: dict) -> dict:
     """Train a new voice ticked while a voice trained here exists: it's used, not trained over (that's Improve's job,
     which keeps the project's clips and choices). Said plainly in the plan instead of silently ignoring the box."""
     who = (v.extra or {}).get("person") or display_name(v)
-    return {**q, "kept": f"You already have “{display_name(v)}”, trained here: Train a new voice uses it and doesn't "
-                         f"train over it. To train it again on better clips, use Improve.",
+    return {**q, "kept": f"You already have “{display_name(v)}”, trained here, so the one-shot uses it rather than "
+                         f"training over it. To train it again on better clips, use Improve.",
             "advice": q.get("advice") or f"Find better clips of {who} and train it again",
             "action": q.get("action") or {"kind": "improve", "target": v.name}}
 

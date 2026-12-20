@@ -4487,6 +4487,249 @@ def u_arm_paused():
     return "paused B and D queued again in place; armed, not held"
 
 
+@check("the one-shot downloads first (the user, 2026-11-10: a first track in minutes, not hours): a voice only a little like the person ('rough': speech 0.15-0.30 and 0.10 over its baseline; singing 0.10-0.40, holding the melody) is still used, said plainly; the wrong person, a broken or silent file never; up to 4 candidates, v1 after every v2, one checked weak or rough before comes back, one found wrong or broken doesn't; the check stops at the first good one")
+def u_oneshot_rough():
+    import inspect
+    from types import SimpleNamespace
+    from undercover.core import voices as V
+    from undercover.doubleagent import service, voicecheck as VC
+    q = lambda verdict, score, base=0.0, test="speech", cents=None: {"verdict": verdict, "score": score, "baseline": base,
+                                                                     "test": test, "pitch_cents": cents}
+    for got, want in ((q("good", 0.6), "good"), (q("weak", 0.33), "weak"), (q("bad", 0.22, 0.05), "rough"),
+                      (q("bad", 0.22, 0.15), None), (q("bad", -0.02), None), (q("bad", 0.14), None),
+                      (q("broken", 0.0), None), (q("bad", 0.20, 0.36, "sung"), "rough"), (q("bad", 0.05, 0.3, "sung"), None),
+                      (q("bad", 0.30, 0.36, "sung", 150.0), None), (q("unknown", None), None),
+                      (q("weak", 0.33, 0.0, "speech", 250.0), None)):   # (weak but off the melody: not used either)
+        assert VC.usable(got) == want, (got, want)
+    assert VC.usable(VC.Quality("v", 0.2, 0.0, 8, 30.0, "bad")) == "rough"   # (a Quality as well as its JSON)
+    R = lambda name, repo, version="v2", size=60e6: SimpleNamespace(name=name, file=f"{name}.zip", repo=repo, version=version, size=size)
+    found = [R("Plankton (wrong)", "a/wrong"), R("Plankton weak", "a/weak"), R("Plankton old", "a/old", "v1"),
+             R("Somebody else", "a/other"), R("Plankton huge", "a/huge", size=500e6), R("Plankton broken", "a/broken"),
+             R("Plankton one", "a/one"), R("Plankton two", "a/two"), R("Plankton three", "a/three")]
+    cache = {service._qkey("Plankton", r.repo + "/" + r.file): c for r, c in (
+        (found[0], {**q("bad", -0.01), "v": service.CHECK_VERSION}), (found[1], {**q("weak", 0.33), "v": service.CHECK_VERSION}),
+        (found[5], q("broken", 0.0)))}
+    real = (V.search, service._quality_cache)
+    with isolated_data():
+        try:
+            V.search = lambda query, limit=None: list(found)
+            service._quality_cache = lambda: cache
+            got = [r.repo for r in service.online_for("Plankton")]
+            assert got == ["a/weak", "a/one", "a/two", "a/three"], got
+            got = [r.repo for r in service.online_for("Plankton", 9)]
+            assert got == ["a/weak", "a/one", "a/two", "a/three", "a/old"], "v1 isn't last, or a wrong/broken/huge one came back"
+            assert service.ONLINE_MAX == 4 and [r.repo for r in service.online_for("Plankton", 1)] == ["a/weak"]
+        finally:
+            V.search, service._quality_cache = real
+    rv = inspect.getsource(service.resolve_voice)
+    assert 'for tier in ("weak", "rough"):' in rv and "voicecheck.usable(c) == tier" in rv and '"only a little like"' in rv
+    assert rv.index('if any(c.get("verdict") == "good" for c in checked):') < rv.index("V.download_staged(r"), "the check doesn't stop at the first good one"
+    assert "online_for(person)" in rv and "online_for(person, 2)" not in rv
+    # every candidate wrong or broken: a plain end with the training as the next step, never hours started unasked
+    from undercover.core import jobs as J
+    e = service.NothingToUse("None of the 4 voices of X found sounded like X", {"train_s": 10800, "others": 4, "target": "X"})
+    assert isinstance(e, V.ModelError) and J.is_plain(e)
+    j = J.Job("auto", title="a one-shot")
+    J.fail(j, e, "voice")
+    last = j.events[-1]
+    assert last["state"] == "error" and last["plain"] and last["next"] == {"train_s": 10800, "others": 4, "target": "X"}
+    assert j.snapshot()["next"] == last["next"] and last["message"].startswith("None of the 4 voices")
+    J.fail(J.Job("auto", title="x"), V.ModelError("no"))   # (an ordinary refusal: no next)
+    assert "raise NothingToUse(" in rv and rv.index("raise NothingToUse(") < rv.index("train_new_voice(job")
+    assert "not voicecheck.usable(cached)" in rv, "a weak or rough candidate judged before on these clips is skipped"
+    assert "skipped[0] += 1" in rv and "+ skipped[0]" in rv, "the all-wrong end can say 'None of the 0 voices'"
+    assert "The one shared voice of {person} didn't sound like them" in rv and "None of the {n} shared voices of {person}" in rv
+    assert "a shared voice that sounds {like} {person}. One trained here" in rv and "({good[0]['score']:.2f})" not in rv.split('"summary"')[1][:300], "a score in the basic view's note"
+    # the Train switch never trains past a voice of theirs that's here (Q): plan, run and resolve agree; the plan's own
+    # "train a better one" (voice_choice train) still does, and a paused training resumes as one
+    from undercover.frontman import api as FA, oneshot as OS
+    assert "prefer_train and cands and not any(v.extra.get(\"trained\") for v in cands)" in rv and rv.index("prefer_train = False") < rv.index('if choice == "train":')
+    assert "prefer_train = prefer_train and not inst" in inspect.getsource(FA._auto_plan)
+    run = inspect.getsource(OS.run)
+    assert "switch = prefer_train and not n" in run and 'spec["prefer_train"], spec["voice_choice"] = True, "train"' in run
+    assert '"voice_choice": spec.get("voice_choice")' in inspect.getsource(OS)
+    # no clips to check against (MasterPlan, 2026-11-11): the best shared voice is downloaded and used unchecked, said so;
+    # a broken one is skipped for the next; nothing found: None (the job stops, as before)
+    from undercover.core import voicepreview
+    R1 = SimpleNamespace(name="Plankton broken", repo="a/broken", file="b.zip")
+    R2 = SimpleNamespace(name="Plankton good", repo="a/good", file="g.zip")
+    broken, plan_, said = [], {"train_est_s": 10800}, []
+    def staged(r, *a, **k):
+        if r is R1:
+            raise V.ModelError("not a loadable voice model")
+        return SimpleNamespace(name="plankton-good")
+    saved = (V.download_staged, V.promote, V.get_voice, V.discard_staged, service._remember_person, service._remember_broken,
+             service.display_name, voicepreview.after_add)
+    try:
+        V.download_staged, V.promote = staged, (lambda name: SimpleNamespace(name=name))
+        V.get_voice = lambda name: SimpleNamespace(name=name, display="Plankton", extra={})
+        V.discard_staged = lambda *a, **k: None
+        service._remember_person, service.display_name = (lambda v, person: None), (lambda v: v.display)
+        service._remember_broken = lambda person, ident, name, why: broken.append(ident)
+        voicepreview.after_add = lambda v, job=None: None
+        v = service._use_unchecked("Plankton", "no clean clips of Plankton came through", [R1, R2], plan_,
+                                   lambda *a, **k: said.append(a))
+        assert v.name == "plankton-good" and broken == ["a/broken/b.zip"], (v, broken)
+        pv = plan_["voice"]
+        assert pv["unchecked"] and pv["how"] == "online" and pv["checked"] == "not checked: no clean clips of Plankton came through"
+        assert pv["quality"]["summary"].startswith("Quick: using “Plankton”, a shared voice of Plankton that couldn't be checked") and "about 3 hours" in pv["quality"]["summary"]
+        assert service._use_unchecked("Plankton", "x", [], {}, lambda *a, **k: None) is None
+    finally:
+        (V.download_staged, V.promote, V.get_voice, V.discard_staged, service._remember_person, service._remember_broken,
+         service.display_name, voicepreview.after_add) = saved
+    assert "v = _use_unchecked(person, why, online or [], plan, push, job)" in inspect.getsource(service.no_check)
+    return "rough used and said; wrong, broken and silent never; 4 candidates, v1 last; stops at the first good; all wrong: a plain end with next; no clips: the best one unchecked, said"
+
+
+@check("the one-shot plan says its path before anything starts (the user, 2026-11-10): voice.path download / train / installed, both paths' times (download_s, train_s) so the switch can say the other's, can_download, and total_s for the chosen one; with Train switched on, the download's time is still there one click back")
+def u_oneshot_path():
+    from types import SimpleNamespace
+    from undercover.doubleagent import service
+    from undercover.frontman import ambiguity, oneshot
+    from undercover.frontman import api as fm_api
+
+    class H:
+        def _json(self, o, status=200):
+            self.out = o
+
+        def _error(self, m, status=400):
+            self.out = {"error": m}
+
+    def plan(train):
+        h = H()
+        fm_api._auto_plan(h, "Pink Pony Club by Chappell Roan as Plankton", train)
+        assert "error" not in h.out, h.out
+        return h.out
+    found = [SimpleNamespace(name="Plankton one", repo="a/one", file="one.zip"), SimpleNamespace(name="Plankton two", repo="a/two", file="two.zip")]
+    names = ("installed_for", "online_for", "check_failed", "check_estimate_s", "train_estimate_s", "subject_of")
+    saved = ({k: getattr(service, k) for k in names}, oneshot.cover_eta, ambiguity.recall, ambiguity.choices_for)
+    with isolated_data():
+        try:
+            service.installed_for = lambda person: []
+            service.online_for = lambda person, n=4: list(found)
+            service.check_failed = lambda person: None
+            service.check_estimate_s = lambda person, n: 150.0 * n
+            service.train_estimate_s = lambda person: 10000.0
+            service.subject_of = lambda person, subject=None: None
+            oneshot.cover_eta = lambda voice, song=None: {"low": 60, "high": 120, "song_here": False}
+            ambiguity.recall, ambiguity.choices_for = (lambda key: None), (lambda song: [])
+            o = plan(False)
+            v = o["voice"]
+            assert (v["path"], v["can_download"], v["download_s"], v["train_s"], o["total_s"]) == ("download", True, 420, 10120, 420), (v, o.get("total_s"))
+            found.extend([SimpleNamespace(name=f"Plankton {i}", repo=f"a/{i}", file=f"{i}.zip") for i in (3, 4)])
+            assert plan(False)["voice"]["download_s"] == 420, "4 found: the time counts all 4, not the usual 2 (it stops at the first good)"
+            del found[2:]
+            assert o["cover_s"] == 120, "the cover alone (the voice row's own time is the path's minus it)"
+            o = plan(True)   # Train switched on: it trains, and the switch still says the download's time
+            v = o["voice"]
+            assert (v["path"], v["can_download"], v["download_s"], v["train_s"], o["total_s"]) == ("train", True, 420, 10120, 10120), (v, o.get("total_s"))
+            found.clear()   # nothing to download: it trains, no switch
+            v = (o := plan(False))["voice"]
+            assert (v["path"], v["can_download"], v["download_s"], o["total_s"]) == ("train", False, None, 10120), (v, o.get("total_s"))
+        finally:
+            for k, f in saved[0].items():
+                setattr(service, k, f)
+            oneshot.cover_eta, ambiguity.recall, ambiguity.choices_for = saved[1:]
+    return "download 7 min (train 2.8 h one click away); Train on: 2.8 h, download 7 min back; nothing found: trains, no switch"
+
+
+@check("a duet's second singer who isn't a voice here is found the way the first is (duetdl; the user, 2026-11-10: a duet where neither voice exists): the plan gives the second its own path and times (download or train, the one switch reaching it) and the whole duet's time; the run resolves it with its own plan; with nothing usable the first sings alone, said, with the training as the next step")
+def u_duet_second_download():
+    from types import SimpleNamespace
+    from undercover.doubleagent import service
+    from undercover.frontman import ambiguity, oneshot as OS
+    from undercover.frontman import api as fm_api
+
+    class H:
+        def _json(self, o, status=200):
+            self.out = o
+
+        def _error(self, m, status=400):
+            self.out = {"error": m}
+
+    def plan(train):
+        h = H()
+        fm_api._auto_plan(h, "Pink Pony Club by Chappell Roan as Plankton and Spongebob", train)
+        assert "error" not in h.out, h.out
+        return h.out
+    shared = {"Plankton": [SimpleNamespace(name="Plankton one", repo="a/p1", file="p1.zip")],
+              "Spongebob": [SimpleNamespace(name="Spongebob one", repo="a/s1", file="s1.zip"), SimpleNamespace(name="Spongebob two", repo="a/s2", file="s2.zip")]}
+    names = ("installed_for", "online_for", "check_failed", "check_estimate_s", "train_estimate_s", "subject_of")
+    saved = ({k: getattr(service, k) for k in names}, OS.installed_for, OS.cover_eta, ambiguity.recall, ambiguity.choices_for)
+    with isolated_data():
+        try:
+            service.installed_for = OS.installed_for = lambda person: []
+            service.online_for = lambda person, n=4: list(shared.get(person, []))
+            service.check_failed = lambda person: None
+            service.check_estimate_s = lambda person, n: 150.0 * n
+            service.train_estimate_s = lambda person: 10000.0
+            service.subject_of = lambda person, subject=None: None
+            OS.cover_eta = lambda voice, song=None: {"low": 60, "high": 120, "song_here": False}
+            ambiguity.recall, ambiguity.choices_for = (lambda key: None), (lambda song: [])
+            o = plan(False)
+            d = o["duet"]
+            assert o["person"] == "Plankton" and d["with"] == "Spongebob" and d["voice"] is None and "alone" not in d, o
+            assert (d["path"], d["can_download"], d["download_s"], d["train_s"]) == ("download", True, 420, 10120), d
+            assert o["voice"]["path"] == "download" and o["total_s"] == 150 + 300 + 120, o["total_s"]   # A's 150 s, B's 300 s, one cover
+            o = plan(True)   # the one switch: both trained, the download one click back for each
+            assert (o["voice"]["path"], o["duet"]["path"], o["duet"]["download_s"]) == ("train", "train", 420), o
+            assert o["total_s"] == 10000 + 10000 + 120, o["total_s"]
+            shared["Spongebob"] = []   # nothing of the second online: trained here first, no switch for them
+            d = plan(False)["duet"]
+            assert (d["path"], d["can_download"], d["download_s"]) == ("train", False, None), d
+        finally:
+            for k, f in saved[0].items():
+                setattr(service, k, f)
+            OS.installed_for, OS.cover_eta, ambiguity.recall, ambiguity.choices_for = saved[1:]
+    # the run: the second resolved with its own plan; nothing usable: the first alone, said, and the next step
+    first = SimpleNamespace(name="plankton-one")
+    real = (OS.resolve_voice, OS.subject_of, OS.label_of)
+    pushed = []
+    try:
+        OS.subject_of, OS.label_of = (lambda who, pick=None: None), (lambda name: {"plankton-one": "Plankton", "spongebob-one": "Spongebob"}.get(name, name))
+        seen = {}
+
+        def found(job, who, prefer_train, control, push, pb, choice=None):
+            seen.update(who=who, pb=pb, prefer_train=prefer_train)
+            pb["voice"] = {"how": "online", "checked": "sounds like Spongebob: 0.61"}
+            return SimpleNamespace(name="spongebob-one")
+        OS.resolve_voice = found
+        duet, plan_ = {"with": "Spongebob", "voice": None}, {"duet": {"with": "Spongebob", "train_est_s": 9000}}
+        OS._second_singer(None, duet, True, None, lambda *a, **k: pushed.append(a), plan_, first)
+        assert seen["who"] == "Spongebob" and seen["pb"] is not plan_ and seen["prefer_train"] is True and seen["pb"]["train_est_s"] == 9000
+        assert duet["voice"] == "spongebob-one" and plan_["duet"]["display"] == "Spongebob" and plan_["duet"]["how"] == "online", plan_
+        assert "alone" not in plan_["duet"] and any("Plankton" in str(a) and "Spongebob" in str(a) for a in pushed)
+
+        def nothing(*a, **k):
+            raise service.NothingToUse("x", {"train_s": 9000, "others": cnt[0], "target": "Spongebob"})
+        cnt = [2]
+        OS.resolve_voice = nothing
+        duet, plan_ = {"with": "Spongebob", "voice": None}, {"duet": {"with": "Spongebob"}}
+        OS._second_singer(None, duet, False, None, lambda *a, **k: None, plan_, first)
+        assert duet["voice"] is None and plan_["duet"]["next"]["target"] == "Spongebob"
+        assert plan_["duet"]["alone"] == "None of the 2 shared voices of Spongebob was close enough, so Plankton sings it alone.", plan_
+        cnt[0], plan_ = 1, {"duet": {"with": "Spongebob"}}
+        OS._second_singer(None, {"with": "Spongebob", "voice": None}, False, None, lambda *a, **k: None, plan_, first)
+        assert plan_["duet"]["alone"] == "The one shared voice of Spongebob wasn't close enough, so Plankton sings it alone.", plan_
+
+        def cant(*a, **k):
+            e = OS.ModelError("Couldn't check any voice of Spongebob: no clean clips of Spongebob came through. Add clips ...")
+            e.why = "no clean clips of Spongebob came through"
+            raise e
+        OS.resolve_voice = cant
+        duet, plan_ = {"with": "Spongebob", "voice": None}, {"duet": {"with": "Spongebob"}}
+        OS._second_singer(None, duet, False, None, lambda *a, **k: None, plan_, first)
+        assert duet["voice"] is None and plan_["duet"]["alone"] == ("Spongebob couldn't be made this time: no clean clips of "
+                                                                     "Spongebob came through. Plankton sings it alone."), plan_
+        assert "e.why = why" in inspect_src(service.no_check) and "or pick Train a new voice" not in inspect_src(service)
+    finally:
+        OS.resolve_voice, OS.subject_of, OS.label_of = real
+    run = inspect_src(OS.run)
+    assert "_second_singer(job, duet, prefer_train, control, push, plan, v)" in run and run.index("_second_singer(job") < run.index("# 3. settings + cover")
+    assert 'plan["duet"].setdefault("alone", duet_alone(' in run, "the second's own reason is written over"
+    return "plan: the second's own path and times, the whole duet's time, one switch for both; run: found with its own plan; nothing usable: the first alone, said, with next"
+
+
 @check("a one-shot asks which voice when downloaded voices match (smallfix3, 'Ask me each time'): use one now / check against real clips / train a better one, each with its time; /api/auto takes voice_choice and does exactly that; candidate ids listed once; the check's own countdown")
 def u_voice_ask():
     import inspect
@@ -4510,7 +4753,7 @@ def u_voice_ask():
         ambiguity.recall = lambda *a, **k: None
         ambiguity.choices_for = lambda *a, **k: []
         service.installed_for = lambda person: vs
-        service.online_for = lambda person, n: [type("R", (), {"name": "plankton-spongebob"})()]
+        service.online_for = lambda person, n=4: [type("R", (), {"name": "plankton-spongebob"})()]
         service.subject_of = lambda *a, **k: None
 
         class H:
@@ -6542,7 +6785,7 @@ def u_rcfix7():
     assert 'out["train_s"] = round(service.train_estimate_s(person) + oneshot.cover_eta("", here)["high"])' in inspect.getsource(FA._auto_plan)
     assert "if (p.train_s != null) return etaWords({ low: p.train_s, high: p.train_s });" in (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
     run = inspect.getsource(oneshot.run)
-    assert 'trains = prefer_train or voice_choice == "train" or not (n or online_for(person, 2))' in run
+    assert 'trains = switch or voice_choice == "train" or not (n or online)' in run
     assert 'job.after_eta_s = plan.get("cover_s", 60.0) + 60.0' in run
     # the job's countdown during the song step: past runs say a voice step takes 5 min (quick checks); this one-shot's
     # own estimate says 2 hours of training, and that's what the countdown carries
@@ -6931,7 +7174,7 @@ def u_rcpreview():
     assert 'if os.environ.get("UNDERCOVER_NO_BACKFILL"):' in st and "jobs.JOBS.pop(j.id, None)" in st
     assert '"UNDERCOVER_NO_BACKFILL": "1"' in inspect.getsource(sys.modules[__name__])
     assert 'pack["ready"] = _pack_ready(' in inspect.getsource(VP.key) and "bool(pack_ready(" in inspect.getsource(VP._pack_ready) and "wait=20.0)" in inspect.getsource(srv.Handler._voice_upload)
-    assert 'out["check_s"] = round(service.check_estimate_s(person, len(cands))' in inspect.getsource(FA._auto_plan)
+    assert 'out["check_s"] = round(service.check_estimate_s(person, n_est)' in inspect.getsource(FA._auto_plan)
     page = {f: (web / f).read_text(encoding="utf-8") for f in ("app.js", "oneshot.js", "speakeasy.js", "doubleagent.js")}
     assert "const chk = p.check_s != null ? etaWords" in page["oneshot.js"]
     # the ▶: one player, in the five lists, never picking the card it sits on
@@ -7029,12 +7272,13 @@ def u_rcpolish1():
     assert 'failed = None if prefer_train or choice == "check" or community else check_failed(person)' in rv
     # never a training nobody asked for (rc-fix2): without the plan's "train", a held failure stops the job and says so
     fl = rv[rv.index("failed = None if prefer_train"):]
-    assert fl.index("if failed:\n        raise ModelError(") < fl.index("online = [] if prefer_train else online_for(person, 2)") and "_remember_failed(person, None)" in rv
+    assert fl.index("if failed:") < fl.index("return no_check(person, failed, [], plan, push, online=online_for(person), job=job, remember=False)") \
+        < fl.index("online = [] if prefer_train else online_for(person)") and "_remember_failed(person, None)" in rv   # (unchecked, said: oneshotfast)
     assert rv.index('if choice == "train":\n        prefer_train = True') < rv.index("failed = None if prefer_train")
     assert 'voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined' in page
-    assert "_remember_failed(person, why, proj)" in inspect.getsource(service.no_check) and rv.count("community, plan, push, proj)") == 2
+    assert "_remember_failed(person, why, proj)" in inspect.getsource(service.no_check) and rv.count("community, plan, push, proj, online=online, job=job)") == 1 and rv.count("community, plan, push, proj,\n                            online=online, job=job)") == 1
     ap = inspect.getsource(FA._auto_plan)
-    assert 'online = [] if prefer_train or (failed and not inst) else service.online_for(person, 2)' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
+    assert 'found = service.online_for(person)' in ap and '"unchecked": failed' in ap and 'online = [] if prefer_train else found' in ap and '"after_failed": failed' in ap and "failed=failed)" in ap
     assert "if (v.after_failed)" in page
     # 4. left out for a reason: stays out, the reason shown; a training short of voice tops up only from the rest
     S = lambda note: types.SimpleNamespace(note=note)
@@ -8468,7 +8712,7 @@ def u_paused():
             import inspect
             from undercover.frontman import oneshot
             src = inspect.getsource(oneshot.run)
-            assert 'spec["song_url"]' in src and 'spec["prefer_train"] = True' in src
+            assert 'spec["song_url"]' in src and 'spec["prefer_train"], spec["voice_choice"] = True, "train"' in src
         finally:
             worklist.PAUSABLE.discard("zz-smoke")
             jobs.PORT, worklist._STATE = old_port, old_state
@@ -10716,11 +10960,27 @@ def u_duets():
                      "Michael Jackson and Barry White duet"):
             assert OS.split_duet(text) == {"person": "Michael Jackson", "with": "Barry White", "voice": "barry-white-uc"}, text
         assert OS.split_duet("Michael Jackson and Prince") == {"person": "Michael Jackson", "with": "Prince", "voice": None}
-        assert OS.split_duet("Simon and Garfunkel") is None and OS.split_duet("Hall and Oates") is None
-        # neither here: two singers only as two full names, never a band's ("the ...", a list with commas, one-word names)
-        assert OS.split_duet("Daryl Hall and John Oates") == {"person": "Daryl Hall", "with": "John Oates", "voice": None}
-        for band in ("Glenn Miller and His Orchestra", "Tom Petty and the Heartbreakers", "Peter, Paul and Mary", "Earth, Wind and Fire", "Sly and the Family Stone", "Mumford & Sons"):
-            assert OS.split_duet(band) is None, band
+        assert OS.split_duet("Simon and Garfunkel") is None and OS.split_duet("Simon and Garfunkel", by_only=True) is None
+        # after "as", neither here: always two singers (user 2026-11-10, "Pink Pony Club as Plankton and Spongebob" trained
+        # one voice of both), one-word names too; a list with commas stays one act (a duet is two)
+        assert OS.split_duet("Plankton and Spongebob") == {"person": "Plankton", "with": "Spongebob", "voice": None}
+        assert OS.split_duet("Hall and Oates") == {"person": "Hall", "with": "Oates", "voice": None}
+        assert OS.split_duet("Tom Petty and the Heartbreakers") == {"person": "Tom Petty", "with": "the Heartbreakers", "voice": None}
+        assert OS.split_duet("Peter, Paul and Mary") is None and OS.split_duet("Earth, Wind and Fire") is None
+        # "<song> by <name>" (no "as"): may be the artist, so two singers only as two full names, never a band's
+        assert OS.split_duet("Daryl Hall and John Oates", by_only=True) == {"person": "Daryl Hall", "with": "John Oates", "voice": None}
+        for band in ("Hall and Oates", "Glenn Miller and His Orchestra", "Tom Petty and the Heartbreakers", "Peter, Paul and Mary", "Earth, Wind and Fire", "Sly and the Family Stone", "Mumford & Sons"):
+            assert OS.split_duet(band, by_only=True) is None, band
+        assert OS.split_duet("Elvis with reverb") is None and OS.split_duet("Michael Jackson with Prince")["with"] == "Prince"
+        assert OS.split_duet("Simon & Garfunkel") is None   # "&" read as "and" for the whole name
+        # the whole name one voice by its display name (any case, "&" as "and"): that voice, not two singers
+        pas = SimpleNamespace(name="pas-v2", display="Plankton And SpongeBob", extra={})
+        OS.installed_for = lambda p: [pas] if "sponge" in p.lower() and "plankton" in p.lower() else []
+        assert OS.split_duet("Plankton and Spongebob") is None and OS.split_duet("Plankton & Spongebob") is None
+        # a voice that answers to the first name too ("plankton-spongebob") is never the second singer's
+        both = SimpleNamespace(name="plankton-spongebob", display="Plankton (SpongeBob)", extra={})
+        OS.installed_for = lambda p: {"plankton": [SimpleNamespace(name="plankton-uc"), both], "spongebob": [both]}.get(p.lower(), [])
+        assert OS.split_duet("Plankton and Spongebob") == {"person": "Plankton", "with": "Spongebob", "voice": None}
         assert OS.split_duet("Michael Jackson") is None and OS.split_duet("Michael Jackson and Michael Jackson") is None
     finally:
         OS.installed_for = real_inst
@@ -11257,8 +11517,15 @@ def u_duet_oneshot_names():
             assert "alone" not in p["duet"] and "“by Barry White and Michael Jackson”" in p["note"], p
             assert "“Hold On by Barry White and Michael Jackson as <voice>”" in p["note"], p["note"]
             q = plan_of("Hold On as Barry White and Prince")
-            assert q["duet"]["voice"] is None and q["duet"]["alone"] == ("Prince isn't one of your voices yet, so Barry White sings it alone. "
-                                                                           "Get their voice in DoubleAgent, then ask again."), q
+            # (duetdl) a second singer who isn't here is found like the first: nothing shared online, so trained here first
+            assert q["duet"]["voice"] is None and "alone" not in q["duet"] and q["duet"]["path"] == "train" and not q["duet"]["can_download"], q
+            vs.update({"plankton-uc": "Plankton", "spongebob-uc": "Spongebob"})   # both here: a duet of the two
+            d = plan_of("Pink Pony Club as Plankton and Spongebob")
+            assert d["person"] == "Plankton" and d["voice"]["name"] == "plankton-uc" and d["duet"]["voice"] == "spongebob-uc", d
+            assert "alone" not in d["duet"], d
+            vs["plankton-and-spongebob-uc"] = "Plankton and Spongebob"   # a voice of that whole name: that one voice
+            w = plan_of("Pink Pony Club as Plankton and Spongebob")
+            assert w["person"] == "Plankton and Spongebob" and w["voice"]["name"] == "plankton-and-spongebob-uc" and "duet" not in w, w
     finally:
         service.installed_for, OS.installed_for, service.voice_quality, V.get_voice, A.choices_for, A.recall, service.online_for = keep
     # the page: the plan's rows, the voice step and the done line, run in headless Chrome
@@ -11298,8 +11565,16 @@ want("done, same voice", doneLine({song: {title: "x"}, voice: {...bw, name: "mic
     try:
         with isolated_data():
             p = plan_of(ex)
+            r = plan_of("Pink Pony Club as Plankton and Spongebob")
+            g = plan_of("Rich Girl by Daryl Hall and John Oates")
         assert p["person"] == "Barry White" and p["artist"] == "Adele" and p["voice"]["how"] == "train" and p["voice"]["display"] == "Barry White", p
-        assert p["duet"]["with"] == "Michael Jackson" and p["duet"]["alone"].startswith("Michael Jackson isn't one of your voices yet, so Barry White sings it alone."), p
+        assert p["duet"]["with"] == "Michael Jackson" and p["duet"]["path"] == "train" and "alone" not in p["duet"], p
+        # the user's sentence on a new install: a duet of two singers, which comes first said before anything starts
+        assert r["person"] == "Plankton" and r["voice"]["how"] == "train" and r["voice"]["display"] == "Plankton", r
+        assert r["duet"]["with"] == "Spongebob" and r["duet"]["voice"] is None, r
+        assert r["duet"]["path"] == "train" and "alone" not in r["duet"], r   # (duetdl: both made, each its own way)
+        # "<song> by <artist>" with no "as" is untouched: the song by its artist, the voice question said as before
+        assert g["song"] == "Rich Girl" and g["artist"] is None and "I read “by Daryl Hall and John Oates” as the voice." in g["note"], g
     finally:
         service.installed_for, OS.installed_for, service.online_for, service.check_failed, service.subject_of, A.settle, A.choices_for, A.recall = keep
     return "the cover's own key; both names in the say line; the alone line; a duet of two new voices; " + (
@@ -11762,7 +12037,7 @@ def u_characters():
         assert not q["ok"] and len(q["problems"]) == 2, q
         # Train a new voice ticked with a trained voice there: it's used, said plainly, Improve offered (not trained over)
         n = service.train_note(get_voice(w.name), {"ok": True, "problems": []})
-        assert n["ok"] and "doesn't train over it" in n["kept"] and n["action"] == {"kind": "improve", "target": w.name}, n
+        assert n["ok"] and "uses it rather than training over it" in n["kept"] and n["action"] == {"kind": "improve", "target": w.name}, n
         assert service.voice_quality(get_voice(_fake_voice("zz-dl", "https://x/y").name))["ok"]   # not trained here: not judged
     # the subject, in plain words, from what the search finds (subject.py), and the user's picks over it
     from undercover.doubleagent import subject as SJ
@@ -14817,6 +15092,45 @@ def u_first_walk():
     drawPlan(planned); const sampleLine = $("#os-plan").textContent;
     drawPlan({ ...planned, from_library: undefined, person: "Some One", voice: { how: "installed", name: "some-one-uc", display: "Some One", trained: true, quality: { ok: true, problems: [] } } });
     const trainedLine = $("#os-plan").textContent;
+    // download first (the brief oneshot-download; BackEnd's voice.path / can_download / download_s / train_s / total_s): the voice row
+    // says its path and time, a basic switch offers training instead, nothing to download offers tonight, a voice of yours offers nothing
+    const dl = { ...planned, from_library: undefined, person: "Peter Griffin", total_s: 240, cover_s: 120,
+      voice: { how: "check", path: "download", can_download: true, download_s: 240, train_s: 9000, candidates: ["pg-1"] } };
+    OS.train = false; drawPlan(dl);
+    const dlText = $("#os-plan").textContent, sw = $("#os-switch");
+    ok(`download first: the row and the switch (${dlText.slice(0, 160)})`, /Peter Griffin, a voice shared online, downloaded first · about 2 min/.test(dlText) && /Time\s*about 4 min/i.test(dlText.replace(/TIME/, "Time"))
+       && !!sw && !sw.closest("[data-deep]") && /Train my own voice instead/.test(sw.textContent) && /About 2½ hours\. A voice you train here is yours to improve\./.test(sw.textContent)
+       && $("#os-go").textContent === "Make it · about 4 min");
+    ok("Set it up yourself keeps the card's gap under a plan", getComputedStyle($(".os-line > .os-else")).marginTop === "12px");
+    const wasStore = store.get("uc-os-train", null), realPreview = window.previewPlan;
+    window.previewPlan = async () => null;   // (no API here: the redraw is the next drawPlan)
+    sw.click();
+    ok("the switch flips and is remembered in this browser", OS.train === true && store.get("uc-os-train", null) === true);
+    drawPlan({ ...dl, total_s: 9000, voice: { ...dl.voice, path: "train" } });
+    ok(`switched on: trained first, the download's time offered back (${$("#os-switch")?.textContent.trim().slice(0, 80)})`, /a new Peter Griffin voice, trained here first/.test($("#os-plan").textContent)
+       && $("#os-train").getAttribute("aria-checked") === "true" && /Off: download one, about 4 min in all\./.test($("#os-switch").textContent) && /^Train a voice, then make it · about 2½ hours$/.test($("#os-go").textContent));
+    window.previewPlan = realPreview; OS.train = false; store.set("uc-os-train", wasStore);
+    drawPlan({ ...dl, total_s: 9000, voice: { how: "train", path: "train", can_download: false, download_s: null, train_s: 9000 } });
+    ok("nothing to download: no switch, Train it tonight instead", !$("#os-switch") && /Nobody has shared a voice of Peter Griffin yet/.test($("#os-plan").textContent) && !!$("#os-tonight"));
+    drawPlan({ ...planned, voice: { ...planned.voice, path: "installed", can_download: false } });
+    ok("a voice of yours: no switch, no tonight line", !$("#os-switch") && !$("#os-tonight"));
+    drawPlan({ ...dl, voice: { ...dl.voice, unchecked: "the clips <b>found</b> couldn't be compared" } });
+    const unchecked = $("#os-plan .os-plan-grid").textContent;
+    ok(`a shared voice used without a check says so, the reason in Deep and as text (${unchecked.slice(0, 120)})`, /Peter Griffin, a voice shared online and untested, downloaded first · about 2 min/.test(unchecked)
+       && !!$$("#os-plan [data-deep]").find(e => /<b>found<\/b> couldn't be compared/.test(e.textContent)) && !$("#os-plan .os-plan-grid b + b, #os-plan [data-deep] b:not(:first-child)")?.textContent?.includes("found"));
+    // a duet (duetdl): each singer's row has its path and time; one switch names who has a choice; its line is the whole time flipped
+    const lois = { with: "Lois Griffin", display: "Lois Griffin", path: "download", can_download: true, download_s: 240, train_s: 9000 };
+    OS.train = false; drawPlan({ ...dl, total_s: 360, duet: lois });
+    const both = $("#os-plan").textContent;
+    ok(`a duet, both downloaded: each row, one switch for both (${both.slice(0, 200)})`, /With\s*Lois Griffin, a voice shared online, downloaded first · about 2 min, taking turns/i.test(both)
+       && $("#os-train-l")?.textContent === "Train my own voices instead" && /About 5 hours\. Voices you train here are yours to improve\./.test($("#os-train-say").textContent)
+       && $("#os-go").textContent === "Make it · about 6 min");
+    drawPlan({ ...planned, from_library: undefined, total_s: 9000 + 72 - 120, cover_s: 120, duet: { ...lois, path: "train", can_download: false, download_s: null } });
+    ok(`a duet, your voice and a second singer to train: no switch, the button trains (${$("#os-go").textContent})`, !$("#os-switch") && !$("#os-tonight")
+       && /a new Lois Griffin voice, trained here first/.test($("#os-plan").textContent) && /^Train a voice, then make it/.test($("#os-go").textContent));
+    drawPlan({ ...planned, from_library: undefined, total_s: 312, cover_s: 72, duet: lois });
+    ok(`a duet, your voice and a second singer to download: the switch names them (${$("#os-train-l")?.textContent})`, $("#os-train-l")?.textContent === "Train my own Lois Griffin instead"
+       && $("#os-go").textContent === "Make it · about 5 min");
     ok(`F7 the sample song and the demo voice (${sampleLine.slice(0, 140)})`, /Hold On, a 46-second excerpt: the sample song that comes with UnderCover/.test(sampleLine)
        && /Agent Smoke, the demo voice/.test(sampleLine) && !/album version|your voice/.test(sampleLine));
     ok(`F7 a voice trained here is said so once (${trainedLine.slice(0, 140)})`, (trainedLine.match(/trained (here|in UnderCover)/g) || []).length === 1);
@@ -14937,6 +15251,15 @@ def u_token_ratios():
     assert "& .cats { flex-wrap: wrap; }" in look and "& .cats { flex-wrap: nowrap; overflow-x: auto;" not in look
     assert "& .hbtns .icon-btn, & #se-clear { min-width: 44px; }" in look and "& .se-tags-hint > summary { padding-block: 11px; }" in look
     assert "& :is(.check, .toggle, .se-toggle):has(> input[type=checkbox]) { min-height: 44px; }" in look
+    # download first (the brief oneshot-download): Deep Cover's checkbox is gone; a duet's switch says "instead"; shared voices that
+    # don't hold up end the job asking, in ExteriorDesign's words, the job's own message in Deep; it never trains by itself
+    osj = (web / "oneshot.js").read_text(encoding="utf-8")
+    assert 'id="os-train-row"' not in ix and '$("#os-train").checked' not in osj and "prefer_train: OS.train && trainOffered(last.plan)," in osj
+    assert "`Train my own ${a ? who : who2} instead`" in osj and "Train my own voices instead" in osj and " too`" not in osj
+    assert "No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online." in osj
+    assert '<p class="meta" data-deep>${esc(said)}</p>' in osj and 'prefer_train: true, choice: OS.choice' in osj
+    # a duet's second singer not found (duetdl): the first sang it alone, and the done card offers their training; it never trains by itself
+    assert "const dn = plan.duet?.next;" in osj and 'id="os-duet-now"' in osj and "queueTonight(dn.target, e.currentTarget)" in osj and '${esc(dn.target || "them")}' in osj
     # the RC sign-off: Shape it's small controls pressed through hit areas (32 on the PC, 44 on a phone), its choices 32/44 tall, a
     # disabled Keep on the panel's tone, Low profile's opener 32 wide between its neighbours
     app_css = (web / "app.css").read_text(encoding="utf-8")
@@ -19005,7 +19328,7 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage,
+    for fn in (u_imports, u_checks_decorated, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,

@@ -97,6 +97,7 @@ a { color: inherit; }
 .os-line > #os-plan { margin: 0; }
 .os-line > #os-plan:has(.os-plan-grid, .os-oct, .os-versions, .os-pick, div) { flex-basis: 100%; }
 .os-line > .os-else { margin: 0; }
+.os-line > #os-plan:has(.os-plan-grid) + .os-else { margin-top: 12px; }   /* the card's, not the switch's third line (ExteriorDesign) */
 .build { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; }
 .build .setup .panel, .build details.adv, .build .go, .build #preview { background: var(--panel-2); }
 .build-h b { font-size: 15px; }
@@ -800,8 +801,13 @@ mark.sf-mark { background: color-mix(in srgb, var(--accent) 28%, transparent); c
   background: color-mix(in srgb, var(--warn) 10%, var(--panel-2)); border-left: 3px solid var(--warn); font-size: 13.5px; }
 .os-quality b { color: var(--warn); }
 /* the train box in the basic view: a quiet toggle beside the examples */
-#os-train-row { font-size: 13.5px; font-weight: 500; color: var(--muted); white-space: nowrap; }
-#os-train-row input:checked + span { color: var(--fg); }
+/* the one-shot's path (download first; train by choice): a switch under the plan, above a hairline; the whole row presses it */
+.os-switch { display: flex; gap: 12px; align-items: flex-start; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); cursor: pointer; }
+.os-switch .switch { margin-top: 1px; }
+.os-switch > span { display: grid; gap: 2px; min-width: 0; font-size: 13.5px; color: var(--fg); }
+.os-switch > span b { font-weight: 600; }
+.os-tonight, .os-next { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.os-next .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 /* yt-dlp's "Update by itself" (System room, Deep Cover) under the row's words */
 .sys .check { margin-top: 8px; font-size: 13.5px; color: var(--muted); }
 .sys .check input { width: 15px; height: 15px; margin-top: 2px; }

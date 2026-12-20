@@ -46,7 +46,11 @@ is plain first.
 | SafeHouse | | everything: lists, renames, exports, deletes, moves, backs up |
 
 FrontMan's one-shot asks DoubleAgent for "a good voice of X" (`doubleagent.service.resolve_voice`): a voice trained
-here, else a community voice that passes a measured check against real clips of the person, else a new training.
+here, else the closest community voice that a measured check against real clips of the person finds usable (up to 4,
+v1 models after v2 ones, stopping at the first good one), else a new training. A first cover comes from a download in
+minutes rather than a training in hours: the plan says the path and both paths' times before anything starts, and a
+training starts only when nothing was found or the user asked (Train). When every voice found is the wrong person or
+broken, the job ends plainly with the training as the next step (`next`), never hours started unasked.
 Pause / Resume and the overnight queue are suite-level (`core/worklist.py`). Every voice gets a preview line, "Go
 undercover as <name>.", rendered by SpeakEasy as the last step of whatever made or changed it (`core/voicepreview.py`).
 
@@ -551,16 +555,20 @@ stitched by the plan.
   no strip, because only the engine can find a plan. A way that isn't ready is hidden (`lines`; I'll choose isn't on the
   page until its editor is built). With one way shown, the box says it as a sentence ("They take turns.") instead of a
   lone button.
-- **In the one-shot** (`oneshot.split_duet`): "<song> as A and B" is two singers when one of them is a voice here, or
-  when neither is but both are full names (a band's name, such as "Hall and Oates" or "Tom Petty and the Heartbreakers",
-  stays one). The plan, the voice step and the done line name both, and the done line's key is the cover's own (the fit
-  for two). A second singer who isn't a voice here is said before anything starts.
+- **In the one-shot** (`oneshot.split_duet`): after "as", "A and B" (or "A & B") is always two singers, never one voice
+  trained from clips of two people. The one exception is a whole name that is already one voice here (by its name or
+  display name). A list with commas stays one act. "<song> by A and B" with no "as" (the name may be the song's artist)
+  and "A with B" split only when one is a voice here, or when neither is but both are full names. The plan, the voice
+  step and the done line name both, and the done line's key is the cover's own (the fit for two). A second singer who
+  isn't a voice here is found the way the first is (`oneshot._second_singer`, its own plan: a shared voice downloaded
+  and checked, or trained when nothing's found or Train is on), and the plan gives it its own path and times. With
+  nothing usable for it, the first sings alone, said, with the second's training as the next step.
 
 A song sung as a duet already (`separate.lead_missing`: the split finds no lead line) is sung by one voice, and the
 notes say why; a duet's two singers take turns on its whole vocal instead, backing and all. The cover's
 options take `duet_voice` (an installed voice that isn't the lead), `duet_way`, `duet_backing`, `duet_octave` (-2 to 2) and a plan in
 `duets.check_plan`'s shape, all checked in `frontman/api._duet_options`. The one-shot reads "<song> as A and B" (also
-"with", "&", "a duet of ...") when the second singer is a voice here (`oneshot.split_duet`).
+"with", "&", "a duet of ...") as two singers, as above (`oneshot.split_duet`).
 
 ### Edit list
 
@@ -620,7 +628,9 @@ A community voice found for a one-shot is checked before it is used (`doubleagen
 other people in clips of the target (interviewers, hosts; the bundled Readers when the clips have none) are converted
 with the model, shifted by whole octaves toward the target's pitch, and their voice prints are compared with the
 target's real voice. The other speakers' own similarity is the baseline. Verdicts: good from 0.45, weak from 0.30, bad
-below, with a bootstrap lower bound because few phrases leave a wide interval. A voice that fails never joins the
+below, with a bootstrap lower bound because few phrases leave a wide interval. A one-shot uses a good voice first, then
+a weak one, then a rough one (`voicecheck.usable`: bad but from 0.15 and 0.10 over the baseline; on singing from 0.10
+and holding the melody), each said plainly; wrong-person checks sit near 0 and are never used. A voice that fails never joins the
 voices. What a check works out from the test alone (each phrase's pitch, voice print and HuBERT features, the person's
 pitch range from their clips) is kept by the phrases' samples and the clips' files, so a training's saves and a
 one-shot's candidates pay for it once. The subject of a request is read from what a search finds (`doubleagent/subject.py`): a real person gets

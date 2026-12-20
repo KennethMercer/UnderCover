@@ -2,7 +2,8 @@
 // One-shot covers ("cover of X by Y") and songs from YouTube. Uses helpers from app.js
 // ($, $$, esc, api, showError, store, fmtTime, fmtSecs, S, renderSong, refreshEstimate, loadVoices, showResult, loadHistory).
 
-const OS = { es: null, job: null, timer: null, t0: 0, planSeq: 0, planTimer: null, last: null, vchoice: null };
+const OS = { es: null, job: null, timer: null, t0: 0, planSeq: 0, planTimer: null, last: null, vchoice: null,
+             train: !!store.get("uc-os-train", false) };   // "Train my own voice instead": remembered in this browser (the brief oneshot-download)
 // the first time a real person's voice is about to be made, one calm line (consult 6: PERSON_WARN in app.js): here on the plan when it will train
 
 // ------------------------------------------------------------ plan preview (no downloads)
@@ -86,25 +87,45 @@ function voiceLine(v, p) {
   if (!v) return "";
   // (a voice trained here says so in the line, so its name doesn't say it again to a screen reader; the demo voice isn't yours)
   if (v.how === "installed") return `<b>${vname(v.name, !v.trained)}</b>, ${v.demo ? "the demo voice" : `your voice${v.trained ? ", trained here" : ""}`}`;
+  const line = pathLine(v, who, p);
+  if (line) return line;
   if (v.how === "check") return `${a} ${who} voice from the community, checked against real clips first<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b>; none close enough trains one (~2 GB while training)</span>`;
   // the last check couldn't be done on these clips (rc-polish1): what works instead, not the same check again
   if (v.after_failed) return `a new <b>${who}</b> voice is trained first: the last check couldn't be done (${esc(v.after_failed)}). Adding clips of ${who} in DoubleAgent lets it check again`;
   return `none yet: a new <b>${who}</b> voice is trained first<span class="meta" data-deep> (~2 GB while training)</span>`;
 }
+// Download first (the user, 2026-11-10: hours of training is too much for a first track): a singer's path and its own time, from
+// BackEnd's path, download_s / train_s (plan.voice, or plan.duet for a second singer who isn't a voice here); "" without them, so a
+// server without the fields reads as before. The row's own time leaves out the cover (cover_s); the Time row has the whole.
+// who: already escaped.
+function pathLine(v, who, p) {
+  const own = (s, none) => { const t = s != null && p?.cover_s != null ? Math.max(0, s - p.cover_s) : s; return `<span class="meta"> · ${t != null ? etaWords({ low: t, high: t }) : none}</span>`; };
+  const cands = v.candidates?.length ? `<span class="meta" data-deep> · candidates: <b>${v.candidates.map(esc).join("</b> or <b>")}</b></span>` : "";
+  // (the last check couldn't be done on these clips: the best shared voice, untested; why in Deep: BackEnd's unchecked)
+  if (v.path === "download" && v.unchecked) return `<b>${who}</b>, a voice shared online and untested, downloaded first${own(v.download_s, "a few minutes")}<span class="meta" data-deep> (${esc(v.unchecked)})</span>${cands}`;
+  if (v.path === "download") return `<b>${who}</b>, a voice shared online, downloaded first${own(v.download_s, "a few minutes")}${cands}`;
+  if (v.path === "train" && !v.after_failed) return `a new <b>${who}</b> voice, trained here first${own(v.train_s, "a few hours")}<span class="meta" data-deep> (~2 GB while training)</span>`;
+  return "";
+}
 // A duet ("Hold On as A and B", 1.2): two voices taking turns, named wherever the one voice is (Internal Affairs D1: the
 // plan, the voice step and the done line named only the first). duet.alone: one voice sings it after all, said as a line.
-const twoVoices = p => !!(p?.duet?.voice && !p.duet.alone && p.duet.voice !== p.voice?.name);
+const twoVoices = p => !!(p?.duet && !p.duet.alone && (p.duet.path || (p.duet.voice && p.duet.voice !== p.voice?.name)));   // (path: a second singer to get, duetdl)
 const duetWith = p => p.duet.display || p.duet.with;
 function voiceRows(p) {
   if (!twoVoices(p)) return `<span class="k">Voice</span><span>${voiceLine(p.voice, p)}</span>`;
-  if (p.voice?.how === "installed" && !p.voice_ask)
+  if (p.voice?.how === "installed" && !p.voice_ask && !p.duet.path)
     return `<span class="k">Voices</span><span><b>${vname(p.voice.name)}</b> &amp; <b>${esc(duetWith(p))}</b>, taking turns</span>`;
-  return `<span class="k">Voice</span><span>${voiceLine(p.voice, p)}</span><span class="k">With</span><span><b>${esc(duetWith(p))}</b>, taking turns</span>`;
+  const withLine = (p.duet.path && pathLine(p.duet, esc(duetWith(p)), p)) || `<b>${esc(duetWith(p))}</b>`;
+  return `<span class="k">Voice</span><span>${voiceLine(p.voice, p)}</span><span class="k">With</span><span>${withLine}, taking turns</span>`;
 }
 // how the plan goes: "train" (a voice first), "check" (community voices first), "installed" (a voice of yours), or "" (no plan, or a pick missing)
 function planPath(p) {
   if (!p) return "";
   if (p.voice_ask) { const c = pickedVoice(p); return !c ? "" : c.choice === "train" ? "train" : c.choice === "check" ? "check" : "installed"; }
+  if (p.voice?.path || p.duet?.path) {   // (download first: "check" is the download's word here; a duet goes by the slower singer)
+    const ways = [p.voice?.path || p.voice?.how, twoVoices(p) ? p.duet.path : null];
+    return ways.includes("train") ? "train" : ways.includes("download") ? "check" : "installed";
+  }
   return p.voice?.how || "";
 }
 // the button says what one press does, with its time inside (consult 2: no second press, no sentence with a semicolon)
@@ -117,6 +138,7 @@ function syncGo(p) {
 }
 function planTime(p) {
   if (p.voice_ask) { const c = pickedVoice(p); return c ? etaWords(c.eta_s) : "depends on your pick"; }
+  if (p.total_s != null && (firstToGet(p) || secondToGet(p))) return etaWords({ low: p.total_s, high: p.total_s });   // the chosen path's whole time (a duet: both)
   const eta = p.eta_s;   // an installed voice: the server's own range, in seconds
   if (eta && p.voice?.how === "installed") {
     const lo = Math.max(1, Math.round(eta.low / 60)), hi = Math.round(eta.high / 60);
@@ -154,7 +176,7 @@ function renderChoices(p) {
   });
 }
 const PLAN_IDLE = "Name a song and a voice, and UnderCover does the rest.";   // the card's line with nothing typed
-function planKey() { return $("#os-text").value.trim() + "|" + $("#os-train").checked + "|" + (OS.subject || ""); }
+function planKey() { return $("#os-text").value.trim() + "|" + OS.train + "|" + (OS.subject || ""); }
 function resetGo() { syncGo(OS.last?.plan && OS.last.key === planKey() ? OS.last.plan : null); }   // the button follows the plan in hand, else it's plain "Make it"
 async function previewPlan() {
   const text = $("#os-text").value.trim();
@@ -162,7 +184,7 @@ async function previewPlan() {
   const key = planKey();
   if (!text) { $("#os-plan").textContent = PLAN_IDLE; syncGo(null); return; }
   try {
-    const p = await api(`/api/auto/plan?text=${encodeURIComponent(text)}&train=${$("#os-train").checked ? 1 : 0}${OS.subject ? "&subject=" + encodeURIComponent(OS.subject) : ""}`);
+    const p = await api(`/api/auto/plan?text=${encodeURIComponent(text)}&train=${OS.train ? 1 : 0}${OS.subject ? "&subject=" + encodeURIComponent(OS.subject) : ""}`);
     if (seq !== OS.planSeq) return;
     OS.last = { key, plan: p };
     if (!p.voice_ask || !p.voice_choices.some(c => c.choice === OS.vchoice)) OS.vchoice = null;   // a pick that's no longer offered lapses
@@ -174,7 +196,6 @@ async function previewPlan() {
 }
 // the plan card from a plan (again on a pick, from the plan already in hand: no new request, so "pick one below" is gone at once)
 function drawPlan(p) {
-  if (p.train_s != null && $("#os-train-eta")) $("#os-train-eta").textContent = ` · ${etaWords({ low: p.train_s, high: p.train_s })}`;   // (one number: the plan's, rc-eta)
   // three plain lines (consult 2): the song, the voice, the time. No emoji, no branch list; the branches are Deep Cover's.
   const lib = p.from_library, secs = Math.round(+lib?.seconds || 0);   // the sample song: what it is, not "the album version"
   const songLine = lib ? `<b>${esc(lib.title || p.song_query)}</b>, ${secs ? `a ${secs}-second excerpt` : "an excerpt"}: the sample song that comes with UnderCover`
@@ -182,16 +203,55 @@ function drawPlan(p) {
     : `<b>${esc(p.song_query)}</b>, the album version`;
   const hint = p.note ? `<p class="meta">${esc(p.note)}</p>` : "";   // "<song> by <name>": which of the two it was read as
   const warn = planPath(p) === "train" && !personWarned() ? `<p class="meta" id="os-warn">${PERSON_WARN}</p>` : "";
-  $("#os-plan").innerHTML = `<div class="os-plan-grid"><span class="k">Song</span><span>${songLine}</span>${voiceRows(p)}<span class="k">Time</span><span>${planTime(p)}</span></div>${hint}${p.duet?.alone ? `<p class="meta">${esc(p.duet.alone)}</p>` : ""}${subjectHtml(p)}${voiceAskHtml(p)}${p.voice_ask ? "" : qualityHtml(p.voice)}${warn}`;
-  bindQuality(); bindSubject(); bindVoiceAsk();
+  $("#os-plan").innerHTML = `<div class="os-plan-grid"><span class="k">Song</span><span>${songLine}</span>${voiceRows(p)}<span class="k">Time</span><span>${planTime(p)}</span></div>${hint}${p.duet?.alone ? `<p class="meta">${esc(p.duet.alone)}</p>` : ""}${subjectHtml(p)}${voiceAskHtml(p)}${p.voice_ask ? "" : qualityHtml(p.voice)}${trainSwitchHtml(p)}${warn}`;
+  bindQuality(); bindSubject(); bindVoiceAsk(); bindTrainSwitch(p);
   renderChoices(p);
   syncGo(p);
 }
 $("#os-text").addEventListener("input", () => { resetGo(); OS.choice = null; OS.subject = null; OS.vchoice = null; $("#auto-choices").hidden = true; clearTimeout(OS.planTimer); OS.planTimer = setTimeout(previewPlan, 500); });
 $("#os-text").addEventListener("keydown", e => { if (e.key === "Enter") $("#os-go").click(); });
-$("#os-train").onchange = () => { resetGo(); previewPlan(); };
-// (work.js, which owns estimateFor, loads after this file: ask once the page is all there)
-document.addEventListener("DOMContentLoaded", () => estimateFor("new", "", "singing").then(e => { if (e?.total && $("#os-train-eta")) $("#os-train-eta").textContent = ` · ${etaWords({ low: e.total * 60, high: e.total * 60 })}`; }));   // the checkbox's time is the estimator's, not a fixed hour
+// Download first, train by choice (the brief oneshot-download): a basic switch under the plan when the voice can be downloaded
+// ("Train my own voice instead", with the other path's time); none for a voice of yours, a pick, or a server without the plan's
+// path. With nothing to download: no switch, a line, and "Train it tonight instead ›" (tonight's new-voice item). A duet: only
+// the first singer can be downloaded or trained (a second singer is a voice here, BackEnd's note), so the switch names them.
+// the switch is offered (and so means anything) only for a voice to get, never one of yours: a remembered "on" never trains past one.
+// Either singer of a duet may be the one to get (duetdl); one switch trains whichever would be downloaded (BackEnd: one bool)
+const firstToGet = p => !!(p?.voice?.path && !p.voice_ask && p.voice.path !== "installed" && !p.voice.after_failed);
+const secondToGet = p => !!(twoVoices(p) && p.duet.path && !p.voice_ask);
+const trainOffered = p => firstToGet(p) || secondToGet(p);
+function trainSwitchHtml(p) {
+  const v = p.voice;
+  if (!trainOffered(p)) return "";
+  const who = esc(p.person || v.display || v.name || ""), who2 = twoVoices(p) ? esc(duetWith(p)) : "";
+  const a = firstToGet(p) && v.can_download, b = secondToGet(p) && p.duet.can_download;
+  if (!a && !b) return firstToGet(p) && !v.can_download ? `<p class="meta os-tonight" id="os-tonight-line">Nobody has shared a voice of ${who} yet, so UnderCover trains one from clips found online.
+    <button class="linkbtn" type="button" id="os-tonight">Train it tonight instead ›</button> The voice is ready in the morning; make the cover then.</p>` : "";
+  const time = (s, none) => s != null ? etaWords({ low: s, high: s }) : none;
+  // the whole time if it's flipped: the plan's total, each switchable singer's path swapped for the other (each path time has the cover in it once)
+  const swap = x => x?.download_s != null && x?.train_s != null ? (OS.train ? x.train_s - x.download_s : x.download_s - x.train_s) : null;
+  const sw = [a ? swap(v) : 0, b ? swap(p.duet) : 0];
+  const flipped = p.total_s != null && !sw.includes(null) ? p.total_s - sw[0] - sw[1] : (OS.train ? (a ? v.download_s : p.duet.download_s) : (a ? v.train_s : p.duet.train_s));
+  const label = a && b ? "Train my own voices instead" : !twoVoices(p) ? "Train my own voice instead" : `Train my own ${a ? who : who2} instead`;
+  const say = OS.train ? `Off: download ${a && b ? "both" : "one"}, ${time(flipped, "a few minutes")} in all.`
+    : `${upFirst(time(flipped, "a few hours"))}. ${a && b ? "Voices you train here are" : "A voice you train here is"} yours to improve.`;
+  return `<div class="os-switch" id="os-switch"><button class="switch" id="os-train" type="button" role="switch" aria-checked="${OS.train}" aria-labelledby="os-train-l" aria-describedby="os-train-say"></button>
+    <span><b id="os-train-l">${label}</b><small class="meta" id="os-train-say">${say}</small></span></div>`;
+}
+function bindTrainSwitch(p) {
+  const row = $("#os-switch");
+  if (row) row.onclick = () => {   // (the switch or its words)
+    OS.train = !OS.train; store.set("uc-os-train", OS.train); resetGo();
+    previewPlan().then(() => $("#os-train")?.focus({ preventScroll: true }));
+  };
+  const go = $("#os-tonight");
+  if (go) go.onclick = () => queueTonight(p.person, go);
+}
+// tonight's new-voice item for a person (the same one DoubleAgent's Train tonight adds); said in place
+async function queueTonight(person, btn) {
+  btn.disabled = true;
+  try { await api("/api/work/add", { json: { kind: "new", target: person } }); btn.replaceWith(Object.assign(document.createElement("b"), { textContent: "Queued for tonight (see Running)." })); }
+  catch (e) { btn.disabled = false; showError(e.message, "Couldn't add it to tonight"); }
+}
 $$("#os-ex button").forEach(b => b.onclick = () => { $("#os-text").value = b.textContent; previewPlan(); $("#os-text").focus(); });
 
 // ------------------------------------------------------------ the first run
@@ -239,11 +299,17 @@ $("#os-go").onclick = async () => {
     if (planPath(last.plan) === "train") store.set("uc-person-warned", true);   // the line was on the card; said once
     const picked = last.plan.voice_ask ? pickedVoice(last.plan) : null;
     OS.pathEta = picked ? (picked.eta_s.low + picked.eta_s.high) / 2 : null; OS.pathAt = performance.now();   // the countdown starts from the whole picked path
-    const r = await api("/api/auto", { json: { text, prefer_train: $("#os-train").checked, choice: OS.choice || undefined, subject: OS.subject || undefined, voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined } });   // (after a check that couldn't be done, the plan's training is what's asked for: rc-polish1)
+    const r = await api("/api/auto", { json: { text, prefer_train: OS.train && trainOffered(last.plan), choice: OS.choice || undefined, subject: OS.subject || undefined, voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined } });   // (after a check that couldn't be done, the plan's training is what's asked for: rc-polish1)
     osFollow(r.job, text);
   } catch (e) { showError(e.message, "Can't make that cover"); }
   finally { btn.disabled = false; }
 };
+// the same request again, trained this time (after the shared voices didn't hold up)
+async function osTrainNow(text) {
+  if (!text) return;
+  try { const r = await api("/api/auto", { json: { text, prefer_train: true, choice: OS.choice || undefined, subject: OS.subject || undefined } }); osFollow(r.job, text); }
+  catch (e) { showError(e.message, "Can't make that cover"); }
+}
 $("#os-cancel").onclick = () => { if (OS.job) api(`/api/jobs/${OS.job}/cancel`, { method: "POST" }).catch(() => {}); $("#os-cancel").textContent = "Cancelling…"; };
 
 function setRunning(on, title) {
@@ -401,7 +467,15 @@ function osFollow(id, title) {
     stop(); OS.es = null; OS.job = null;
     const plan = ev.plan || OS.plan || {};
     setRunning(false);
-    if (ev.state === "done") {
+    const next = ev.next || ev.final?.next;
+    if (next && ev.state !== "cancelled") {   // every shared voice checked wrong (a plain error, BackEnd): say so, and ask; it never trains for hours by itself
+      const said = ev.message || ev.final?.message || "", who = next.target || plan.person || "this person";
+      $("#os-plan").innerHTML = `<div class="os-next"><b>No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online.
+        <div class="row"><button class="btn primary" type="button" id="os-next-now">Train one now · ${esc(next.train_s != null ? etaWords({ low: next.train_s, high: next.train_s }) : "a few hours")}</button>
+        <button class="btn" type="button" id="os-next-tonight">Train it tonight</button></div>${said ? `<p class="meta" data-deep>${esc(said)}</p>` : ""}</div>`;
+      $("#os-next-now").onclick = () => osTrainNow(plan.request || $("#os-text").value.trim());
+      $("#os-next-tonight").onclick = e => queueTonight(next.target || plan.person, e.currentTarget);
+    } else if (ev.state === "done") {
       $("#os-plan").innerHTML = doneLine(plan, ev.elapsed);
       try {
         if (plan.song?.id) { S.song = await api(`/api/songs/${plan.song.id}`); store.set("uc-song", S.song.id); renderSong(); }
@@ -421,6 +495,14 @@ function osFollow(id, title) {
       osOctaves(plan, ev.result);   // two octaves fit about as well: a quick blind pick (phase 22)
       $("#os-plan").insertAdjacentHTML("beforeend", qualityHtml(plan.voice));   // a weak voice is said with the cover too
       bindQuality();
+      const dn = plan.duet?.next;
+      if (dn) {   // the second singer's shared voices didn't hold up: the first sang it alone; offer theirs (it never trains by itself)
+        $("#os-plan").insertAdjacentHTML("beforeend", `<div class="os-next">${plan.duet.alone ? `<b>${esc(plan.duet.alone)}</b> ` : ""}UnderCover can train one of ${esc(dn.target || "them")} from clips found online.
+          <div class="row"><button class="btn primary" type="button" id="os-duet-now">Train one now · ${esc(dn.train_s != null ? etaWords({ low: dn.train_s, high: dn.train_s }) : "a few hours")}</button>
+          <button class="btn" type="button" id="os-duet-tonight">Train it tonight</button></div></div>`);
+        $("#os-duet-now").onclick = () => osTrainNow(plan.request || $("#os-text").value.trim());
+        $("#os-duet-tonight").onclick = e => queueTonight(dn.target, e.currentTarget);
+      }
       const others = (plan.song?.compared || []).filter(x => !x.chosen && x.id);
       if (others.length) {   // the versions it compared: one click to hear the same voice on another
         $("#os-plan").insertAdjacentHTML("beforeend", `<div class="os-versions"><span class="meta">Other versions it compared:</span>` +

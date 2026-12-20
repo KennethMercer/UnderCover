@@ -84,7 +84,8 @@ def is_plain(e: BaseException) -> bool:
 
 def fail(job: "Job", e: BaseException, stage: str = ""):
     """End a job with an error: friendly()'s message, and `plain` from is_plain()."""
-    job.finish("error", message=friendly(e, stage), plain=is_plain(e))
+    nxt = getattr(e, "next", None)   # (what the page offers instead: a refusal that says the next step, as data)
+    job.finish("error", message=friendly(e, stage), plain=is_plain(e), **({"next": nxt} if isinstance(nxt, dict) else {}))
 
 
 def friendly(e: BaseException, stage: str = "") -> str:
@@ -391,6 +392,7 @@ class Job:
                 "ended": round(self.ended, 1) if self.ended else None, "pausing": self.pausing, "stage": stage,
                 "retry": self.state == "error" and self.retry_req is not None,
                 "message": last.get("message") or last.get("label") or last.get("note"), "events": len(evs),
+                "next": last.get("next") if last.get("final") else None,
                 "target": getattr(self, "target", None),   # what a job works on, as data ({kind, name, display}): no title parsing
                 "gpu_peak_gb": getattr(self, "gpu_peak_gb", None), "gpu_alloc_gb": getattr(self, "gpu_alloc_gb", None),
                 "gpu_start_gb": getattr(self, "gpu_start_gb", None)}

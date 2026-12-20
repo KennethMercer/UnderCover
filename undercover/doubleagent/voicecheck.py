@@ -48,6 +48,31 @@ MAX_CENTS = 50.0          # a voice that can't hold pitch (cracks, wrong notes) 
 # model 0.39, speech-trained voices 0.10-0.21, unconverted singers 0.36. Singing shares a lot
 # (the baseline is high), so a pass also needs a clear margin over it.
 SUNG_GOOD, SUNG_LOW_OK, SUNG_WEAK, SUNG_MARGIN = 0.50, 0.45, 0.40, 0.15
+# Under WEAK: "rough", a voice that's only a little like them, still used for a first cover rather than hours of training
+# (the user, 2026-11-10: "only train a new voice on the one shot if there really are no remotely qualified models"). On
+# speech every wrong-person check here sits at about 0 (-0.06..0.00), the weakest quick cover heard was 0.32: the floor is
+# half-way, and the voice must have moved the phrases toward the person (over the unconverted baseline). On singing the
+# score can't tell another singer (0.39) from the person's own speech voice (0.10-0.21), so only silence and a voice that
+# can't hold the melody are refused there; the search's name match is the evidence (the maintainers' notes,
+# oneshot-fastest). Margins only tighten once rough covers have been heard.
+ROUGH, ROUGH_MARGIN, SUNG_ROUGH, ROUGH_CENTS = 0.15, 0.10, 0.10, 100.0
+
+
+def usable(q) -> str | None:
+    """A check's result (a Quality or its JSON) as the one-shot uses it: "good", "weak", "rough", or None (wrong person,
+    broken, silent, or can't hold the melody: never used)."""
+    g = q if isinstance(q, dict) else q.to_json()
+    verdict, score = g.get("verdict"), g.get("score")
+    if verdict == "good":
+        return verdict
+    cents = g.get("pitch_cents")
+    if verdict not in ("weak", "bad") or not isinstance(score, (int, float)) or (cents is not None and cents > ROUGH_CENTS):
+        return None   # (a voice that can't hold the melody isn't used, whatever its likeness)
+    if verdict == "weak":
+        return verdict
+    if g.get("test") == "sung":
+        return "rough" if score >= SUNG_ROUGH else None
+    return "rough" if score >= ROUGH and score - (g.get("baseline") or 0.0) >= ROUGH_MARGIN else None
 
 
 def sung_tests(person: str, max_phrases: int = 8, max_seconds: float = 45.0) -> list:

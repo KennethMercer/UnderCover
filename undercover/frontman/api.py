@@ -455,8 +455,9 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
     except ModelError as e:
         return h._error(str(e))
     song, person, artist = req["song"], req["person"], req["artist"]
+    want_train = prefer_train   # (the switch as sent: the first singer's rule below narrows it for them alone)
     asked = person   # the voices as written ("Barry White and Michael Jackson"): what the plan's notes say back
-    duet = oneshot.split_duet(person)   # "... as A and B" (duets.py): A as below, B a voice here
+    duet = oneshot.split_duet(person, req["by_only"])   # "... as A and B" (duets.py): A as below, B taking turns
     if duet:
         person = duet["person"]
     inst = service.installed_for(person)
@@ -473,14 +474,17 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
     else:
         # the last check couldn't be done on these clips (rc-polish1): not offered again as it was; with no voice of
         # theirs here the plan trains, and says why and how a check can work (adding clips)
+        prefer_train = prefer_train and not inst   # (the switch only passes a download, never a voice that's here: Q)
         failed = None if prefer_train else service.check_failed(person)
-        online = [] if prefer_train or (failed and not inst) else service.online_for(person, 2)
+        # (looked up with Train switched on too: the switch says the download's own time, one click back)
+        found = service.online_for(person)   # (a check that couldn't be done: the best one is used unchecked, said so)
+        online = [] if prefer_train else found
         community = [] if prefer_train else inst
         cands = {}   # id -> what people read; an online result already installed is listed once
         for k, d in [(v.name, display_name(v)) for v in community] + [(r.name, r.name) for r in online]:
             cands.setdefault(k, d)
         voice = ({"how": "check", "candidates": list(cands.values()), "candidate_ids": list(cands),
-                  "name": f"{slug(person)}-uc", "display": person}
+                  "name": f"{slug(person)}-uc", "display": person, **({"unchecked": failed} if failed and not inst else {})}
                  if community or online else {"how": "train", "name": f"{slug(person)}-uc", "display": person,
                                               **({"after_failed": failed} if failed else {})})
     out = {"song_query": f"{song} by {artist}" if artist else song, "song": song, "artist": artist, "person": person,
@@ -489,7 +493,7 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
         from .duets import DUET_DEFAULT
         out["duet"] = {"with": duet["with"], "voice": duet["voice"], "way": DUET_DEFAULT,
                        "display": display_name(get_voice(duet["voice"])) if duet["voice"] else duet["with"]}
-        if not duet["voice"] or duet["voice"] == voice["name"]:   # one voice sings it: said before anything starts
+        if duet["voice"] and duet["voice"] == voice["name"]:   # one voice sings it: said before anything starts
             out["duet"]["alone"] = oneshot.duet_alone(duet["with"], duet["voice"], voice.get("display") or person)
     sample = None if req["style"] else oneshot.sample_song(song, artist)   # the first run's song, on the desk
     here = (path("uploads_dir") / sample["file"]) if sample else None if req["style"] else oneshot.library_song(song, artist)
@@ -507,7 +511,8 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
                                                      failed=failed)
     if voice["how"] == "check":   # the check's own time from the work it'll do, then the cover (IA pass 13: "a few minutes")
         try:
-            out["check_s"] = round(service.check_estimate_s(person, len(cands)) + oneshot.cover_eta("", here)["high"])
+            n_est = len(community) + min(len([k for k in cands if k not in {v.name for v in community}]), service.ONLINE_TYPICAL)
+            out["check_s"] = round(service.check_estimate_s(person, n_est) + oneshot.cover_eta("", here)["high"])
         except Exception:   # noqa: BLE001 - the page says "a few minutes", as before
             pass
     if voice["how"] != "installed" and not demo:
@@ -516,6 +521,48 @@ def _auto_plan(h, text: str, prefer_train: bool, subject: str | None = None):
             out["train_s"] = round(service.train_estimate_s(person) + oneshot.cover_eta("", here)["high"])
         except Exception:   # noqa: BLE001 - the page asks the estimator itself, as before
             pass
+    # the path it takes, said before anything starts (the user, 2026-11-10: a first track in minutes; the maintainers'
+    # notes, oneshot-fastest), with the other path's time for the switch: download (check the voices found, the cover)
+    # or train (hours), or a voice that's here
+    if voice["how"] == "installed":
+        voice.update(path="installed", can_download=False, download_s=None, train_s=None)
+        out["total_s"] = out["cover_s"] = (out.get("eta_s") or {}).get("high")
+    else:
+        others = len(set(v.name for v in inst) | set(r.name for r in found))
+        voice["can_download"] = bool(others)
+        voice["path"] = "train" if voice["how"] == "train" else "installed" if community else "download"
+        voice["download_s"] = out.get("check_s")
+        if voice["download_s"] is None and others:   # (Train switched on: the download path's time all the same)
+            try:
+                n_est = len(inst) + min(len(found), service.ONLINE_TYPICAL)
+                voice["download_s"] = round(service.check_estimate_s(person, n_est) + oneshot.cover_eta("", here)["high"])
+            except Exception:   # noqa: BLE001 - the switch then says no time
+                pass
+        voice["train_s"] = out.get("train_s")
+        out["total_s"] = voice["train_s"] if voice["path"] == "train" else voice["download_s"]
+        try:   # the cover alone (the song and its conversion): the page takes it off either path for the voice's own time
+            out["cover_s"] = round(oneshot.cover_eta("", here)["high"])
+        except Exception:   # noqa: BLE001
+            out["cover_s"] = None
+    if duet and not duet["voice"]:
+        # the second singer isn't a voice here: found the way the first is (duetdl), its own path and times on the card;
+        # the one switch trains whichever singers would otherwise be downloaded (never past a voice that's here)
+        d, who, cover = out["duet"], duet["with"], out.get("cover_s") or 0
+        failed_b = None if want_train else service.check_failed(who)
+        found_b = service.online_for(who)
+        d.update(can_download=bool(found_b), path="train" if want_train or not found_b else "download",
+                 candidates=[r.name for r in found_b], download_s=None, train_s=None)
+        if failed_b and found_b:
+            d["unchecked"] = failed_b
+        try:
+            if found_b:
+                d["download_s"] = round(service.check_estimate_s(who, min(len(found_b), service.ONLINE_TYPICAL)) + cover)
+            d["train_s"] = round(service.train_estimate_s(who) + cover)
+        except Exception:   # noqa: BLE001 - the card then says no time for it
+            pass
+        b = d["train_s"] if d["path"] == "train" else d["download_s"]
+        if out.get("total_s") is not None and b is not None:   # the whole duet: both voices' work, then one cover
+            out["total_s"] = round(out["total_s"] + b - cover)
     if (voice["how"] != "installed" or not voice["quality"]["ok"] or subject) and not demo:
         # what the request names, in plain words (phase 15): a person, a singer, a character, a band; asked when it
         # can't tell ("Which Chris Evans?"), correctable either way (subject=person / character / role:<role>)
