@@ -5,7 +5,8 @@
 // Nothing here runs off the real site (the maintainers' notes, Remote, CI-97): the same files are also served at
 // catcave.gg/undercover/, without our headers, and a key or a store made there would live under catcave's origin.
 
-export const SITE = "https://undercover.catcave.gg";
+import { SITE } from "./config.js";
+export { SITE };
 const DB = "undercover-remote", VERSION = 1;
 const MAX_PCS = 16, MAX_SAVED = 256 * 1024, MAX_LABEL = 60;
 

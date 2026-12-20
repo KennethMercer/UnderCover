@@ -7,10 +7,9 @@
 // The session (an access token for an hour and a refresh token) is kept in localStorage on this site. No cookies.
 // Tokens travel only in POST bodies and the Authorization header, never in a URL.
 
-import { SITE, onSite } from "./store.js";
+import { onSite } from "./store.js";
+import { SITE, SUPABASE, SUPABASE_KEY as KEY } from "./config.js";
 
-export const SUPABASE = "https://trufuzbpuagdbhcnuqnr.supabase.co";
-const KEY = "sb_publishable_mlwGGqoYMZn6GXfsYxL_bw_BnbAXGNA";   // catcave's publishable key: public by design
 const STORE = "uc-remote-login", VERIFIER = "uc-remote-pkce", BACK = "uc-remote-back";
 const SKEW = 60;   // refresh this many seconds before the token ends
 

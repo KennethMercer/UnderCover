@@ -2,9 +2,8 @@
 // the enrolment assertion a new device shows its PC (remote/worker/door.js is the other side). Logins go only in POST
 // bodies; the relay's words are untrusted and only its error codes are read, never shown as markup.
 
-import { SITE } from "./store.js";
-
-export const RELAY_HTTP = SITE + "/relay", RELAY_WS = "wss://undercover.catcave.gg/relay";
+import { RELAY_HTTP, RELAY_WS } from "./config.js";
+export { RELAY_WS };
 
 export class DoorError extends Error {
   constructor(message, kind, until = null) { super(message); this.kind = kind; this.until = until; }

@@ -69,6 +69,7 @@ function plain(err) {
     resting: "Remote is resting for today: the relay's free allowance is used up.",
     "owner-share": "This PC's owner has used their share of Remote for today.",
     "visitor-share": "You've used your share of Remote for today.",
+    tries: "Too many connections that didn't finish today. Remote opens again after midnight UTC.",
     door: "The relay didn't let this connection in. Try again.",
     version: err.message,
     refused: err.message,
@@ -165,7 +166,8 @@ async function connect(pcid, pcKey, { wait = false } = {}) {
     try { return { s, hello: await s.hello, device, token }; }
     catch (e) {
       if (e.kind === "door" && doorTries++ < 1) continue;
-      if (e.kind === "offline" && wait && offlineTries++ < 8) { status("Waiting for your PC to come online…"); await new Promise(r => setTimeout(r, 5000)); continue; }
+      // just linked, the PC may not be on the relay yet; each offline try costs the account one, so wait longer each time
+      if (e.kind === "offline" && wait && offlineTries < 4) { offlineTries++; status("Waiting for your PC to come online…"); await new Promise(r => setTimeout(r, 5000 * offlineTries)); continue; }
       throw e;
     }
   }
@@ -182,7 +184,8 @@ async function openPc(p, ready = null) {
       s.close();
       throw Object.assign(new Error("This PC doesn't know this browser any more. Ask the PC for a new link."), { kind: "refused" });
     }
-    await store.savePc({ ...p, person: hello.person, owner: hello.owner, seen: Date.now() });
+    await store.savePc({ ...p, label: p.label || hello.pc, person: hello.person, owner: hello.owner, seen: Date.now() });
+    say($("pc-name"), p.label || hello.pc || "UnderCover PC");
     status("Loading the page…");
     const vr = await fetch("/versions.json", { cache: "no-store", credentials: "omit" });
     const hash = pickFolder(vr.ok ? await vr.json() : null, hello.app);
@@ -237,7 +240,7 @@ async function finishLink(link) {
     sessionStorage.removeItem(LINK_KEY);
     let hello = got.hello;
     if (hello.enrol) hello = await got.s.enrol({ code: link.code, proof, name: deviceName() });
-    const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: hello.owner ? "Your PC" : "UnderCover PC", person: hello.person, owner: hello.owner, seen: Date.now() });
+    const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: hello.pc || "", person: hello.person, owner: hello.owner, seen: Date.now() });
     ui.current = null;
     await openPc(pc, { s: got.s, hello });
   } catch (e) {

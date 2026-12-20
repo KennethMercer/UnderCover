@@ -29,7 +29,7 @@ const HEADERS_OUT = ["content-type", "range", "if-none-match", "x-filename", "x-
 // The relay's close codes (remote/worker/relay.js), as the shell says them.
 export const CLOSED = {
   4000: "replaced", 4001: "offline", 4002: "timeout", 4003: "dropped", 4004: "unknown", 4008: "full", 4009: "busy",
-  4290: "resting", 4291: "owner-share", 4292: "visitor-share",
+  4290: "resting", 4291: "owner-share", 4292: "visitor-share", 4293: "tries",
 };
 
 export class SessionError extends Error {
@@ -38,7 +38,7 @@ export class SessionError extends Error {
 
 const enc = new TextEncoder(), dec = new TextDecoder("utf-8", { fatal: true });
 
-function frame(type, stream, payload = new Uint8Array(0)) {
+export function frame(type, stream, payload = new Uint8Array(0)) {
   const out = new Uint8Array(HEAD + payload.length);
   const dv = new DataView(out.buffer);
   dv.setUint8(0, type);
@@ -194,7 +194,7 @@ export class Session {
     }
     if (this.state !== "hello" && this.state !== "enrol") throw new SessionError("An unexpected hello.");
     const clean = v => typeof v === "string" ? v.slice(0, 120) : "";
-    const info = { app: clean(h.app), person: clean(h.person), device: clean(h.device), owner: h.owner === true, full: h.full === true,
+    const info = { app: clean(h.app), pc: clean(h.pc).slice(0, 40), person: clean(h.person), device: clean(h.device), owner: h.owner === true, full: h.full === true,
                    groups: Array.isArray(h.groups) ? h.groups.filter(g => typeof g === "string").slice(0, 16).map(clean) : [] };
     this.state = "open";
     clearTimeout(this.deadline);

@@ -7,7 +7,7 @@
 // are checked, sizes capped, and the worst it can do is drive that one PC's tunnel. Everything the PC answers is
 // filtered before the frame sees it (headers and types on an allow-list).
 
-import { SITE } from "./store.js";
+import { SITE } from "./config.js";
 
 const RES_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges", "cache-control", "content-disposition", "etag"];
 const TYPES = [/^application\/json\b/, /^text\/event-stream\b/, /^text\/plain\b/, /^audio\/[a-z0-9.+-]+/, /^image\/(png|jpeg|webp)\b/,

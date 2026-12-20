@@ -14456,9 +14456,14 @@ def u_landing_page():
     # The shell's policy, pinned whole. The sealed frame (a srcdoc) inherits it, so styles allow 'unsafe-inline' (the
     # page's style attributes) and media/images allow blob:; frame-src 'none' is what keeps a frame from navigating away
     # (the maintainers' notes, Remote, C7); base-uri 'self' lets the frame's <base> pass.
+    cfg = dict(re.findall(r'export const ([A-Z_]+) = "([^"]+)";', (web / "config.js").read_text(encoding="utf-8")))
+    assert cfg.get("SITE") == "https://undercover.catcave.gg" and cfg.get("RELAY_WS", "").startswith("wss://undercover.catcave.gg/"), cfg
+    ws_origin = "/".join(cfg["RELAY_WS"].split("/")[:3])
+    relay = (ROOT / "remote" / "worker" / "config.js").read_text(encoding="utf-8")
+    assert f'SUPABASE = "{cfg["SUPABASE"]}"' in relay and f'ORIGIN = "{cfg["SITE"]}"' in relay, "the shell and the relay name different hosts"
     want = {"default-src": "'none'", "script-src": "'self'", "style-src": "'self' 'unsafe-inline'", "img-src": "'self' blob: data:",
             "media-src": "blob:", "font-src": "'self' data:",
-            "connect-src": "'self' wss://undercover.catcave.gg https://trufuzbpuagdbhcnuqnr.supabase.co",
+            "connect-src": f"'self' {ws_origin} {cfg['SUPABASE']}",
             "frame-src": "'none'", "child-src": "'none'", "worker-src": "'none'", "object-src": "'none'", "manifest-src": "'none'",
             "base-uri": "'self'", "form-action": "'none'"}
     assert rules == want, {k: (rules.get(k), want.get(k)) for k in set(rules) | set(want) if rules.get(k) != want.get(k)}
@@ -14467,8 +14472,10 @@ def u_landing_page():
     for name, src in shell.items():
         assert not re.search(r"\.(innerHTML|outerHTML)\s*=|insertAdjacentHTML|document\.write|\beval\(|new Function\(", src), f"{name} writes markup or runs text"
         for url in re.findall(r"""["'`](https?://[^"'`/$]+|wss://[^"'`/$]+)""", src):
-            assert url in ("https://undercover.catcave.gg", "wss://undercover.catcave.gg", "https://trufuzbpuagdbhcnuqnr.supabase.co"), f"{name} names {url}"
-    assert "loc.origin === SITE" in shell["store.js"] and 'SITE = "https://undercover.catcave.gg"' in shell["store.js"], "the shell's origin check (CI-97)"
+            assert name == "config.js" or url in (cfg["SITE"], ws_origin, cfg["SUPABASE"]), f"{name} names {url}: hosts live in config.js"
+    assert "loc.origin === SITE" in shell["store.js"] and 'import { SITE } from "./config.js"' in shell["store.js"], "the shell's origin check (CI-97)"
+    other = [n for n, s in shell.items() if n != "config.js" and re.search(r"trufuzbpuagdbhcnuqnr|sb_publishable_", s)]
+    assert not other, f"the sign-in project is named outside config.js: {other}"
     assert (web / "_redirects").read_text(encoding="utf-8").split() == ["/link", "/", "200"], "/link serves the shell"
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
         "inline script, style or handler"

@@ -22,7 +22,7 @@ function frame(type, id, payload = new Uint8Array(0)) {
 const j = o => enc.encode(JSON.stringify(o));
 
 // A PC: answers the handshake, says hello (or asks to enrol), and records every frame it gets.
-async function pcKit({ enrol = false, hello = { v: 1, app: "1.2.1", person: "Sam", device: "Phone", owner: true, full: true, groups: [] } } = {}) {
+async function pcKit({ enrol = false, hello = { v: 1, app: "1.2.1", pc: "DESK-7", person: "Sam", device: "Phone", owner: true, full: true, groups: [] } } = {}) {
   const pcid = "pc_" + "a".repeat(22);
   const pcKey = await noise.generateKey();
   const device = await noise.generateKey();
@@ -68,7 +68,7 @@ async function sessionBasics() {
   eq(pc.ws.url, `wss://relay.test/relay/c/${pcid}`, "the relay address");
   eq(pc.ws.protocols, ["undercover.v1", "ticket.t.i.k"], "the ticket rides in the subprotocols");
   const who = await s.hello;
-  eq(who, { app: "1.2.1", person: "Sam", device: "Phone", owner: true, full: true, groups: [] }, "the hello");
+  eq(who, { app: "1.2.1", pc: "DESK-7", person: "Sam", device: "Phone", owner: true, full: true, groups: [] }, "the hello");
   eq([...pc.deviceKey], [...device.pub], "the PC learns this device's key");
 
   // a GET, answered in pieces
@@ -239,7 +239,20 @@ async function sessionEnrolAndEndings() {
   return "enrolment, a refusal, a newer PC, the relay's endings, tampering, frames out of place";
 }
 
+
+// The plaintext frames session.js builds, as bytes (tests/session_frames.json): the PC's end (core/remotelink.py) is
+// checked against the same file, so both ends agree on the layout without trusting each other's code.
+async function sessionFrames(load) {
+  const v = await load("session_frames.json");
+  const hex = b => [...b].map(x => x.toString(16).padStart(2, "0")).join("");
+  const unhex = s => Uint8Array.from(s.match(/../g) || [], x => parseInt(x, 16));
+  for (const f of v.frames) eq(hex(S.frame(f.type, f.stream, unhex(f.payload))), f.frame, f.name);
+  eq([S.HELLO, S.ENROL, S.ERROR, S.REQ, S.BODY, S.END, S.RES, S.CANCEL, S.CREDIT], v.types, "the type numbers");
+  return `${v.frames.length} frames`;
+}
+
 export const SHELL_CHECKS = [
+  ["the session's frames, byte for byte (tests/session_frames.json)", sessionFrames],
   ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],
   ["the session: windows both ways", sessionWindows],
   ["the session: enrolment, refusals and endings", sessionEnrolAndEndings],
