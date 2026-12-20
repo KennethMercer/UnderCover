@@ -14609,6 +14609,22 @@ def u_remote_shim():
     return title.lower().replace("pass", "passed") + " checks"
 
 
+@check("Remote's shell end to end (tests/remote_e2e.py --check): headless Chrome at the real origin (a throwaway certificate, the names "
+       "mapped to 127.0.0.1) with stand-ins for the sign-in, the relay and the PC: a /link address, sign-in, register, assert, ticket, "
+       "the handshake, ENROL, HELLO, the sealed frame rendering the page, an upload and audio through it, a frame that tries to leave, "
+       "and a second visit without enrolment (skipped without Chrome)")
+def u_remote_e2e():
+    import subprocess
+    if not _chrome():
+        return "skipped: no Chrome here"
+    r = subprocess.run([sys.executable, str(ROOT / "tests" / "remote_e2e.py"), "--check"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=90, cwd=str(ROOT))
+    lines = [line for line in r.stdout.splitlines() if line.strip()]
+    last = lines[-1] if lines else (r.stderr.strip().splitlines() or ["no output"])[-1]
+    assert last.startswith("PASS"), last
+    return last[5:]
+
+
 # bundled faces allowed to miss 0-9, a-z and A-Z in their latin file: none (1.2.2 bundled the real latin halves of Schibsted Grotesk,
 # JetBrains Mono and VT323). A face added here waits on the user's eye; once fixed it must leave (the check says so)
 FONT_LATIN_GAPS = set()
@@ -20057,7 +20073,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_remote_js,
                u_fonts_latin):

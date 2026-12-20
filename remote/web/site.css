@@ -119,6 +119,7 @@ body.in-pc > header, body.in-pc > main, body.in-pc > footer { display: none; }
 .pc-view[hidden] { display: none; }
 .pc-bar { display: flex; align-items: center; gap: 12px; padding: 6px 10px; min-height: 44px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .pc-bar .btn { min-height: 32px; padding: 0 12px; }
+.btn[hidden] { display: none; }
 .pc-state { color: var(--muted); font-size: .92em; margin-right: auto; }
 .pc-state::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--muted); vertical-align: 1px; }
 .pc-bar[data-state="open"] .pc-state::before { background: #7fae7a; }

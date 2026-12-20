@@ -1,0 +1,1088 @@
+"""UnderCover Remote's shell (remote/web) end to end, in headless Chrome at its real origin, with stand-ins for the
+sign-in service, the relay and the PC.
+
+The shell runs only at https://undercover.catcave.gg (remote/web/store.js onSite), so this serves remote/web over TLS
+on 127.0.0.1 with a throwaway certificate for that name (made here, in a temp folder deleted at the end), and Chrome is
+told to resolve the site, the sign-in service and example.invalid to this server and to accept the certificate.
+Nothing here reaches the network or the app's data folders.
+
+The stand-in PC speaks the real session protocol (core/noise.py as the responder, core/relaywire.py batches, frames as
+core/remotelink.py builds them): the handshake, HELLO, one ENROL, streams with windows both ways.
+
+  python tests/remote_e2e.py --check          the checks; the last line starts with PASS or FAIL
+  python tests/remote_e2e.py --check --shots DIR
+                                              also keeps a screenshot of the shell showing the PC's page
+  python tests/remote_e2e.py --forward http://127.0.0.1:PORT --headed
+                                              links a visible Chrome to a stand-in PC that passes every request to an
+                                              UnderCover sandbox server at that address, then waits until the window
+                                              is closed (or Ctrl+C), to walk the real page by hand
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import collections
+import datetime
+import hashlib
+import http.client
+import http.server
+import io
+import json
+import math
+import os
+import re
+import secrets
+import select
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+import wave
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from undercover.core import noise, relaywire, wsclient   # noqa: E402
+
+WEB = ROOT / "remote" / "web"
+SITE_HOST = "undercover.catcave.gg"
+SITE = "https://" + SITE_HOST
+SUPA_HOST = "trufuzbpuagdbhcnuqnr.supabase.co"
+LEAVE_HOST = "example.invalid"
+CODE = "TESTCODE"
+
+HELLO, ENROL, ERROR, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
+HEAD = 5
+MAX_CHUNK = noise.MAX_MSG - noise.TAG - HEAD   # 65514 body bytes in one frame
+OUT_WINDOW = 2 << 20     # what the stand-in PC may send on a stream before the browser grants more
+IN_WINDOW = 1 << 20      # what the browser may send on a stream before the PC grants more
+METHODS = ("GET", "POST", "DELETE")
+HEADERS_IN = {"content-type": "Content-Type", "range": "Range", "if-none-match": "If-None-Match", "x-filename": "X-Filename", "x-name": "X-Name"}
+RES_HEADERS = ("content-type", "content-length", "content-range", "accept-ranges", "cache-control", "content-disposition", "etag")
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+         ".woff2": "font/woff2", ".ico": "image/x-icon"}
+WOULD_BLOCK = (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)
+
+
+def b64u(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+
+def frame(kind: int, sid: int, payload: bytes = b"") -> bytes:
+    return struct.pack(">BI", kind, sid) + payload
+
+
+def jbytes(o) -> bytes:
+    return json.dumps(o, separators=(",", ":")).encode("utf-8")
+
+
+class Gone(Exception):
+    """The stream or the session ended while a request was being answered."""
+
+
+def site_headers() -> list[tuple[str, str]]:
+    """remote/web/_headers, as Cloudflare Pages sends it on every answer (one "/*" block)."""
+    lines = (WEB / "_headers").read_text(encoding="utf-8").splitlines()
+    assert lines and lines[0].strip() == "/*", "_headers isn't one /* block"
+    return [tuple(line.strip().split(": ", 1)) for line in lines[1:] if line.strip()]
+
+
+def tone_wav() -> bytes:
+    sr = 22050
+    pcm = b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / sr))) for i in range(sr))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def make_cert(folder: Path) -> tuple[Path, Path]:
+    """A throwaway self-signed certificate for the three names this server answers as."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, SITE_HOST)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST)]), critical=False)
+            .sign(key, hashes.SHA256()))
+    cp, kp = folder / "cert.pem", folder / "key.pem"
+    cp.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    kp.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    return cp, kp
+
+
+def free_port() -> int:
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if not 7860 <= port <= 7869:
+            return port
+
+
+# ---------------------------------------------------------------- the world: what every stand-in knows and records
+
+class World:
+    def __init__(self, forward: str | None = None):
+        self.pc_priv = noise.private_key()
+        self.pc_pub = noise.public_bytes(self.pc_priv)
+        self.pcid = secrets.token_hex(16)
+        self.code = b64u(secrets.token_bytes(16))
+        self.secret = secrets.token_bytes(32)
+        self.secret_hash = hashlib.sha256(self.secret).hexdigest()
+        self.link = f"{SITE}/link#{self.pcid}.{b64u(self.pc_pub)}.{self.code}.{self.secret_hash}"
+        self.version = (ROOT / "undercover" / "VERSION").read_text(encoding="utf-8").strip()
+        self.forward = forward
+        self.user_id = str(uuid.uuid4())
+        self.lock = threading.Lock()
+        self.challenge: str | None = None
+        self.tokens: set[str] = set()
+        self.tickets: set[str] = set()
+        self.registered: list[str] = []
+        self.asserts: list[tuple[str, str]] = []     # (cnf, assertion)
+        self.code_used = False
+        self.devices: dict[bytes, str] = {}          # device key -> its name, once enrolled
+        self.sessions: list[dict] = []
+        self.served: list[tuple[str, str, int]] = []  # (method, path, status) the stand-in PC answered
+        self.requests: list[tuple[str, str, str]] = []  # (host, method, path) every HTTP request this server saw
+        self.ws_refused = 0
+        self.errors: list[str] = []
+        self.wav = tone_wav()
+        self.started = time.time()
+        self.verbose = False
+
+    def note(self, text: str):
+        if self.verbose:
+            print("  ..", text, flush=True)
+
+    # ---- the stand-in PC's routes
+
+    def status(self) -> dict:
+        return {"models": "ready", "gpu": "Stand-in GPU", "vram_gb": 16, "cpu_mode": False, "gpu_problem": None,
+                "started": self.started, "queue": 0, "stale": False, "auto_job": None, "cover_job": None, "training": None,
+                "work": {"held": False, "resume": [], "running": [], "queued": 0, "armed": False, "start": None, "start_at": None,
+                         "waits_until": None, "waits_for": None, "game_ask": None},
+                "ytdlp_updated": None, "build": "e2e", "low_profile": None, "tour": None, "client": "remote", "device": None,
+                "moving": False, "move": None, "app_folder": None, "launcher": None}
+
+    def serve(self, m: str, p: str, h: dict, s: "PcStream"):
+        path = p.split("?", 1)[0]
+        if self.forward:
+            return self._forward(m, p, h, s)
+        if m == "GET" and path == "/api/status":
+            return self._json(s, m, p, 200, self.status())
+        if m == "GET" and path == "/api/jobs":
+            return self._json(s, m, p, 200, [])
+        if m == "GET" and path == "/api/test/audio.wav":
+            self.served.append((m, p, 200))
+            s.respond(200, {"Content-Type": "audio/wav", "Content-Length": str(len(self.wav))})
+            return s.write(self.wav)
+        if m == "POST" and path == "/api/test/upload":
+            n = 0
+            while True:
+                d = s.read(65536)
+                if not d:
+                    break
+                n += len(d)
+            return self._json(s, m, p, 200, {"bytes": n})
+        if m == "GET" and path in STARTUP:
+            return self._json(s, m, p, 200, STARTUP[path])
+        return self._json(s, m, p, 404, {"error": "Not found"})
+
+    def _json(self, s: "PcStream", m: str, p: str, status: int, obj):
+        self.served.append((m, p, status))
+        body = jbytes(obj)
+        s.respond(status, {"Content-Type": "application/json", "Content-Length": str(len(body))})
+        s.write(body)
+
+    def _forward(self, m: str, p: str, h: dict, s: "PcStream"):
+        """Q's walk: the request to a real UnderCover sandbox server, its answer streamed back (allowed headers only)."""
+        u = urlsplit(self.forward)
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=600)
+        try:
+            conn.putrequest(m, p, skip_accept_encoding=True)
+            for k, v in h.items():
+                conn.putheader(k, v)
+            if s.length or m != "GET":
+                conn.putheader("Content-Length", str(s.length))
+            conn.endheaders()
+            while s.length:
+                d = s.read(65536)
+                if not d:
+                    break
+                conn.send(d)
+            r = conn.getresponse()
+            self.served.append((m, p, r.status))
+            s.respond(r.status, {k: v for k, v in r.getheaders() if k.lower() in RES_HEADERS})
+            while True:
+                d = r.read1(65536)
+                if not d:
+                    break
+                s.write(d)
+        finally:
+            conn.close()
+
+
+# The other GETs the page makes as it starts (undercover/web/*.js), each answered with an empty, plausible JSON.
+STARTUP = {
+    "/api/config": {"key": 0, "octave": 0, "index_ratio": 0.75, "protect": 0.33, "volume_envelope": 0.25, "quality": "high",
+                    "dereverb": True, "karaoke": False, "reverb": "auto", "format": "mp3", "backing_voice": "", "backing_octave": 0,
+                    "backing_db": 0.0, "pitch_cleanup": True, "pitch_correction": 0.0, "polish": True, "fit": False, "duet_voice": "",
+                    "duet_way": "turns", "duet_backing": "singers"},
+    "/api/voices": [], "/api/history": [], "/api/library/summary": {}, "/api/library/voices": [],
+    "/api/library/songs": [], "/api/library/aside": [], "/api/train/projects": [], "/api/addons": {}, "/api/speak/voices": [],
+    "/api/speak/readers": [], "/api/ear": {}, "/api/firstrun": {}, "/api/work": {"queue": [], "held": [], "running": []},
+    "/api/lowprofile": {}, "/api/storage": {}, "/api/phone": {}, "/api/themes": [], "/api/auto": {},
+}
+
+
+# ---------------------------------------------------------------- the stand-in PC: one session on one WebSocket
+
+class PcStream:
+    """One request and its answer, as core/remotelink.py's Stream: a 2 MiB send window that honours CREDIT, 1 MiB
+    granted to an upload, CREDIT sent as the body is read."""
+
+    def __init__(self, session: "PcSession", sid: int, length: int):
+        self.session, self.id, self.length = session, sid, length
+        self.cv = threading.Condition()
+        self.inq: collections.deque[bytes] = collections.deque()
+        self.held = self.got = self.unpaid = 0
+        self.in_done = length == 0
+        self.credit = OUT_WINDOW
+        self.cancelled = False
+        self.done = False
+
+    def take(self, data: bytes) -> bool:
+        with self.cv:
+            if self.in_done or self.got + len(data) > self.length or self.held + len(data) > IN_WINDOW:
+                return False
+            self.inq.append(data)
+            self.held += len(data)
+            self.got += len(data)
+            self.cv.notify_all()
+            return True
+
+    def take_end(self) -> bool:
+        with self.cv:
+            if self.got != self.length:
+                return False
+            self.in_done = True
+            self.cv.notify_all()
+            return True
+
+    def add_credit(self, n: int):
+        with self.cv:
+            self.credit = min(self.credit + n, OUT_WINDOW)
+            self.cv.notify_all()
+
+    def cancel(self):
+        with self.cv:
+            self.cancelled = True
+            self.cv.notify_all()
+
+    def read(self, n: int) -> bytes:
+        grant = 0
+        with self.cv:
+            while not self.inq and not self.in_done and not self.cancelled:
+                if not self.cv.wait(30.0):
+                    raise Gone("the upload stopped")
+            if self.cancelled:
+                raise Gone("cancelled")
+            if not self.inq:
+                return b""
+            data = self.inq[0]
+            if len(data) > n:
+                data, self.inq[0] = data[:n], data[n:]
+            else:
+                self.inq.popleft()
+            self.held -= len(data)
+            self.unpaid += len(data)
+            if self.unpaid >= IN_WINDOW // 4 and not self.in_done:
+                grant, self.unpaid = self.unpaid, 0
+        if grant:
+            self.session.send(CREDIT, self.id, struct.pack(">I", grant))
+        return data
+
+    def respond(self, status: int, headers: dict):
+        self.session.send(RES, self.id, jbytes({"s": int(status), "h": headers}))
+
+    def write(self, data: bytes):
+        view = memoryview(data)
+        while view:
+            with self.cv:
+                deadline = time.monotonic() + 30.0
+                while self.credit <= 0 and not self.cancelled:
+                    if not self.cv.wait(max(0.0, deadline - time.monotonic())) and time.monotonic() >= deadline:
+                        self.cancelled = True
+                if self.cancelled:
+                    raise Gone("the browser stopped listening")
+                n = min(len(view), MAX_CHUNK, self.credit)
+                self.credit -= n
+            self.session.send(BODY, self.id, bytes(view[:n]))
+            view = view[n:]
+
+    def end(self):
+        if not self.done:
+            self.done = True
+            self.session.send(CANCEL if self.cancelled else END, self.id)
+
+
+class PcSession:
+    def __init__(self, world: World, conn: "WsConn"):
+        self.w, self.conn = world, conn
+        self.hs = noise.Handshake(False, world.pc_priv, noise.prologue(world.pcid))
+        self.t: noise.Transport | None = None
+        self.state = "handshake"
+        self.lock = threading.Lock()      # seal and queue as one step
+        self.streams: dict[int, PcStream] = {}
+        self.last = 0
+        self.key: bytes | None = None
+        self.record = {"enrolled": False, "hello": None, "enrol_asked": False}
+        with world.lock:
+            world.sessions.append(self.record)
+
+    def send(self, kind: int, sid: int, payload: bytes = b""):
+        with self.lock:
+            if self.state == "closed" or self.t is None:
+                raise Gone("the session ended")
+            self.conn.send(relaywire.pack([self.t.seal(frame(kind, sid, payload))]))
+
+    def close(self, error: str | None = None):
+        if self.state == "closed":
+            return
+        if error and self.t is not None:
+            try:
+                self.send(ERROR, 0, jbytes({"error": error}))
+            except Gone:
+                pass
+        self.state = "closed"
+        for s in list(self.streams.values()):
+            s.cancel()
+        self.streams.clear()
+        self.conn.shutdown()
+
+    def feed(self, batch: bytes):
+        for m in relaywire.unpack(batch):
+            if self.state == "closed":
+                return
+            self._one(m)
+
+    def _one(self, msg: bytes):
+        w = self.w
+        if self.state == "handshake":
+            if self.hs.read_message(msg) != b"":
+                raise noise.NoiseError("a first message with a payload")
+            m2 = self.hs.write_message(b"")
+            self.key = self.hs.remote_static
+            with self.lock:
+                self.conn.send(relaywire.pack([m2]))
+                self.t = noise.Transport(*self.hs.split())
+            self.hs = None
+            self.record["device_key"] = self.key
+            if self.key in w.devices:
+                return self._open()
+            self.state = "enrol"
+            self.record["enrol_asked"] = True
+            return self.send(HELLO, 0, jbytes({"v": 1, "enrol": True}))
+        plain = self.t.open(msg)
+        if len(plain) < HEAD:
+            return self.close()
+        kind, sid = struct.unpack(">BI", plain[:HEAD])
+        body = plain[HEAD:]
+        if self.state == "enrol":
+            return self._enrol(body) if kind == ENROL and sid == 0 else self.close()
+        if kind == REQ:
+            return self._request(sid, body)
+        s = self.streams.get(sid)
+        if s is None:
+            return
+        if kind == BODY:
+            if not s.take(body):
+                w.errors.append(f"stream {sid}: more body than said or allowed")
+                self.close(error="a request sent more than it said")
+        elif kind == END:
+            if not s.take_end():
+                w.errors.append(f"stream {sid}: ended early")
+                self.close(error="a request ended early")
+        elif kind == CREDIT and len(body) == 4:
+            s.add_credit(struct.unpack(">I", body)[0])
+        elif kind == CANCEL:
+            s.cancel()
+        else:
+            w.errors.append(f"an unknown frame {kind:#x}")
+            self.close()
+
+    def _enrol(self, body: bytes):
+        w = self.w
+        try:
+            b = json.loads(body.decode("utf-8"))
+        except ValueError:
+            b = None
+        cnf = b64u(self.key)
+        ok = (isinstance(b, dict) and not w.code_used and b.get("code") == w.code
+              and any(c == cnf and a == b.get("proof") for c, a in w.asserts))
+        if not ok:
+            w.errors.append(f"an ENROL refused: {str(b)[:200]}")
+            return self.close(error="That link didn't work. Ask the PC for a new one.")
+        w.code_used = True
+        w.devices[self.key] = str(b.get("name") or "")[:60]
+        self.record["enrolled"] = True
+        self._open()
+
+    def _open(self):
+        self.state = "open"
+        hello = {"v": 1, "app": self.w.version, "pc": "TESTPC", "person": "Tester", "device": self.w.devices[self.key],
+                 "owner": True, "full": True, "groups": []}
+        self.record["hello"] = hello
+        self.send(HELLO, 0, jbytes(hello))
+
+    def _request(self, sid: int, body: bytes):
+        try:
+            r = json.loads(body.decode("utf-8"))
+        except ValueError:
+            r = None
+        ok = (isinstance(r, dict) and sid > self.last and r.get("m") in METHODS and isinstance(r.get("p"), str)
+              and r["p"].startswith("/") and type(r.get("n", 0)) is int and r.get("n", 0) >= 0 and isinstance(r.get("h", {}), dict))
+        if not ok:
+            self.w.errors.append(f"a REQ this PC couldn't read: {body[:200]!r}")
+            return self.close(error="a request this PC couldn't read")
+        self.last = sid
+        headers = {HEADERS_IN[k.lower()]: v for k, v in r.get("h", {}).items()
+                   if isinstance(k, str) and k.lower() in HEADERS_IN and isinstance(v, str) and len(v) <= 1024}
+        s = PcStream(self, sid, r.get("n", 0))
+        self.streams[sid] = s
+        self.w.note(f"PC: {r['m']} {r['p']} ({s.length} bytes)")
+        threading.Thread(target=self._answer, args=(r["m"], r["p"], headers, s), daemon=True).start()
+
+    def _answer(self, m: str, p: str, h: dict, s: PcStream):
+        try:
+            self.w.serve(m, p, h, s)
+        except Gone:
+            s.cancelled = True
+        except Exception as e:   # noqa: BLE001 - recorded, and the stream is cancelled
+            self.w.errors.append(f"{m} {p}: {type(e).__name__}: {e}")
+            s.cancelled = True
+        finally:
+            try:
+                s.end()
+            except Gone:
+                pass
+            if self.streams.get(s.id) is s:
+                del self.streams[s.id]
+
+
+class WsConn:
+    """The server's end of one WebSocket (RFC 6455): only this thread touches the socket (TLS objects aren't for two
+    threads at once); other threads queue whole frames."""
+
+    def __init__(self, sock, world: World):
+        self.sock, self.w = sock, world
+        self.out: collections.deque[bytes] = collections.deque()
+        self.cur = b""
+        self.lock = threading.Lock()
+        self.closed = False
+        self.ending = False
+        self.pc = PcSession(world, self)
+
+    def send(self, batch: bytes, op: int = wsclient.BINARY):
+        with self.lock:
+            if self.closed:
+                raise Gone("the socket is closed")
+            self.out.append(wsclient.frame(op, batch, mask=False))
+
+    def shutdown(self, code: int = 1000):
+        with self.lock:
+            if not self.closed and not self.ending:
+                self.out.append(wsclient.frame(wsclient.CLOSE, struct.pack(">H", code), mask=False))
+                self.ending = True
+
+    def _write(self) -> bool:
+        while True:
+            if not self.cur:
+                with self.lock:
+                    if not self.out:
+                        return False
+                    self.cur = self.out.popleft()
+            try:
+                n = self.sock.send(self.cur[:65536])
+            except WOULD_BLOCK:
+                return True
+            self.cur = self.cur[n:]
+
+    def run(self):
+        parser = wsclient.Parser(max_message=relaywire.MAX_RELAY + 64, from_client=True)
+        self.sock.setblocking(False)
+        done = False
+        try:
+            while not done:
+                pending = self._write()
+                if self.ending and not pending and not self.cur:
+                    break
+                while not done:
+                    try:
+                        data = self.sock.recv(65536)
+                    except WOULD_BLOCK:
+                        break
+                    if not data:
+                        done = True
+                        break
+                    for op, payload in parser.feed(data):
+                        if op == wsclient.BINARY:
+                            try:
+                                self.pc.feed(payload)
+                            except Gone:
+                                pass
+                            except Exception as e:   # noqa: BLE001 - a protocol fault ends this session
+                                self.w.errors.append(f"PC session: {type(e).__name__}: {e}")
+                                self.pc.close()
+                        elif op == wsclient.PING:
+                            self.send(payload, wsclient.PONG)
+                        elif op == wsclient.CLOSE:
+                            self.shutdown(struct.unpack(">H", payload[:2])[0] if len(payload) >= 2 else 1000)
+                            self._write()
+                            done = True
+                select.select([self.sock], [self.sock] if (self.cur or self.out) else [], [], 0.02)
+        except (OSError, ValueError, wsclient.WsError):
+            pass
+        finally:
+            with self.lock:
+                self.closed = True
+            self.pc.state = "closed"
+            for s in list(self.pc.streams.values()):
+                s.cancel()
+
+
+# ---------------------------------------------------------------- the HTTPS server: the site, the sign-in, the relay
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    world: World = None
+    headers_site: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self._route("GET")
+
+    def do_POST(self):
+        self._route("POST")
+
+    def do_OPTIONS(self):
+        self._route("OPTIONS")
+
+    def _send(self, status: int, body: bytes = b"", ctype: str | None = None, headers=()):
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _json(self, status: int, obj, headers=()):
+        self._send(status, jbytes(obj), "application/json", headers)
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 65536:
+            raise ValueError("a body too large")
+        try:
+            b = json.loads(self.rfile.read(n) or b"null")
+        except ValueError:
+            return {}
+        return b if isinstance(b, dict) else {}
+
+    def _route(self, m: str):
+        w = self.world
+        host = (self.headers.get("Host") or "").lower().split(":")[0]
+        w.requests.append((host, m, self.path))
+        w.note(f"{host} {m} {self.path[:100]}")
+        url = urlsplit(self.path)
+        try:
+            if host == SUPA_HOST:
+                return self._supabase(m, url)
+            if host != SITE_HOST:
+                return self._send(421)
+            if url.path.startswith("/relay/"):
+                return self._relay(m, url.path)
+            if m == "GET":
+                return self._static(url.path)
+            return self._send(405, headers=self.headers_site)
+        except (ConnectionError, ssl.SSLError):
+            self.close_connection = True
+
+    def _static(self, path: str):
+        """What Cloudflare Pages serves: the folder, /link rewritten to the page (_redirects), _headers on every answer."""
+        path = {"/": "/index.html", "/link": "/index.html"}.get(path, path)
+        rel = path.lstrip("/")
+        parts = rel.split("/")
+        f = WEB.joinpath(*parts)
+        if not rel or "\\" in rel or any(p in ("", ".", "..") or p.startswith("_") for p in parts) or not f.is_file():
+            return self._send(404, b"Not found", "text/plain; charset=utf-8", self.headers_site)
+        self._send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), self.headers_site)
+
+    def _supabase(self, m: str, url):
+        w = self.world
+        cors = [("Access-Control-Allow-Origin", SITE), ("Vary", "Origin")]
+        if m == "OPTIONS":
+            return self._send(204, headers=cors + [("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+                                                   ("Access-Control-Allow-Headers", "content-type, apikey, authorization"),
+                                                   ("Access-Control-Max-Age", "600")])
+        q = parse_qs(url.query)
+        one = lambda k: (q.get(k) or [""])[0]
+        if m == "GET" and url.path == "/auth/v1/authorize":
+            back = one("redirect_to")
+            if one("provider") != "discord" or not back.startswith(SITE + "/") or not one("code_challenge") or one("code_challenge_method") != "s256":
+                return self._send(400, b"bad authorize", "text/plain")
+            w.challenge = one("code_challenge")
+            return self._send(302, headers=[("Location", back + ("&" if "?" in back else "?") + "code=" + CODE)])
+        if m == "POST" and url.path == "/auth/v1/token":
+            if not self.headers.get("apikey"):
+                return self._json(401, {"error": "no apikey"}, cors)
+            b = self._body()
+            grant = one("grant_type")
+            ok = False
+            if grant == "pkce":
+                verifier = b.get("code_verifier")
+                ok = (b.get("auth_code") == CODE and isinstance(verifier, str) and w.challenge is not None
+                      and b64u(hashlib.sha256(verifier.encode("ascii")).digest()) == w.challenge)
+                w.challenge = None
+            elif grant == "refresh_token":
+                ok = b.get("refresh_token") == "r"
+            if not ok:
+                return self._json(400, {"error": "invalid_grant"}, cors)
+            tok = "tok-" + secrets.token_hex(16)
+            w.tokens.add(tok)
+            return self._json(200, {"access_token": tok, "token_type": "bearer", "refresh_token": "r", "expires_in": 3600,
+                                    "user": {"id": w.user_id, "user_metadata": {"full_name": "Tester"}}}, cors)
+        if m == "POST" and url.path == "/auth/v1/logout":
+            self._body()
+            return self._send(204, headers=cors)
+        return self._json(404, {"error": "not found"}, cors)
+
+    def _relay(self, m: str, path: str):
+        w = self.world
+        if m == "GET" and path.startswith("/relay/c/"):
+            return self._ws(path[len("/relay/c/"):])
+        if m != "POST":
+            return self._json(405, {"error": "bad"})
+        b = self._body()
+        known = b.get("token") in w.tokens
+        if path == "/relay/ticket":
+            if self.headers.get("Origin") != SITE or not known or b.get("pcid") != w.pcid:
+                return self._json(403, {"error": "refused"})
+            t = "tk." + secrets.token_urlsafe(24) + ".sg"   # JWS-shaped, as door.js checks (two characters a part at least)
+            w.tickets.add(t)
+            return self._json(200, {"ticket": t})
+        if not known:
+            return self._json(403, {"error": "refused"})
+        if b.get("pcid") != w.pcid:
+            return self._json(400, {"error": "bad"})
+        if path == "/relay/register":
+            if b.get("secret_hash") != w.secret_hash:
+                return self._json(400, {"error": "bad"})
+            w.registered.append(b["pcid"])
+            return self._json(200, {"ok": True})
+        if path == "/relay/assert":
+            cnf = b.get("cnf")
+            if not isinstance(cnf, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cnf):
+                return self._json(400, {"error": "bad"})
+            a = "as." + secrets.token_urlsafe(24) + ".sg"
+            w.asserts.append((cnf, a))
+            return self._json(200, {"assertion": a})
+        return self._json(404, {"error": "bad"})
+
+    def _ws(self, pcid: str):
+        w = self.world
+        offered = [p.strip() for p in (self.headers.get("Sec-WebSocket-Protocol") or "").split(",")]
+        tickets = [p[len("ticket."):] for p in offered if p.startswith("ticket.")]
+        key = self.headers.get("Sec-WebSocket-Key") or ""
+        if ((self.headers.get("Upgrade") or "").lower() != "websocket" or not key or "undercover.v1" not in offered
+                or len(tickets) != 1 or tickets[0] not in w.tickets or pcid != w.pcid):
+            w.ws_refused += 1
+            return self._json(403, {"error": "refused"})
+        w.tickets.discard(tickets[0])   # one use
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", wsclient.accept_key(key))
+        self.send_header("Sec-WebSocket-Protocol", "undercover.v1")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        WsConn(self.connection, w).run()
+
+
+def start_server(world: World, cert: Path, key: Path) -> tuple[http.server.ThreadingHTTPServer, int]:
+    handler = type("H", (Handler,), {"world": world, "headers_site": site_headers()})
+    port = free_port()
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    srv.daemon_threads = True
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    ctx.set_alpn_protocols(["http/1.1"])
+    # the TLS handshake happens in each request's thread, not in the accepting one
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, port
+
+
+# ---------------------------------------------------------------- Chrome, through the DevTools protocol
+
+class Cdp:
+    def __init__(self, url: str):
+        self.ws = wsclient.connect(url, max_message=64 << 20)
+        self.n = 0
+        self.cv = threading.Condition()
+        self.results: dict[int, dict] = {}
+        self.events: list[dict] = []
+        self.alive = True
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        try:
+            while True:
+                d = json.loads(self.ws.recv())
+                with self.cv:
+                    if "id" in d:
+                        self.results[d["id"]] = d
+                    else:
+                        self.events.append(d)
+                    self.cv.notify_all()
+        except Exception:   # noqa: BLE001 - the browser went away
+            with self.cv:
+                self.alive = False
+                self.cv.notify_all()
+
+    def call(self, method: str, params: dict | None = None, session: str | None = None, timeout: float = 30.0) -> dict:
+        with self.cv:
+            self.n += 1
+            i = self.n
+        msg = {"id": i, "method": method, "params": params or {}}
+        if session:
+            msg["sessionId"] = session
+        self.ws.send(json.dumps(msg))
+        end = time.monotonic() + timeout
+        with self.cv:
+            while i not in self.results:
+                left = end - time.monotonic()
+                if left <= 0 or not self.alive:
+                    raise TimeoutError(f"{method}: no answer")
+                self.cv.wait(left)
+            d = self.results.pop(i)
+        if "error" in d:
+            raise RuntimeError(f"{method}: {d['error'].get('message')}")
+        return d.get("result", {})
+
+    def close(self):
+        try:
+            self.ws.close()
+        except Exception:   # noqa: BLE001
+            pass
+
+
+class Page:
+    """One tab: JavaScript in its top document or in a frame's main world."""
+
+    def __init__(self, cdp: Cdp, target: str):
+        self.cdp = cdp
+        self.s = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+        for m in ("Page.enable", "Runtime.enable"):
+            cdp.call(m, session=self.s)
+        cdp.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}, session=self.s)
+
+    def js(self, expr: str, ctx: tuple[str, int | None] | None = None, timeout: float = 30.0):
+        session, cid = ctx if ctx else (self.s, None)
+        p = {"expression": expr, "awaitPromise": True, "returnByValue": True}
+        if cid is not None:
+            p["contextId"] = cid
+        r = self.cdp.call("Runtime.evaluate", p, session=session, timeout=timeout)
+        if "exceptionDetails" in r:
+            ex = r["exceptionDetails"]
+            raise RuntimeError((ex.get("exception") or {}).get("description") or ex.get("text") or "an exception")
+        return r.get("result", {}).get("value")
+
+    def until(self, expr: str, what: str, timeout: float = 20.0, ctx=None, stop: str | None = None):
+        """Polls expr until it's truthy; stop: an expression that, when truthy, ends the wait at once (its value is
+        the failure)."""
+        end = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < end:
+            try:
+                v = self.js(expr, ctx, timeout=10)
+                if v:
+                    return v
+                if stop:
+                    bad = self.js(stop, ctx, timeout=10)
+                    if bad:
+                        raise AssertionError(f"{what}: {bad}")
+            except (RuntimeError, TimeoutError) as e:   # a navigation in between, or a context going away
+                last = e
+            time.sleep(0.15)
+        raise AssertionError(f"timed out: {what}" + (f" ({last})" if last else ""))
+
+    def frame_ctx(self, frame_id: str, timeout: float = 15.0) -> tuple[str, int | None]:
+        """The main world of a child frame: its own target when Chrome put it out of process, else its default context
+        in this tab."""
+        end = time.monotonic() + timeout
+        enabled = set()
+        while time.monotonic() < end:
+            with self.cdp.cv:
+                evs = list(self.cdp.events)
+            for e in evs:
+                if e.get("method") == "Target.attachedToTarget" and e["params"]["targetInfo"]["targetId"] == frame_id:
+                    sid = e["params"]["sessionId"]
+                    if sid not in enabled:
+                        enabled.add(sid)
+                        self.cdp.call("Runtime.enable", session=sid)
+                    return sid, None
+            gone = {e["params"]["executionContextId"] for e in evs if e.get("method") == "Runtime.executionContextDestroyed"
+                    and e.get("sessionId") == self.s}
+            ctxs = [e["params"]["context"] for e in evs if e.get("method") == "Runtime.executionContextCreated" and e.get("sessionId") == self.s]
+            mine = [c for c in ctxs if (c.get("auxData") or {}).get("frameId") == frame_id and (c.get("auxData") or {}).get("isDefault")
+                    and c["id"] not in gone]
+            if mine:
+                return self.s, mine[-1]["id"]
+            time.sleep(0.1)
+        raise AssertionError("the frame's main world never appeared")
+
+
+def find_chrome() -> str | None:
+    import shutil
+    return shutil.which("chrome") or shutil.which("google-chrome") or next(
+        (c for c in (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe")
+         if Path(c).is_file()), None)
+
+
+def launch_chrome(exe: str, profile: Path, port: int, headed: bool) -> tuple[subprocess.Popen, Cdp]:
+    rules = ", ".join([f"MAP {h} 127.0.0.1:{port}" for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST)] + ["MAP * ~NOTFOUND"])
+    args = [exe, f"--user-data-dir={profile}", "--remote-debugging-port=0", f"--host-resolver-rules={rules}",
+            "--ignore-certificate-errors", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
+            "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync",
+            "--disable-extensions", "--window-size=1280,860", "about:blank"]
+    if not headed:
+        args[1:1] = ["--headless=new", "--disable-gpu"]
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    marker = profile / "DevToolsActivePort"
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        if marker.is_file():
+            lines = marker.read_text(encoding="utf-8").split()
+            if len(lines) >= 2:
+                return proc, Cdp(f"ws://127.0.0.1:{lines[0]}{lines[1]}")
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    stop_chrome(proc, None)
+    raise RuntimeError("Chrome didn't open its DevTools port")
+
+
+def stop_chrome(proc: subprocess.Popen, cdp: Cdp | None):
+    if cdp is not None:
+        try:
+            cdp.call("Browser.close", timeout=5)
+        except Exception:   # noqa: BLE001 - it may already be closing
+            pass
+        cdp.close()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":   # the browser and its helper processes, by the PID we started
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        else:
+            proc.kill()
+        proc.wait(10)
+
+
+# ---------------------------------------------------------------- the run
+
+class Run:
+    def __init__(self):
+        self.passed: list[str] = []
+        self.skipped: list[str] = []
+
+    def ok(self, cond, what: str, detail=""):
+        if not cond:
+            raise AssertionError(f"{what}" + (f": {detail}" if detail != "" else ""))
+        self.passed.append(what)
+        print(f"  ok    {what}", flush=True)
+
+    def skip(self, what: str, why: str):
+        self.skipped.append(what)
+        print(f"  skip  {what}: {why}", flush=True)
+
+
+# whether an element is on screen: its attribute and the CSS both (a [hidden] the stylesheet overrides still shows)
+SHOWN = "(() => {{ const e = document.getElementById('{}'); return !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden'; }})()"
+SHELL_STATE = "(() => { const b = document.getElementById('pc-bar'); return b && b.dataset.state === 'ended' ? document.getElementById('pc-state').textContent : ''; })()"
+
+
+def link_and_open(run: Run, page: Page, w: World):
+    """The link, Continue, the sign-in round trip, then the shell on its own: register, assert, ticket, the socket,
+    the handshake, ENROL, HELLO and the sealed frame."""
+    page.cdp.call("Page.navigate", {"url": w.link}, session=page.s)
+    page.until("(() => { const l = document.getElementById('linking'); return !!l && !l.hidden; })()", "the shell shows the pending link")
+    run.ok(page.js("location.pathname + location.hash") == "/", "the link's code leaves the address bar at once")
+    page.js("document.getElementById('link-go').click()")
+    page.until("document.body.classList.contains('in-pc') && document.getElementById('pc-state').textContent === 'Connected'",
+               "Connected after the sign-in (no second click)", timeout=40, stop=SHELL_STATE)
+
+
+def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks: bool):
+    link_and_open(run, page, w)
+    run.ok(page.js("location.pathname + location.search + location.hash") == "/", "the sign-in's code leaves the address bar")
+    run.ok(page.js("sessionStorage.getItem('uc-remote-link')") is None, "the used link is dropped from the tab")
+    run.ok(w.registered == [w.pcid], "registered the PC once, with the secret's hash", w.registered)
+    run.ok(len(w.sessions) >= 1 and w.sessions[-1]["enrolled"], "the PC asked for ENROL and accepted the code and the assertion", w.errors)
+    dev = w.sessions[-1].get("device_key")
+    run.ok(dev is not None and [c for c, _ in w.asserts] == [b64u(dev)], "the assertion was asked for this browser's device key")
+    run.ok(page.js("document.body.classList.contains('in-pc')"), "body has in-pc")
+    run.ok(page.js("document.getElementById('pc-state').textContent") == "Connected", "#pc-state says Connected")
+    run.ok(page.js("document.getElementById('pc-name').textContent") == "TESTPC", "the bar shows the PC's name from its hello")
+    run.ok(page.js(SHOWN.format("pc-retry")) is False, "no Try again while connected (on screen, not just the attribute)")
+    frames = page.js("[...document.querySelectorAll('iframe')].map(f => f.getAttribute('sandbox'))")
+    run.ok(frames == ["allow-scripts allow-forms allow-downloads"], "one iframe, sandbox allow-scripts allow-forms allow-downloads", frames)
+    run.ok("allow-same-origin" not in frames[0], "the frame has no allow-same-origin")
+    end = time.monotonic() + 20
+    while time.monotonic() < end and not any(m == "GET" and p.split("?")[0] == "/api/status" for m, p, _ in w.served):
+        time.sleep(0.1)
+    run.ok(any(m == "GET" and p.split("?")[0] == "/api/status" for m, p, _ in w.served),
+           "the port was handed over: the PC served GET /api/status to the frame", w.served[:5])
+
+    if not frame_checks:
+        run.skip("the page inside the frame (title, nav, upload, audio, leaving)", "remote/web/shim.js isn't there yet")
+        return
+    # the frame: in this tab's frame tree, or (sandboxed frames are often put in a process of their own) its own target
+    tree = page.cdp.call("Page.getFrameTree", session=page.s)["frameTree"]
+    kids = [k["frame"]["id"] for k in tree.get("childFrames") or []]
+    with page.cdp.cv:
+        oop = [e["params"]["targetInfo"]["targetId"] for e in page.cdp.events
+               if e.get("method") == "Target.attachedToTarget" and e["params"]["targetInfo"]["type"] == "iframe"]
+    found = kids or oop[-1:]
+    run.ok(len(found) == 1, "DevTools finds the one frame" + (" (out of process)" if not kids else ""), (kids, oop))
+    ctx = page.frame_ctx(found[0])
+    page.until("document.title === 'UnderCover' && !!document.querySelector('nav.mods')", "the PC's page rendered in the frame", ctx=ctx)
+    nav = page.js("document.querySelector('nav.mods').textContent.replace(/\\s+/g, ' ').trim()", ctx)
+    run.ok(all(n in nav for n in ("FrontMan", "DoubleAgent", "SpeakEasy", "SafeHouse")), "the page's nav rendered: " + nav)
+    where = page.js("[location.protocol + location.pathname, origin]", ctx)
+    run.ok(where == ["about:srcdoc", "null"], "the frame is the srcdoc, with an opaque origin", where)
+    if shots:
+        time.sleep(1.0)
+        png = base64.b64decode(page.cdp.call("Page.captureScreenshot", {"format": "png"}, session=page.s)["data"])
+        shots.mkdir(parents=True, exist_ok=True)
+        (shots / "remote-e2e.png").write_bytes(png)
+        print(f"  shot  {shots / 'remote-e2e.png'}", flush=True)
+    got = page.js("fetch('/api/test/upload', {method: 'POST', body: new Uint8Array(3 * 1024 * 1024)}).then(r => r.json())", ctx, timeout=40)
+    run.ok(got == {"bytes": 3145728}, "a 3 MiB upload from the frame arrives whole (windows and CREDIT both ways)", got)
+    src = page.js("new Promise((res, rej) => { const a = new Audio('/api/test/audio.wav'); a.play().catch(() => {});"
+                  " const t0 = Date.now(); (function tick() { if (a.currentSrc.startsWith('blob:')) return res(a.currentSrc);"
+                  " if (Date.now() - t0 > 15000) return res('still ' + a.currentSrc); setTimeout(tick, 50); })(); })", ctx, timeout=30)
+    run.ok(isinstance(src, str) and src.startswith("blob:"), "new Audio() plays from a blob: URL (currentSrc; the shim keeps .src as the page set it)", src)
+    run.ok(("GET", "/api/test/audio.wav", 200) in w.served, "the audio came through the tunnel")
+    try:
+        page.js("location = 'https://example.invalid/?x'; 'sent'", ctx, timeout=5)
+    except (RuntimeError, TimeoutError):
+        pass   # the frame's context may go with it
+    page.until(SHOWN.format("pc-retry"), "the shell ends the session when the frame tries to leave: Try again on screen", timeout=15)
+    state = page.js("document.getElementById('pc-state').textContent")
+    run.ok("tried to leave" in state, "the shell says the page tried to leave", state)
+    run.ok(page.js("document.querySelectorAll('iframe').length") == 0, "the frame is gone")
+    time.sleep(0.5)
+    run.ok(not [r for r in w.requests if r[0] == LEAVE_HOST],
+           "nothing ever asked for example.invalid")
+
+
+def second_visit(run: Run, page: Page, w: World):
+    enrolled = sum(1 for s in w.sessions if s["enrolled"])
+    n = len(w.sessions)
+    page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
+    page.until("document.querySelectorAll('#pcs .pc').length === 1 && !document.getElementById('signed-in').hidden",
+               "the second visit lists the PC")
+    run.ok(page.js("document.querySelectorAll('#pcs .pc').length") == 1, "a second visit lists the one PC")
+    page.js("document.querySelector('#pcs .pc button.primary').click()")
+    page.until("document.body.classList.contains('in-pc') && document.getElementById('pc-state').textContent === 'Connected'",
+               "the known PC opens", timeout=30, stop=SHELL_STATE)
+    run.ok(len(w.sessions) == n + 1 and not w.sessions[-1]["enrol_asked"] and w.sessions[-1]["hello"] is not None,
+           "the PC knew the browser: HELLO at once, no ENROL")
+    run.ok(sum(1 for s in w.sessions if s["enrolled"]) == enrolled, "no second enrolment")
+    run.ok(page.js("document.querySelectorAll('iframe').length") == 1, "the frame is back")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--check", action="store_true", help="run the checks and end")
+    ap.add_argument("--shots", type=Path, default=None, help="a folder for the screenshot")
+    ap.add_argument("--forward", default=None, help="http://127.0.0.1:PORT of an UnderCover sandbox server, for a walk by hand")
+    ap.add_argument("--headed", action="store_true", help="a visible Chrome window")
+    ap.add_argument("--verbose", action="store_true")
+    a = ap.parse_args(argv)
+    if a.forward and not re.fullmatch(r"http://(127\.0\.0\.1|localhost):\d+/?", a.forward):
+        ap.error("--forward takes http://127.0.0.1:PORT")
+    if a.forward and a.forward.rstrip("/").endswith(":7860"):
+        ap.error("never the user's own server (7860)")
+    exe = find_chrome()
+    if not exe:
+        print("SKIP no Chrome here")
+        return 0
+    w = World(forward=a.forward)
+    w.verbose = a.verbose
+    run = Run()
+    proc = cdp = srv = None
+    with tempfile.TemporaryDirectory(prefix="uc-remote-e2e-", ignore_cleanup_errors=True) as td:
+        tmp = Path(td)
+        try:
+            cert, key = make_cert(tmp)
+            srv, port = start_server(w, cert, key)
+            (tmp / "profile").mkdir()
+            proc, cdp = launch_chrome(exe, tmp / "profile", port, a.headed)
+            target = next(t["targetId"] for t in cdp.call("Target.getTargets")["targetInfos"] if t["type"] == "page")
+            page = Page(cdp, target)
+            if a.forward:
+                link_and_open(run, page, w)
+                print(f"Linked to the stand-in PC, forwarding to {a.forward}. Close the window or press Ctrl+C to end.", flush=True)
+                while proc.poll() is None and cdp.alive:
+                    time.sleep(0.5)
+                return 0
+            first_visit(run, page, w, a.shots, frame_checks=(WEB / "shim.js").is_file())
+            second_visit(run, page, w)
+            run.ok(not w.errors, "the stand-in PC saw no protocol errors", w.errors)
+        except KeyboardInterrupt:
+            return 0
+        except Exception as e:   # noqa: BLE001 - the one line that says what failed
+            if a.verbose:
+                import traceback
+                traceback.print_exc()
+            errs = f" (PC: {'; '.join(w.errors[:3])})" if w.errors else ""
+            print(f"FAIL after {len(run.passed)} checks: {type(e).__name__}: {e}{errs}", flush=True)
+            return 1
+        finally:
+            if proc is not None:
+                stop_chrome(proc, cdp)
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+    note = f", {len(run.skipped)} skipped ({'; '.join(run.skipped)})" if run.skipped else ""
+    print(f"PASS {len(run.passed)} checks{note}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
