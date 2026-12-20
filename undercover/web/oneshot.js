@@ -366,6 +366,10 @@ function renderOS(ev) {
     (x.outside != null ? ` · ${Math.round(x.outside * 100)}% out of range` : "") + ` · bleed ${Math.round(x.bleed)} dB`).join("\n") : "";
   const two = twoVoices(plan) ? ` & ${duetWith(plan)}` : "";   // (a duet: both singers, the step's voice first)
   $("b", vc).textContent = voice ? (voice.how === "train" && ev.stage === "voice" ? `Training ${voice.display || voice.name}` : (voice.display || voiceDisplay(voice.name)) + two) : (plan.person ? plan.person + two : "Waiting");
+  // while a voice is found or trained, its steps are a click away (the job sheet: which source, how far the training is)
+  const st = $(".os-steps", vc);
+  st.hidden = !(ev.stage === "voice" && !ev.final && OS.job);
+  if (OS.job) st.dataset.jsheet = OS.job;
   $("small", vc).textContent = ev.stage === "voice" ? ev.message
     : voice ? [voice.checked || { installed: "your installed voice", online: `community voice${voice.repo ? " · " + voice.repo : ""}`, train: "trained in UnderCover" }[voice.how], two && "taking turns"].filter(Boolean).join(" · ") : "";
   $("b", cc).textContent = ev.stage === "cover" ? "Making the cover" : (ev.final && ev.state === "done" ? "Done" : "Waiting");

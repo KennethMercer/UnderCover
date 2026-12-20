@@ -424,7 +424,7 @@ class Job:
             return
         key = _LOG_NUM.sub("#", text)
         last = self.log[-1] if self.log else None
-        if last is not None and last["text"] == text:
+        if any(x["text"] == text for x in self.log[-3:]):   # (said again after a note in between: once is enough)
             return
         if last is not None and not keep and not last.get("keep") and last["key"] == key:
             last.update(text=text, at=round(time.time(), 1))

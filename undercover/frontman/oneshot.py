@@ -679,6 +679,8 @@ def plan_steps(job, person: str, first: tuple, duet: dict | None, second: tuple)
 def voice_done(job, pv: dict, v, person: str):
     """The job sheet: a singer's voice is decided. The step running says what came of it; the part's steps still to
     come won't run (a voice found, so nothing is trained)."""
+    if job is None or not hasattr(job, "running_step"):
+        return
     cur = job.running_step()
     mine = [s for s in list(job.steps) if s["part"] == job.part]
     if (cur is None or cur["part"] != job.part) and not any(s["state"] == "done" for s in mine):
@@ -697,6 +699,8 @@ def voice_done(job, pv: dict, v, person: str):
 
 def voice_alone(job, text: str):
     """The job sheet: a duet's second voice couldn't be had, so the first sings alone (said on the step that found it)."""
+    if job is None or not hasattr(job, "running_step"):
+        return
     cur = job.running_step()
     if cur is not None and cur["part"] == job.part:
         job.step_done(sub=text)
@@ -785,7 +789,8 @@ def _second_singer(job, duet: dict, prefer_train: bool, control, push, plan: dic
     duet["voice"] when it's found."""
     from ..doubleagent.service import NothingToUse
     who, pb = duet["with"], {"train_est_s": plan["duet"].get("train_est_s")}
-    job.part = f"voice:{who}"   # (the job sheet: the second singer's own part)
+    if job is not None:
+        job.part = f"voice:{who}"   # (the job sheet: the second singer's own part)
     try:
         pb["subject"] = subject_of(who, None)
     except Exception:   # noqa: BLE001 - found by name alone, as before
