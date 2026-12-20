@@ -1055,7 +1055,7 @@ def forget(run: Run, page: Page, w: World):
     page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
     page.until("document.querySelectorAll('#pcs .pc').length === 1", "the list")
     page.js("window.confirm = () => true; document.querySelector('#pcs .pc .pc-more').open = true; "
-            "[...document.querySelectorAll('#pcs .pc .pc-more button')].find(b => b.textContent.startsWith('Forget')).click()")
+            "[...document.querySelectorAll('#pcs .pc .pc-more button')].find(b => b.textContent === 'Unlink from Discord').click()")
     page.until("document.querySelectorAll('#pcs .pc').length === 0", "the PC forgotten")
     run.ok(w.unregistered == [w.pcid], "Forget unlinked the PC this browser had linked to Discord", w.unregistered)
 

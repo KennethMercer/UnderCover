@@ -126,7 +126,7 @@ async function renderList() {
     });
     const forget = document.createElement("button");
     forget.className = "btn";
-    forget.textContent = "Forget on this browser";
+    forget.textContent = p.registered ? "Unlink from Discord" : "Forget on this browser";   // registered here: it unlinks at the relay too
     forget.addEventListener("click", async () => {
       if (!p.registered) {
         if (confirm("Forget this PC on this browser? To come back you'll need a new link from the PC.")) { await store.forgetPc(p.pcid); renderList(); }
