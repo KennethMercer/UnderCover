@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>running</title>
+</head>
+<body>
+<!-- The tunnel shim's headless test (tests/smoke.py u_remote_shim). This page plays the shell and a fake PC; the
+     sealed frame it makes runs remote/web/shim.js and then shim-test.js as the page. The result goes into the title:
+     "PASS n" or "FAIL <what>". The image below holds this page's load event until the test is over, so that
+     Chrome's --dump-dom waits for it. -->
+<pre id="out"></pre>
+<script src="shim-test.js"></script>
+<img src="/hold" alt="">
+</body>
+</html>

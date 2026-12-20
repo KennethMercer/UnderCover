@@ -79,7 +79,7 @@ export async function finish() {
   if (err) throw new Error("Discord sign-in didn't finish: " + String(err).slice(0, 120));
   if (!verifier) throw new Error("That sign-in started in another tab. Sign in again here.");
   keep(await post("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }));
-  return back;
+  return back || "/";   // (never null after a sign-in: null means none happened)
 }
 
 let refreshing = null;

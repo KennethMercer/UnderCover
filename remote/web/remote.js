@@ -256,7 +256,8 @@ async function start() {
     if (l) sessionStorage.setItem(LINK_KEY, l.fragment);
     history.replaceState(null, "", "/");   // the code leaves the address bar and the history at once
   }
-  try { await auth.finish(); } catch (e) { say($("auth-error"), e.message); show("auth-error", true); }
+  let justSignedIn = false;
+  try { justSignedIn = (await auth.finish()) !== null; } catch (e) { say($("auth-error"), e.message); show("auth-error", true); }
 
   $("sign-in").addEventListener("click", () => auth.signIn("/"));
   $("sign-out").addEventListener("click", async () => { await auth.signOut(); renderList(); });
@@ -276,6 +277,9 @@ async function start() {
 
   if (!store.hasX25519()) { say($("auth-error"), "This browser can't do the encryption Remote needs. Try a current Chrome, Edge, Firefox or Safari."); show("auth-error", true); }
   await renderList();
+  // back from Discord with a link waiting: carry on with it (the person chose Continue before signing in)
+  const l = pendingLink();
+  if (justSignedIn && l && auth.who()) finishLink(l);
 }
 
 start();
