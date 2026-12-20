@@ -178,5 +178,6 @@ body.in-pc > header, body.in-pc > main, body.in-pc > footer { display: none; }
   .pc-bar { gap: 0 10px; }
   .pc-link .btn { min-height: 40px; padding: 0 18px; }
   .pc-gone h2 { font-size: 22px; }
+  .pc-gone { width: 100%; grid-template-columns: minmax(0, 1fr); justify-items: stretch; place-content: center stretch; }   /* (full width: no shrinking to the text) */
   .pc-gone .go .btn { flex: 1 1 100%; justify-content: center; }
 }

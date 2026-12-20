@@ -1027,7 +1027,7 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
     page.until(SHOWN.format("pc-gone-retry"), "the shell ends the session when the frame tries to leave: the ended panel's Try again on screen", timeout=15)
     state = page.js("document.getElementById('pc-state').textContent")
     why = page.js("document.getElementById('pc-gone-why').textContent")
-    run.ok("tried to leave" in state and why == state, "the shell says the page tried to leave, in the bar and the panel", (state, why))
+    run.ok("tried to go somewhere else" in state and why == state, "the shell says the page tried to leave, in the bar and the panel", (state, why))
     run.ok(page.js("document.querySelectorAll('iframe').length") == 0, "the frame is gone")
     time.sleep(0.5)
     run.ok(not [r for r in w.requests if r[0] == LEAVE_HOST],

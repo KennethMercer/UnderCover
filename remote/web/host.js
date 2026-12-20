@@ -89,7 +89,7 @@ export class SealedFrame {
     f.addEventListener("load", () => this._load());
     // A navigation the shell's policy blocks (frame-src 'none': C7) sends nothing, but Chrome swaps the page for an
     // error page without a second load event: the policy's report is how the shell hears the frame has left.
-    this._csp = e => { if (/^(frame|child)-src/.test(e.effectiveDirective || "")) this.end(new Error("The page tried to leave. Open it again."), true); };
+    this._csp = e => { if (/^(frame|child)-src/.test(e.effectiveDirective || "")) this.end(new Error("The PC's page tried to go somewhere else, so it was closed."), true); };
     document.addEventListener("securitypolicyviolation", this._csp);
     f.srcdoc = buildSrcdoc(page, hash, { store: saved || {}, client: "remote", person: hello.person, owner: hello.owner, version: hello.app });
     parent.appendChild(f);
@@ -98,7 +98,7 @@ export class SealedFrame {
 
   _load() {
     if (this.ended) return;
-    if (++this.loads > 1) return this.end(new Error("The page reloaded. Open it again."), true);
+    if (++this.loads > 1) return this.end(new Error("The PC's page reloaded itself, so it was closed."), true);
     const ch = new MessageChannel();
     this.port = ch.port1;
     this.port.onmessage = ev => { try { this._msg(ev.data); } catch (e) { this.end(new Error("The page sent something this shell won't take."), true); } };
