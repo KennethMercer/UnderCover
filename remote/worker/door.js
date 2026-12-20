@@ -59,9 +59,24 @@ export function tooFast(ip, now, table = seen) {
 async function body(request) {
   const type = request.headers.get("Content-Type") || "";
   if (!type.startsWith("application/json")) return null;
-  const length = request.headers.get("Content-Length");   // checked before anything is read
-  if (length === null || !/^\d{1,5}$/.test(length) || Number(length) > MAX_BODY) return null;
-  const text = await request.text();
+  const length = request.headers.get("Content-Length");   // when given, checked before anything is read
+  if (length !== null && (!/^\d{1,9}$/.test(length) || Number(length) > MAX_BODY)) return null;
+  let text;
+  if (request.body && typeof request.body.getReader === "function") {   // read no more than MAX_BODY, with or without a length
+    const reader = request.body.getReader(), parts = [];
+    let n = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      n += value.byteLength;
+      if (n > MAX_BODY) { try { await reader.cancel(); } catch { /* gone */ } return null; }
+      parts.push(value);
+    }
+    const all = new Uint8Array(n);
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.byteLength; }
+    text = new TextDecoder().decode(all);
+  } else text = await request.text();
   if (text.length > MAX_BODY) return null;
   try { const b = JSON.parse(text); return b && typeof b === "object" && !Array.isArray(b) ? b : null; } catch { return null; }
 }

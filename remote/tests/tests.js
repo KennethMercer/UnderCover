@@ -769,7 +769,18 @@ async function doorChecks() {
   eq(await go(post("/relay/ticket", "x".repeat(cfg.MAX_BODY + 1))), no400);
   eq(await go(post("/relay/ticket", { token, pcid: PC(1) }, cfg.ORIGIN, { "Content-Length": String(cfg.MAX_BODY + 1) })), no400);   // refused before it is read
   eq(await go(post("/relay/ticket", { token, pcid: PC(1) }, cfg.ORIGIN, { "Content-Length": "-1" })), no400);
-  { const r = post("/relay/ticket", { token, pcid: PC(1) }); r.headers.m.delete("content-length"); eq(await go(r), no400); }   // no length given
+  { const r = post("/relay/ticket", { token, pcid: PC(1) }); r.headers.m.delete("content-length"); eq((await go(r))[0], 200); }   // no length given: read, within the cap
+  {   // a body that comes as a stream, with no length: read no further than the cap
+    const r = post("/relay/ticket", "x"), pulled = { n: 0, cancelled: false };
+    r.headers.m.delete("content-length");
+    r.body = new ReadableStream({ pull(c) { pulled.n++; c.enqueue(new Uint8Array(4096).fill(32)); }, cancel() { pulled.cancelled = true; } });
+    eq(await go(r), no400);
+    ok(pulled.cancelled && pulled.n <= Math.ceil(cfg.MAX_BODY / 4096) + 2, "read past the cap: " + pulled.n);
+    const small = post("/relay/ticket", "x"), bytes = enc.encode(JSON.stringify({ token, pcid: PC(1) }));
+    small.headers.m.delete("content-length");
+    small.body = new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, 10)); c.enqueue(bytes.slice(10)); c.close(); } });
+    eq((await go(small))[0], 200);
+  }
   eq(await go(req("POST", "/relay/ticket", { headers: { ...shell, "Content-Type": "text/plain" }, body: { token, pcid: PC(1) } })), no400);
   eq(await go(post("/relay/nowhere", { token, pcid: PC(1) })), [404, { error: "bad" }]);
   eq(w.calls, ["register"]);   // only what was worth asking reached the Ledger
