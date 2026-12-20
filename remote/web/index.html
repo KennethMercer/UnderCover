@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>UnderCover</title>
-<meta name="description" content="Make your PC sing and speak in the voices you choose. Free software for Windows.">
+<meta name="description" content="UnderCover makes covers and speech in the voices you choose, right on your PC. It's free software for Windows.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="site.css">
 <script src="site.js" defer></script>
@@ -19,20 +19,20 @@
 
 <main>
 <section class="hero">
-  <h1>Make your PC sing and speak in the voices you choose.</h1>
-  <p class="lead">It all happens on your own machine, so there's no account to make, and nothing you create leaves your PC unless you send it. UnderCover is free software for Windows, and your graphics card does the heavy lifting.</p>
+  <h1>Make covers and speech in the voices you choose, right on your own PC.</h1>
+  <p class="lead">Everything runs on your computer, powered by your graphics card. No account is required, and what you make stays on your machine. UnderCover is free software for Windows.</p>
   <ul class="parts">
-    <li class="fm"><b>FrontMan</b><span>Sings any song in another voice. Give it two voices and they'll trade lines.</span></li>
-    <li class="da"><b>DoubleAgent</b><span>Trains new voices. It hunts down clean clips of a person, strips out everything but their voice, and can keep working on it overnight.</span></li>
-    <li class="se"><b>SpeakEasy</b><span>Reads your text aloud in one of your voices. Once a voice has learnt how someone talks, it reads the way they would.</span></li>
-    <li class="sh"><b>SafeHouse</b><span>The back room. It keeps your covers, speech, songs and voices, makes backups, and has a doctor on call when the install acts up.</span></li>
+    <li class="fm"><b>FrontMan</b><span>Sings any song in another voice, or as a duet between two.</span></li>
+    <li class="da"><b>DoubleAgent</b><span>Finds clean clips of a person, isolates their voice and trains a model from it. Overnight training can refine it further.</span></li>
+    <li class="se"><b>SpeakEasy</b><span>Reads text aloud in any of your voices. Once a voice has learnt how a person speaks, it reads in their style.</span></li>
+    <li class="sh"><b>SafeHouse</b><span>Keeps your covers, speech, songs and voices in one library, with backups and a built-in doctor that checks the installation.</span></li>
   </ul>
   <div class="go">
     <a class="btn primary" id="dl" href="https://github.com/KennethMercer/UnderCover/releases/latest">Download UnderCover</a>
     <a class="btn" href="#install">How to install</a>
   </div>
-  <p class="meta" id="dl-say">Needs Windows&nbsp;10&nbsp;or&nbsp;11. The newest release is on GitHub.</p>
-  <p class="note" id="not-windows" hidden>UnderCover runs on a Windows PC, so open this page there to get it.</p>
+  <p class="meta" id="dl-say">Requires Windows&nbsp;10&nbsp;or&nbsp;11. The latest release is on GitHub.</p>
+  <p class="note" id="not-windows" hidden>UnderCover requires a Windows PC. Open this page on one to download it.</p>
 </section>
 
 <section id="install">
@@ -42,37 +42,37 @@
       <h3>What it needs</h3>
       <ul class="facts">
         <li>Windows 10 (version 2004 or later) or Windows 11, 64-bit.</li>
-        <li>A graphics card to do the real work. On AMD, one that ROCm for Windows supports (Radeon RX 7700 or newer in the RX 7000 series, RX 9060, RX 9070, Radeon AI PRO R9700, Radeon PRO W7800 or W7900). On NVIDIA, anything from the GTX 900 series on. Without one it still runs on the processor, much more slowly, and it can't train voices.</li>
-        <li>About 22.5 GB of free disk space. The installer checks there's room before it starts.</li>
-        <li>An internet connection for setup. It downloads about 11.4 GB with an AMD card, 12.0 GB with an NVIDIA card or 9.3 GB without a supported card, and no more AI models come down after that.</li>
+        <li>An AMD graphics card supported by ROCm for Windows (Radeon RX 7700 or newer in the RX 7000 series, RX 9060, RX 9070, Radeon AI PRO R9700, Radeon PRO W7800 or W7900), or an NVIDIA graphics card from the GTX 900 series or later. Without a supported card, UnderCover runs on the processor, much more slowly and without voice training.</li>
+        <li>About 22.5 GB of free disk space. The installer checks the available space before it begins.</li>
+        <li>An internet connection during setup. Setup downloads about 11.4 GB with an AMD card, 12.0 GB with an NVIDIA card or 9.3 GB without a supported card. No further AI models are downloaded after setup.</li>
       </ul>
     </div>
     <div>
       <h3>Steps</h3>
       <ol class="steps">
-        <li>Run <code id="exe-name">UnderCover-Setup.exe</code>. It installs for your Windows user only, so it doesn't need administrator rights.</li>
-        <li>The installer isn't signed, so Windows may say <q>Windows protected your PC</q>. Choose <b>More info</b>, then <b>Run anyway</b>.</li>
-        <li>Pick where your files should live. The defaults are fine.</li>
-        <li>Setup then downloads and checks everything. On a 75 Mbit/s connection that took about 22 minutes, and it finishes with a self-test. If you cancel, what's done is kept, and running the installer again picks up where it left off.</li>
-        <li>Start UnderCover from the Start menu. It opens in your browser at <code>http://127.0.0.1:7860</code>.</li>
+        <li>Open <code id="exe-name">UnderCover-Setup.exe</code>. It installs for your Windows user account only and doesn't require administrator rights.</li>
+        <li>The installer isn't signed, so Windows may show <q>Windows protected your PC</q>. Click <b>More info</b>, then click <b>Run anyway</b>.</li>
+        <li>Choose where to keep your files, or use the defaults.</li>
+        <li>Setup downloads and verifies everything, then runs a self-test. On a 75 Mbit/s connection, this took about 22 minutes. If you cancel, your progress is kept, and running the installer again continues from where it stopped.</li>
+        <li>Choose UnderCover in the Start menu. It opens in your browser at <code>http://127.0.0.1:7860</code>.</li>
       </ol>
     </div>
   </div>
   <div class="panel check">
     <h3>Check the download</h3>
-    <p>To check the download arrived intact, run this in PowerShell from the folder you saved it in.</p>
+    <p>To verify the download, open PowerShell in the folder where you saved it and enter this command.</p>
     <pre><code id="hash-cmd">Get-FileHash .\UnderCover-Setup.exe</code></pre>
-    <p id="hash-say">The SHA-256 it prints should match the one on the release page.</p>
+    <p id="hash-say">The SHA-256 value it returns should match the one on the release page.</p>
   </div>
   <div class="cols">
-    <div><h3>Update</h3><p>Run a newer installer over the old one. Your files and settings stay put.</p></div>
-    <div><h3>Uninstall</h3><p>Use Uninstall UnderCover in the Start menu, or go through Windows Settings, Apps. Your songs, covers, speech, voices and models aren't touched. The uninstaller lists their folders so you can delete them yourself if you want them gone.</p></div>
+    <div><h3>Update</h3><p>To update, run a newer installer. It installs over the current version and keeps your files and settings.</p></div>
+    <div><h3>Uninstall</h3><p>Choose Uninstall UnderCover in the Start menu, or go to Windows Settings &gt; Apps. Your songs, covers, speech, voices and models are kept. The uninstaller lists their folders so you can remove them yourself.</p></div>
   </div>
 </section>
 
 <section id="remote">
   <h2>UnderCover Remote <span class="tag">coming soon</span></h2>
-  <p>Soon you'll be able to log in with Discord and use your UnderCover from anywhere, or a friend's, if they've shared it with you. What passes between you and the PC is encrypted end to end. The relay in the middle carries the messages but can't open them.</p>
+  <p>Sign in with Discord to use your UnderCover from anywhere, or one a friend has shared with you. Everything between you and the PC is end-to-end encrypted, so the relay that connects you can pass data along but never read it.</p>
   <!-- The stages: move class="now" to the current one, and class="done" onto the ones finished. This list is the only place to edit -->
   <ol class="stages" aria-label="How far along it is">
     <li class="now">Relay and encryption</li>
@@ -85,7 +85,7 @@
 
 <section id="contribute">
   <h2>Contribute</h2>
-  <p>UnderCover is free software, licensed under the GNU Affero General Public License, version 3 or later. The code, the issue tracker and every release live on GitHub.</p>
+  <p>UnderCover is free software, licensed under the GNU Affero General Public License, version 3 or later. Its code, issue tracker and releases are on GitHub.</p>
   <ul class="links">
     <li><a href="https://github.com/KennethMercer/UnderCover">The repository</a></li>
     <li><a href="https://github.com/KennethMercer/UnderCover/blob/main/CONTRIBUTING.md">How to contribute</a></li>
@@ -94,6 +94,6 @@
 </section>
 </main>
 
-<footer><p>Use only voices you have the right to use. When you share something you made with one, say it's synthetic.</p></footer>
+<footer><p>Use only voices you have the right to use, and disclose that a recording is synthetic when you share it.</p></footer>
 </body>
 </html>
