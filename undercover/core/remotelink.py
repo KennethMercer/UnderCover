@@ -572,7 +572,7 @@ class Link:
             if not ready:
                 raise wsclient.WsError("the relay didn't say ready")
             self._set("connected")
-            self._polls = 0
+            self._polls = 1   # (connected once: a drop while the link is being opened is asked after at once)
             sender.start()
             key, prologue = noise.private_key(ident["key"]), noise.prologue(ident["pcid"])
             pinged = swept = time.monotonic()
