@@ -3,6 +3,24 @@
 What changed in UnderCover, by release. The headings summarise; the detail is in the git history, under the names
 in brackets.
 
+## 1.2.1 (2026-12-20)
+
+**Your phone** (onephone, phonein, tailnet2, tspipe, loopguard, linkfix, linkflag, link121)
+- One link that works anywhere, at home or away: set it up in Settings on the PC by signing in to Tailscale once,
+  scanning the code with the phone and pressing Allow.
+- A phone paired on the home Wi-Fi before keeps working there, with one button to move it to the new link.
+- When the Tailscale account already has other devices on it, the link holds off and says why.
+
+**The one-shot** (oneshotfast, oneshotdl, duetdl, duetparse, copy121)
+- It downloads ready-made voices first and trains only when there is nothing close enough, so a first cover takes
+  minutes. Before it starts it says which way it goes and about how long.
+- "Train a new voice instead" is one switch, remembered in this browser.
+- Two singers named after "as" always make a duet, both found before it starts; a name that is already one of your
+  voices stays one.
+
+**Tests** (cifix120)
+- The unit checks hold on a clean runner (a short temp path, no ffmpeg).
+
 ## 1.2.0 (2026-11-10)
 
 **Duets** (nobacking, holdparts, residue, notop, chordnote, duetpolish, duetwords, shapeh)

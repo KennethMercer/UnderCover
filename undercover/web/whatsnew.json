@@ -2,6 +2,17 @@
   "about": "What's new: newest first. Whoever merges a change the user will notice adds one entry at the top: a new id, the date, a short title, 1 to 4 plain lines. The page shows the entries newer than the last one this browser saw (whatsnew.js); SafeHouse's System room lists them all.",
   "entries": [
     {
+      "id": "2026-12-20-v121",
+      "date": "2026-12-20",
+      "title": "UnderCover 1.2.1",
+      "lines": [
+        "Your phone: one link that works anywhere, at home or away. Set it up in Settings on the PC: sign in to Tailscale once, scan the code with your phone, and press Allow.",
+        "A phone paired on your home Wi-Fi before keeps working there, with one button to move it to the new link.",
+        "A one-shot cover downloads ready-made voices first, so your first song takes minutes, not hours, and it says which way it goes and how long before it starts. Train a new voice instead is one switch.",
+        "In the one-shot, naming two singers after \"as\" always makes a duet, the two taking turns, both found before it starts. A pair that's already one of your voices stays one."
+      ]
+    },
+    {
       "id": "2026-11-10-v120",
       "date": "2026-11-10",
       "title": "UnderCover 1.2",
