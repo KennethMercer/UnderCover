@@ -15,6 +15,9 @@ import { SealedFrame, FrameError, pickFolder } from "./host.js";
 // Remote can make) and a browser that already knows a PC still work.
 const LIVE = false;
 const LINK_KEY = "uc-remote-link";
+// the link the person chose Continue for, before a sign-in: only that carries a link out afterwards, never a plain
+// Sign in (the maintainers' notes, CounterIntelligence, CI-105)
+const LINK_GO = "uc-remote-link-go";
 const $ = id => document.getElementById(id);
 const say = (el, text) => { el.textContent = text; };
 
@@ -91,7 +94,8 @@ async function renderList() {
   show("signed-out", !who);
   show("signed-in", !!who);
   show("linking", !!link);
-  if (link) say($("linking-what"), link.hash ? "Link this PC to your Discord account." : "Add this browser as one of your devices.");
+  if (link) say($("linking-what"), (link.hash ? "Link this PC to your Discord account. This makes you its owner." : "Add this browser as one of your devices.") +
+                 " Continue only if you made this link at your own PC just now.");
   if (!who) return;
   say($("who"), who.name || "your Discord account");
   const list = $("pcs");
@@ -124,7 +128,21 @@ async function renderList() {
     forget.className = "btn";
     forget.textContent = "Forget on this browser";
     forget.addEventListener("click", async () => {
-      if (confirm("Forget this PC on this browser? To come back you'll need a new link from the PC.")) { await store.forgetPc(p.pcid); renderList(); }
+      if (!p.registered) {
+        if (confirm("Forget this PC on this browser? To come back you'll need a new link from the PC.")) { await store.forgetPc(p.pcid); renderList(); }
+        return;
+      }
+      // linked to the Discord account from here: unlinked at the relay too, so it doesn't keep one of the account's places
+      if (!confirm("Forget this PC and unlink it from your Discord account? To use it again, choose Link to Discord on the PC.")) return;
+      try {
+        const token = await auth.token();
+        if (!token) throw new Error("You're signed out.");
+        await door.unregister(token, p.pcid);
+      } catch (e) {
+        if (!confirm(`The relay couldn't unlink it (${e.message}) Forget it on this browser anyway?`)) return;
+      }
+      await store.forgetPc(p.pcid);
+      renderList();
     });
     more.append(sum, rename, forget);
     li.append(name, meta, open, more);
@@ -253,6 +271,7 @@ async function finishLink(link) {
   try {
     const token = await auth.token();
     if (!token) { leavePc(); return; }
+    const had = await store.pc(link.pcid);
     if (link.hash) await door.register(token, link.pcid, link.hash);
     const device = await store.deviceKey();
     const proof = await door.assertion(token, link.pcid, device.pub);
@@ -260,7 +279,8 @@ async function finishLink(link) {
     sessionStorage.removeItem(LINK_KEY);
     let hello = got.hello;
     if (hello.enrol) hello = await got.s.enrol({ code: link.code, proof, name: deviceName() });
-    const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: hello.pc || "", person: hello.person, owner: hello.owner, seen: Date.now() });
+    const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: hello.pc || "", person: hello.person, owner: hello.owner, seen: Date.now(),
+                                    registered: !!link.hash || !!(had && had.registered) });
     ui.current = null;
     const ready = { s: got.s, hello };
     got = null;   // openPc owns the session now
@@ -285,10 +305,12 @@ async function start() {
   let justSignedIn = false;
   try { justSignedIn = (await auth.finish()) !== null; } catch (e) { say($("auth-error"), e.message); show("auth-error", true); }
 
-  $("sign-in").addEventListener("click", () => auth.signIn("/"));
+  $("sign-in").addEventListener("click", () => { sessionStorage.removeItem(LINK_GO); auth.signIn("/"); });
   $("sign-out").addEventListener("click", async () => { await auth.signOut(); renderList(); });
   $("forget-browser").addEventListener("click", async () => {
-    if (!confirm("Forget this browser? Its key and every PC it knows are removed here. The PCs still list it until you remove it there.")) return;
+    if (!confirm("Forget this browser? Its key and every PC it knows are removed here, and the PCs you linked to Discord from here are unlinked. The PCs still list this browser until you remove it there.")) return;
+    const token = await auth.token().catch(() => null);
+    if (token) for (const p of await store.pcs()) if (p.registered) await door.unregister(token, p.pcid).catch(() => {});   // best effort
     await store.forgetAll();
     await auth.signOut();
     sessionStorage.removeItem(LINK_KEY);
@@ -301,14 +323,21 @@ async function start() {
   $("pc-gone-retry").addEventListener("click", retry);
   $("pc-link-go").addEventListener("click", () => show("pc-link", false));
   $("pc-link-no").addEventListener("click", () => show("pc-link", false));
-  $("link-go").addEventListener("click", () => { const l = pendingLink(); if (l) (auth.who() ? finishLink(l) : auth.signIn("/")); });
-  $("link-cancel").addEventListener("click", () => { sessionStorage.removeItem(LINK_KEY); renderList(); });
+  $("link-go").addEventListener("click", () => {
+    const l = pendingLink();
+    if (!l) return;
+    if (auth.who()) return finishLink(l);
+    sessionStorage.setItem(LINK_GO, l.fragment);
+    auth.signIn("/");
+  });
+  $("link-cancel").addEventListener("click", () => { sessionStorage.removeItem(LINK_KEY); sessionStorage.removeItem(LINK_GO); renderList(); });
 
   if (!store.hasX25519()) { say($("auth-error"), "This browser can't do the encryption Remote needs. Try a current Chrome, Edge, Firefox or Safari."); show("auth-error", true); }
   await renderList();
   // back from Discord with a link waiting: carry on with it (the person chose Continue before signing in)
-  const l = pendingLink();
-  if (justSignedIn && l && auth.who()) finishLink(l);
+  const l = pendingLink(), go = sessionStorage.getItem(LINK_GO);
+  sessionStorage.removeItem(LINK_GO);
+  if (justSignedIn && l && go === l.fragment && auth.who()) finishLink(l);
 }
 
 start();

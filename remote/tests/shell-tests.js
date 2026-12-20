@@ -6,6 +6,7 @@ import * as noise from "../web/noise.js";
 import * as wire from "../web/wire.js";
 import * as S from "../web/session.js";
 import { cleanSaved } from "../web/store.js";
+import { staticPath } from "../web/host.js";
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const ok = (cond, what) => { if (!cond) throw new Error(what || "check failed"); };
@@ -71,6 +72,9 @@ async function sessionBasics() {
   const who = await s.hello;
   eq(who, { app: "1.2.1", pc: "DESK-7", person: "Sam", device: "Phone", owner: true, full: true, groups: [] }, "the hello");
   eq([...pc.deviceKey], [...device.pub], "the PC learns this device's key");
+  await until(() => pc.of(S.READY).length === 1, "READY");
+  eq(pc.frames[0].type, S.READY, "READY is the first sealed frame, at once");
+  eq([pc.frames[0].id, pc.frames[0].body.length], [0, 0], "READY: stream 0, empty");
 
   // a GET, answered in pieces
   const got = [];
@@ -172,6 +176,8 @@ async function sessionEnrolAndEndings() {
     await pc.send(S.HELLO, 0, j({ v: 1, app: "1.2.1", person: "Sam", device: "Sam's phone", owner: false, full: false, groups: ["covers"] }));
     eq((await after).groups, ["covers"], "the hello after enrolment");
     eq(s.state, "open", "open after enrolment");
+    await tick(40);
+    eq(pc.of(S.READY).length, 0, "no READY around an enrolment (the ENROL was the sealed frame)");
     s.close();
   }
   // the PC says no: ERROR, its words (capped), and the session ends
@@ -184,7 +190,7 @@ async function sessionEnrolAndEndings() {
     await pc.send(S.ERROR, 0, j({ error: "That code has been used. " + "x".repeat(500) }));
     let e = null;
     try { await after; } catch (err) { e = err; }
-    ok(e && e.kind === "refused" && e.message.startsWith("That code has been used.") && e.message.length <= 300, "the refusal, capped");
+    ok(e && e.kind === "refused" && e.message.startsWith("The PC said: That code has been used.") && e.message.length <= 313, "the refusal, marked as the PC's words and capped: " + (e && e.message.slice(0, 40)));
     ok(s.state === "closed" && pc.ws.closedWith === 1000, "the session closes");
   }
   // a hello this page doesn't know
@@ -248,7 +254,7 @@ async function sessionFrames(load) {
   const hex = b => [...b].map(x => x.toString(16).padStart(2, "0")).join("");
   const unhex = s => Uint8Array.from(s.match(/../g) || [], x => parseInt(x, 16));
   for (const f of v.frames) eq(hex(S.frame(f.type, f.stream, unhex(f.payload))), f.frame, f.name);
-  eq([S.HELLO, S.ENROL, S.ERROR, S.REQ, S.BODY, S.END, S.RES, S.CANCEL, S.CREDIT], v.types, "the type numbers");
+  eq([S.HELLO, S.ENROL, S.ERROR, S.READY, S.REQ, S.BODY, S.END, S.RES, S.CANCEL, S.CREDIT], v.types, "the type numbers");
   return `${v.frames.length} frames`;
 }
 
@@ -263,7 +269,20 @@ function savedSettings() {
   return "byte counts match the shim's";
 }
 
+// the frame's static files: its own version folder only, judged after the browser's own resolving (CI-104)
+function staticPaths() {
+  const dir = "/v/0123456789abcdef/";
+  eq(staticPath(dir + "app.js", dir), dir + "app.js", "a file in the folder");
+  eq(staticPath(dir + "fonts/a.woff2?v=2", dir), dir + "fonts/a.woff2?v=2", "a subfolder, a query");
+  for (const bad of [dir + "../../remote.js", dir + "%2e%2e/%2e%2e/remote.js", dir + "%2E%2e/%2e%2E/relay/health",
+                     dir + "%2e%2e/fedcba9876543210/page.txt", dir + ".%2e/x", dir + "a%2fb", dir + "a%5cb", dir + "a\\b",
+                     "/v/fedcba9876543210/page.txt", "/remote.js", "//evil.example/v/0123456789abcdef/x", dir + "a b", dir + "x#y", 7, null])
+    eq(staticPath(bad, dir), null, "refused: " + String(bad));
+  return "only its own folder";
+}
+
 export const SHELL_CHECKS = [
+  ["the frame's static files (web/host.js): its own version folder only, after resolving", staticPaths],
   ["a PC's saved settings (web/store.js): the shim's count, one too big left out alone", savedSettings],
   ["the session's frames, byte for byte (tests/session_frames.json)", sessionFrames],
   ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],

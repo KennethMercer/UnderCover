@@ -4,6 +4,8 @@
 // The relay is told nothing but a one-minute ticket. Everything else is sealed (Noise IK, noise.js) and batched
 // (wire.js): the handshake's two messages, then frames [type u8][stream u32 BE][payload]:
 //   HELLO 0x01 (PC, JSON)   ENROL 0x02 (us, JSON, stream 0)   ERROR 0x03 (PC, JSON {error}, then the session ends)
+//   READY 0x04 (us, stream 0, empty: sent the moment a known device reads HELLO; a sealed frame from us is what tells
+//   the PC this session isn't a replayed handshake, so it goes before the page is fetched; an older PC ignores it)
 //   REQ 0x10 (us, JSON {m, p, h, n})   BODY 0x11   END 0x12   RES 0x13 (PC, JSON {s, h})   CANCEL 0x14   CREDIT 0x15 (u32)
 // Streams are ours, start at 1 and only go up. We may send 1 MiB of a body before the PC grants more; the PC may send
 // 2 MiB of an answer before we grant more, so the caller must grant (stream.grant) as it consumes.
@@ -14,7 +16,7 @@
 import * as noise from "./noise.js";
 import * as wire from "./wire.js";
 
-export const HELLO = 0x01, ENROL = 0x02, ERROR = 0x03, REQ = 0x10, BODY = 0x11, END = 0x12, RES = 0x13, CANCEL = 0x14, CREDIT = 0x15;
+export const HELLO = 0x01, ENROL = 0x02, ERROR = 0x03, READY = 0x04, REQ = 0x10, BODY = 0x11, END = 0x12, RES = 0x13, CANCEL = 0x14, CREDIT = 0x15;
 const HEAD = 5;
 const MAX_PLAIN = noise.MAX_MSG - noise.TAG;
 export const MAX_CHUNK = MAX_PLAIN - HEAD;   // body bytes in one frame
@@ -154,7 +156,8 @@ export class Session {
     if (type === HELLO && id === 0) return this._helloFrame(body);
     if (type === ERROR && id === 0) {
       const e = json(body);
-      const said = e && typeof e.error === "string" ? e.error.slice(0, 300) : "The PC ended the session.";
+      // the PC's own words, marked as its own (the maintainers' notes, CounterIntelligence, CI-106)
+      const said = e && typeof e.error === "string" && e.error.trim() ? "The PC said: " + e.error.trim().slice(0, 300) : "The PC ended the session.";
       return this._fail(new SessionError(said, "refused"));
     }
     if (this.state !== "open") throw new SessionError("A frame before the PC said hello.");
@@ -196,8 +199,10 @@ export class Session {
     const clean = v => typeof v === "string" ? v.slice(0, 120) : "";
     const info = { app: clean(h.app), pc: clean(h.pc).slice(0, 40), person: clean(h.person), device: clean(h.device), owner: h.owner === true, full: h.full === true,
                    groups: Array.isArray(h.groups) ? h.groups.filter(g => typeof g === "string").slice(0, 16).map(clean) : [] };
+    const first = this.state === "hello";   // (after ENROL, the ENROL itself was the sealed frame)
     this.state = "open";
     clearTimeout(this.deadline);
+    if (first) { this._send(READY, 0); this._flush(); }
     this._helloR(info);
   }
 

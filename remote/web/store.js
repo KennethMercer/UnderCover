@@ -69,7 +69,8 @@ export function cleanPc(p) {
   if (!(p.key instanceof Uint8Array) || p.key.length !== 32) return null;
   return { pcid: p.pcid, key: p.key, label: typeof p.label === "string" ? p.label.slice(0, MAX_LABEL) : "",
            person: typeof p.person === "string" ? p.person.slice(0, MAX_LABEL) : "", owner: p.owner === true,
-           added: Number.isFinite(p.added) ? p.added : Date.now(), seen: Number.isFinite(p.seen) ? p.seen : 0 };
+           added: Number.isFinite(p.added) ? p.added : Date.now(), seen: Number.isFinite(p.seen) ? p.seen : 0,
+           registered: p.registered === true };   // registered: this browser linked it to the Discord account (Forget unlinks it)
 }
 
 export async function pcs() {

@@ -59,7 +59,7 @@ LEAVE_HOST = "example.invalid"
 OFF_HOST = "catcave.gg"   # the same files served without our headers, where the shell must not run
 CODE = "TESTCODE"
 
-HELLO, ENROL, ERROR, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
+HELLO, ENROL, ERROR, READY, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x04, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
 HEAD = 5
 MAX_CHUNK = noise.MAX_MSG - noise.TAG - HEAD   # 65514 body bytes in one frame
 OUT_WINDOW = 2 << 20     # what the stand-in PC may send on a stream before the browser grants more
@@ -156,6 +156,7 @@ class World:
         self.tokens: set[str] = set()
         self.tickets: set[str] = set()
         self.registered: list[str] = []
+        self.unregistered: list[str] = []
         self.asserts: list[tuple[str, str]] = []     # (cnf, assertion)
         self.code_used = False
         self.devices: dict[bytes, str] = {}          # device key -> its name, once enrolled
@@ -169,6 +170,7 @@ class World:
         self.verbose = False
         self.offline = 0         # (--shots) the next sockets the relay closes with 4001, the PC offline
         self.hold_hello = 0.0    # (--shots) seconds the PC waits before its HELLO
+        self.readies = 0         # READY frames seen (a known device sends one after HELLO)
 
     def note(self, text: str):
         if self.verbose:
@@ -410,6 +412,9 @@ class PcSession:
         body = plain[HEAD:]
         if self.state == "enrol":
             return self._enrol(body) if kind == ENROL and sid == 0 else self.close()
+        if kind == READY and sid == 0 and not body:   # a known device's first sealed frame
+            w.readies += 1
+            return
         if kind == REQ:
             return self._request(sid, body)
         s = self.streams.get(sid)
@@ -719,6 +724,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(400, {"error": "bad"})
             w.registered.append(b["pcid"])
             return self._json(200, {"ok": True})
+        if path == "/relay/unregister":
+            w.unregistered.append(b["pcid"])
+            return self._json(200, {"ok": True})
         if path == "/relay/assert":
             cnf = b.get("cnf")
             if not isinstance(cnf, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cnf):
@@ -963,6 +971,14 @@ def link_and_open(run: Run, page: Page, w: World):
     page.cdp.call("Page.navigate", {"url": w.link}, session=page.s)
     page.until("(() => { const l = document.getElementById('linking'); return !!l && !l.hidden; })()", "the shell shows the pending link")
     run.ok(page.js("location.pathname + location.hash") == "/", "the link's code leaves the address bar at once")
+    if not w.registered:   # a plain Sign in with a link waiting signs in and leaves the link waiting
+        page.js("document.getElementById('sign-in').click()")
+        page.until("(() => { const s = document.getElementById('signed-in'); return !!s && !s.hidden; })()", "signed in by the plain button", timeout=40)
+        time.sleep(1.0)
+        run.ok(not w.registered and not w.asserts and page.js(SHOWN.format("linking")),
+               "a plain sign-in carries no link out: nothing registered, the link still waits for Continue", w.registered)
+        page.js("document.getElementById('sign-out').click()")
+        page.until("(() => { const s = document.getElementById('signed-out'); return !!s && !s.hidden; })()", "signed out again")
     page.js("document.getElementById('link-go').click()")
     page.until("document.body.classList.contains('in-pc') && document.getElementById('pc-state').textContent === 'Connected'",
                "Connected after the sign-in (no second click)", timeout=40, stop=SHELL_STATE)
@@ -1034,6 +1050,16 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
            "nothing ever asked for example.invalid")
 
 
+def forget(run: Run, page: Page, w: World):
+    """Forget on this browser, for a PC linked to Discord from here: unlinked at the relay too."""
+    page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
+    page.until("document.querySelectorAll('#pcs .pc').length === 1", "the list")
+    page.js("window.confirm = () => true; document.querySelector('#pcs .pc .pc-more').open = true; "
+            "[...document.querySelectorAll('#pcs .pc .pc-more button')].find(b => b.textContent.startsWith('Forget')).click()")
+    page.until("document.querySelectorAll('#pcs .pc').length === 0", "the PC forgotten")
+    run.ok(w.unregistered == [w.pcid], "Forget unlinked the PC this browser had linked to Discord", w.unregistered)
+
+
 def second_visit(run: Run, page: Page, w: World):
     enrolled = sum(1 for s in w.sessions if s["enrolled"])
     n = len(w.sessions)
@@ -1046,6 +1072,7 @@ def second_visit(run: Run, page: Page, w: World):
                "the known PC opens", timeout=30, stop=SHELL_STATE)
     run.ok(len(w.sessions) == n + 1 and not w.sessions[-1]["enrol_asked"] and w.sessions[-1]["hello"] is not None,
            "the PC knew the browser: HELLO at once, no ENROL")
+    run.ok(w.readies >= 1, "the browser sent READY at once after that HELLO, its first sealed frame", w.readies)
     run.ok(sum(1 for s in w.sessions if s["enrolled"]) == enrolled, "no second enrolment")
     run.ok(page.js("document.querySelectorAll('iframe').length") == 1, "the frame is back")
 
@@ -1197,6 +1224,7 @@ def main(argv=None) -> int:
                 return 0
             first_visit(run, page, w, a.shots, frame_checks=(WEB / "shim.js").is_file())
             second_visit(run, page, w)
+            forget(run, page, w)
             run.ok(not w.errors, "the stand-in PC saw no protocol errors", w.errors)
         except KeyboardInterrupt:
             return 0

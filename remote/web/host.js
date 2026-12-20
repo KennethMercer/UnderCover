@@ -74,6 +74,16 @@ export function cleanHeaders(h) {
 
 const PATH = /^\/[\x21-\x7e]{0,2047}$/;
 
+// A file the frame may have from the site: inside its own version folder once the browser has resolved it (fetch reads
+// %2e%2e as ".."), with no encoded dot, slash or backslash at all. -> the path to fetch, or null.
+export function staticPath(p, dir) {
+  if (typeof p !== "string" || !PATH.test(p) || !p.startsWith(dir) || p.includes("..") || p.includes("\\") || /%(2e|2f|5c)/i.test(p)) return null;
+  let u;
+  try { u = new URL(p, SITE); } catch { return null; }
+  if (u.origin !== SITE || !u.pathname.startsWith(dir) || u.pathname + u.search !== p) return null;
+  return p;
+}
+
 export class SealedFrame {
   // parent: the element to put the frame in; session: an open Session; hash: the version folder; page: page.txt's text;
   // hello: the PC's hello (person, owner...); saved: the PC's saved settings; on: {store(data), open(url), end(reason)}.
@@ -178,8 +188,9 @@ export class SealedFrame {
   // The page's own files, from its version folder on this site (fetched once, kept for the frame's life).
   async _static(id, p) {
     if (!Number.isInteger(id) || id <= 0) return;
-    if (typeof p !== "string" || !p.startsWith(this.dir) || p.includes("..") || p.includes("\\") || !PATH.test(p))
-      return this._post({ t: "res", id, s: 404, h: { "content-type": "text/plain" } }), this._post({ t: "end", id });
+    const at = staticPath(p, this.dir);
+    if (!at) return this._post({ t: "res", id, s: 404, h: { "content-type": "text/plain" } }), this._post({ t: "end", id });
+    p = at;
     try {
       let got = this.statics.get(p);
       if (!got) {

@@ -75,7 +75,7 @@ export async function finish() {
   const back = sessionStorage.getItem(BACK);
   sessionStorage.removeItem(VERIFIER);
   sessionStorage.removeItem(BACK);
-  if (err) throw new Error("Discord sign-in didn't finish: " + String(err).slice(0, 120));
+  if (err) throw new Error("The Discord sign-in didn't finish. Try again.");   // never the address's own words (CI-106)
   if (!verifier) throw new Error("Sign in again.");   // a code this tab never asked for: dropped, no request made
   keep(await post("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }));
   return back || "/";   // (never null after a sign-in: null means none happened)
