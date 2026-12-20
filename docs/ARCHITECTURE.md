@@ -895,7 +895,7 @@ web page that uses them, and sharing with friends, come next.
   session its messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block;
   each `Relay` tells it the PC's vouches promptly and when the PC goes. No one account can fill the shared ceilings:
   each has a small daily allowance of connections no PC vouches for, and tries at a PC's secret are held per address
-  (a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
+  (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
   a WebSocket close code a browser can read, or a 503 with the time it ends, and the door stops asking until then.
   The limits are in `remote/worker/config.js`.
 

@@ -885,6 +885,7 @@ async function doorChecks() {
   // addresses: an IPv6 address counts as its /64, for the limits and for the ticket
   eq([door.addr("203.0.113.5"), door.addr("2001:db8:1:2:3:4:5:6"), door.addr("2001:DB8::1"), door.addr("2001:0db8:0:0:ffff::1"), door.addr("::1")],
     ["203.0.113.5", "2001:db8:1:2::/64", "2001:db8:0:0::/64", "2001:db8:0:0::/64", "0:0:0:0::/64"]);
+  eq([door.wide(door.addr("203.0.113.5")), door.wide(door.addr("2001:db8:1:2:3:4:5:6")), door.wide(door.addr("::1"))], ["203.0.113.5", "2001:db8:1::/48", "0:0:0::/48"]);
   door.forget();
   [status, b] = await go(post("/relay/ticket", { token: await kit.token({ sub: SUB(6) }), pcid: PC(1) }, cfg.ORIGIN, { "CF-Connecting-IP": "2001:db8:1:2::aa" }));
   eq(await go(ws("/relay/c/" + PC(1), b.ticket, { ...shell, "CF-Connecting-IP": "2001:db8:1:3::aa" })), no403);
@@ -964,6 +965,19 @@ async function doorChecks() {
     eq(w.calls.length, asked);
     eq((await go(post("/relay/ticket", { pcid: PC(1), secret }, null, from("198.51.100.21"))))[0], 200);
     eq((await go(post("/relay/ticket", { pcid: PC(1), pass }, null, from("198.51.100.20"))))[0], 200);   // a pass isn't held
+    // an IPv6 site counts as its /48 here: wrong secrets spread over its /64s share one allowance, and another site isn't held
+    door.forget(); w.setDay();
+    for (let i = 0; i < cfg.WRONG_PER_IP_HOUR; i++) eq(await go(post("/relay/ticket", { pcid: PC(1), secret: "6".repeat(32) }, null, from(`2001:db8:7:${i + 1}::9`))), no403);
+    eq(await go(post("/relay/ticket", { pcid: PC(1), secret: "6".repeat(32) }, null, from("2001:db8:7:ff::9"))), [503, { error: "slow", until: DEC20 + 3600e3 }]);
+    door.forget();   // (another isolate: the Ledger holds it too)
+    eq(await go(post("/relay/ticket", { pcid: PC(1), secret: "6".repeat(32) }, null, from("2001:db8:7:fe::9"))), [503, { error: "slow", until: DEC20 + 3600e3 }]);
+    eq((await go(post("/relay/ticket", { pcid: PC(1), secret }, null, from("2001:db8:8:1::9"))))[0], 200);
+    {   // ...while the ticket it gets is still bound to its /64
+      const [st6, b6] = await go(post("/relay/ticket", { pcid: PC(1), secret }, null, from("2001:db8:8:1::9")));
+      eq(st6, 200);
+      eq(await go(ws("/relay/pc/" + PC(1), b6.ticket, from("2001:db8:8:2::9"))), no403);
+      eq(await go(ws("/relay/pc/" + PC(1), b6.ticket, from("2001:db8:8:1::77"))), [200, "relayed"]);
+    }
     // an account's PCs' share: its pass gets no more tickets today
     door.forget(); w.setDay({ own: { [SUB(1)]: cfg.PER_PC } });
     [status, b] = await go(post("/relay/ticket", { pcid: PC(1), pass }, null));

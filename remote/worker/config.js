@@ -16,7 +16,7 @@ export const PRE_DAY = 2000;       // connections that never got as far as a PC 
 export const ANON_DAY = 1500;      // tries at a PC's secret that opened nothing (the one thing here that needs no login)
 export const WAIT_PER_SUB = 30;    // one account's connections that reached a PC and weren't vouched for (yet), a day
 export const REPORT_AFTER = 4;     // a Relay tells the Ledger its PC's vouches once this many are untold (and as the PC goes)
-// Tries at a PC's secret from one address (an IPv6 address counts as its /64): a wrong secret at a registered PC, and a
+// Tries at a PC's secret from one address (an IPv6 address counts as its /48 here): a wrong secret at a registered PC, and a
 // PC nobody has registered yet (a PC waiting for its owner to link it asks every few seconds, for up to ten minutes).
 export const WRONG_PER_IP_HOUR = 3;
 export const EARLY_PER_IP_HOUR = 60;

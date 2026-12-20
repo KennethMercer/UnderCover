@@ -46,6 +46,9 @@ export function addr(ip) {
   const all = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
   return all.slice(0, 4).map(x => x.replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
+// Tries at a PC's secret go by a wider net: an IPv6 /64 counts as its /48 (what one site is routed), so a block of
+// addresses can't spread its tries across many /64s. Tickets stay bound to the /64.
+export function wide(a) { return a.endsWith("::/64") ? a.split(":").slice(0, 3).join(":") + "::/48" : a; }
 
 // Requests from one address, before anything is checked.
 export function tooFast(ip, now, table = seen) {
@@ -155,17 +158,18 @@ async function post(request, env, path, ip, now) {
 
   if (typeof b.secret === "string") {   // a PC with its secret (no browser, so no Origin): only the Ledger knows its hash
     if (origin !== null || !SECRET.test(b.secret)) return reply(400, BAD);
-    const no = closed(now, "resting", "anon", "ip:" + at, "pc:" + b.pcid);
+    const net = await sha256hex(wide(ip));
+    const no = closed(now, "resting", "anon", "ip:" + net, "pc:" + b.pcid);
     if (no) return refusal(no);
     const hash = await sha256hex(b.secret);
     if (path === "/relay/ticket") {
-      const got = await ledger(env, { op: "pcCheck", pcid: b.pcid, hash, ip: at }, b.pcid, at);
+      const got = await ledger(env, { op: "pcCheck", pcid: b.pcid, hash, ip: net }, b.pcid, net);
       if (!got.ok) return refusal(got);
       const pass = await sign(key, "uc-pc", { pcid: b.pcid, sub: got.sub, h: hash, exp: Math.floor(now / 1000) + PASS_DAYS * 86400 });
       return reply(200, { ticket: await pcTicket(got.sub, hash), pass });
     }
     if (path === "/relay/unregister") {
-      const got = await ledger(env, { op: "unregister", pcid: b.pcid, hash, ip: at }, b.pcid, at);
+      const got = await ledger(env, { op: "unregister", pcid: b.pcid, hash, ip: net }, b.pcid, net);
       if (!got.ok) return refusal(got);
       await kick(env, b.pcid);
       return reply(200, { ok: true });
