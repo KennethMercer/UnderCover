@@ -25,6 +25,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 REQ = HERE / "requirements"
+
+
+def _tls():
+    """The app's TLS helper (undercover/core/tls.py: the system's roots plus certifi's), loaded by its path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("uc_tls", ROOT / "undercover" / "core" / "tls.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TLS = _tls()
 SKIP = {"torch", "torchaudio", "torchvision", "rocm", "rocm-sdk-core", "rocm-sdk-devel", "rocm-sdk-libraries-custom"}
 TORCH = {"cpu": "cpu", "cuda126": "cu126", "cuda128": "cu128"}
 
@@ -57,7 +69,7 @@ SOURCE_OK = {"antlr4-python3-runtime", "openai-whisper", "encodec", "transformer
 def pypi_hashes(name: str, version: str) -> list[str]:
     """The SHA-256 of every wheel that fits; a source archive only for the few pure-Python packages that ship no
     wheel (anything else would need a compiler on a friend's PC, so it's refused here instead)."""
-    with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=60) as r:
+    with TLS.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=60) as r:
         files = [(u["filename"], u["digests"]["sha256"]) for u in json.load(r)["urls"]]
     wheels = [h for f, h in files if usable(f)]
     if wheels:
@@ -68,7 +80,7 @@ def pypi_hashes(name: str, version: str) -> list[str]:
 
 
 def torch_hashes(tag: str, name: str, version: str) -> list[str]:
-    with urllib.request.urlopen(f"https://download.pytorch.org/whl/{tag}/{name}/", timeout=60) as r:
+    with TLS.urlopen(f"https://download.pytorch.org/whl/{tag}/{name}/", timeout=60) as r:
         html = r.read().decode()
     want = f"{name}-{version}".replace("+", "%2B")
     out = [h for f, h in re.findall(r'href="[^"]*?/([^/"#]+\.whl)#sha256=([0-9a-f]{64})"', html)

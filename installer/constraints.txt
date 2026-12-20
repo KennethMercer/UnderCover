@@ -55,3 +55,6 @@ mdurl==0.1.2
 pygments==2.21.0
 shellingham==1.5.4
 annotated-doc==0.0.5
+# certifi's roots back the system's for the app's own HTTPS fetches (undercover/core/tls.py): held to the bundle the
+# requirements pin, so an install by hand can't move it
+certifi==2026.7.22
