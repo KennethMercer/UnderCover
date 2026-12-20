@@ -3,6 +3,21 @@
 What changed in UnderCover, by release. The headings summarise; the detail is in the git history, under the names
 in brackets.
 
+## 1.2.2 (2026-12-20)
+
+**The look** (headfont)
+- Case File's headings, body text and numbers are drawn in the fonts it was designed with (Schibsted Grotesk and
+  JetBrains Mono); the bundled files had held only accented letters, so Windows' own fonts stood in.
+- The WinAmp skin's display uses its real pixel font (VT323), with the track line and marquee a little larger.
+- A check makes sure every bundled font holds its own letters.
+
+**Downloads** (tlsroots, tlsscan)
+- Fetches from GitHub and elsewhere trust Windows' certificates plus an up-to-date pinned list, so a new certificate
+  authority no longer breaks them. Verification is always on.
+
+**UnderCover Remote** (landing, remote1)
+- The groundwork for using UnderCover from anywhere: the encrypted connection and the relay. Not switched on yet.
+
 ## 1.2.1 (2026-12-20)
 
 **Your phone** (onephone, phonein, tailnet2, tspipe, loopguard, linkfix, linkflag, link121)
