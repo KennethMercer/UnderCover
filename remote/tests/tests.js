@@ -604,6 +604,7 @@ async function doorChecks() {
   const go = async (r, e = env) => {
     const res = await door.handle(r, e);
     if (!(res instanceof Response)) return [res.status, made.at(-1)[1].closed];
+    ok(res.headers.get("Set-Cookie") === null, "the relay set a cookie");   // Remote sets and reads no cookies
     let b = null; try { b = await res.clone().json(); } catch { b = await res.text(); }
     return [res.status, b];
   };

@@ -1,6 +1,8 @@
 // UnderCover Remote's relay (undercover.catcave.gg/relay/*) passes sealed bytes between a PC and the browsers
 // allowed to reach it; it can't read them. This file is the door (worker.js hands every request to handle()):
 //
+// No cookies: the relay never sets one and never reads the Cookie header (the tests check both).
+//
 //   GET  /relay/health                     "ok"
 //   POST /relay/ticket   {token, pcid}     a visitor's login (a Supabase token, in the body) -> {ticket}
 //   POST /relay/ticket   {pcid, secret}    a PC's own secret (in the body) -> {ticket, pass}

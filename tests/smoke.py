@@ -19702,8 +19702,18 @@ def u_wsclient():
     return f"1 MiB echo; 16 refusals; a reader and a sender at once, plain and over TLS; an untrusted certificate and a wrong name refused; parser: 4,000 inputs, {errors} refused, {whole} messages read"
 
 
-@check("Remote, the browser's end and the relay (remote/tests): Noise IK and the framing match the Python end's vectors; the relay's limits hold")
+@check("Remote, the browser's end and the relay (remote/tests): no cookies set or read anywhere in remote/; Noise IK and the framing match the Python end's vectors; the relay's limits hold")
 def u_remote_js():
+    # Remote sets and reads no cookies (so the site's own cookies are neither at risk from it nor a risk to it): nothing
+    # under remote/ that ships (the checks aside) writes document.cookie, sends Set-Cookie, reads a Cookie header or
+    # asks a fetch to carry credentials.
+    import re as _re
+    cookie = _re.compile(r"""document\s*\.\s*cookie|set-cookie|\.get\(\s*["']cookie["']|credentials\s*:\s*["']include|withCredentials|cookieStore""", _re.I)
+    shipped = [f for f in sorted((ROOT / "remote").rglob("*")) if f.is_file() and "tests" not in f.relative_to(ROOT / "remote").parts and f.suffix.lower() in (".js", ".mjs", ".html", ".htm", ".jsonc", ".json", "") ]
+    assert len(shipped) >= 9, shipped
+    for f in shipped:
+        hit = cookie.search(f.read_text(encoding="utf-8", errors="replace"))
+        assert not hit, f"{f.relative_to(ROOT)}: {hit.group(0)!r} (Remote uses no cookies)"
     # The JS runs under Node 20+ (GitHub's runners have it) or Deno. A machine with neither says so and passes; CI must run it.
     import shutil
     import subprocess
