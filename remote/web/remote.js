@@ -135,13 +135,20 @@ async function renderList() {
 function status(text, state = "busy") {
   say($("pc-state"), text);
   $("pc-bar").dataset.state = state;
+  if (state === "ended") say($("pc-gone-why"), text);   // the panel under the bar says it in full
+}
+
+// Try again, in the bar and in the ended panel: offered together or not at all
+function retryable(on) {
+  show("pc-retry", on);
+  show("pc-gone-retry", on);
 }
 
 function enterPc(label) {
   document.body.classList.add("in-pc");
   show("pc", true);
   say($("pc-name"), label || "UnderCover PC");
-  show("pc-retry", false);
+  retryable(false);
   show("pc-link", false);
 }
 
@@ -180,7 +187,7 @@ async function openPc(p, ready = null) {
   const w = ui.wait[p.pcid];
   if (!ready && w && Date.now() < w.at) {
     status(`Your PC was offline a moment ago. Try again in ${Math.ceil((w.at - Date.now()) / 1000)} s.`, "ended");
-    show("pc-retry", true);
+    retryable(true);
     return;
   }
   status("Connecting…");
@@ -211,7 +218,7 @@ async function openPc(p, ready = null) {
         ui.frame = null;
         if (ui.current !== p) return;
         status(err && err.message !== "closed" ? plain(err) : "The session ended.", "ended");
-        show("pc-retry", true);
+        retryable(true);
       },
     } });
     owned = true;
@@ -224,7 +231,7 @@ async function openPc(p, ready = null) {
     if (e.kind === "signin") return leavePc();
     if (ui.current !== p) return;
     status(plain(e), "ended");
-    show("pc-retry", true);
+    retryable(true);
   }
 }
 
@@ -262,7 +269,7 @@ async function finishLink(link) {
     if (got) got.s.close();
     if (e.kind === "refused") sessionStorage.removeItem(LINK_KEY);   // the code is used up whatever the reason
     status(plain(e), "ended");
-    show("pc-retry", false);
+    retryable(false);
   }
 }
 
@@ -288,7 +295,10 @@ async function start() {
     renderList();
   });
   $("pc-back").addEventListener("click", leavePc);
-  $("pc-retry").addEventListener("click", () => { if (ui.current && ui.current.key && !ui.current.fragment) { const p = ui.current; ui.frame = null; openPc(p); } });
+  $("pc-gone-back").addEventListener("click", leavePc);
+  const retry = () => { if (ui.current && ui.current.key && !ui.current.fragment) { const p = ui.current; ui.frame = null; openPc(p); } };
+  $("pc-retry").addEventListener("click", retry);
+  $("pc-gone-retry").addEventListener("click", retry);
   $("pc-link-go").addEventListener("click", () => show("pc-link", false));
   $("pc-link-no").addEventListener("click", () => show("pc-link", false));
   $("link-go").addEventListener("click", () => { const l = pendingLink(); if (l) (auth.who() ? finishLink(l) : auth.signIn("/")); });

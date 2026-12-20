@@ -38,7 +38,7 @@
     <h2>Your PCs</h2>
     <ul class="pcs" id="pcs"></ul>
     <div id="no-pcs" class="panel" hidden>
-      <p><b>No PCs on this browser yet.</b> On your PC, open UnderCover, go to Remote and choose <b>Link this PC</b>. If a friend shared theirs, open the link they sent you.</p>
+      <p><b>No PCs on this browser yet.</b> On your PC, open UnderCover, go to SafeHouse, then Settings. Under UnderCover Remote, choose <b>Link to Discord</b>. If a friend shared theirs, open the link they sent you.</p>
       <p class="small">Don't have UnderCover yet? <a href="#install">Install it</a> on a Windows PC with a graphics card.</p>
     </div>
     <p class="small account">Signed in as <span id="who"></span>. <button class="linkish" id="sign-out" type="button">Sign out</button> · <button class="linkish" id="forget-browser" type="button">Forget this browser</button></p>
@@ -134,6 +134,11 @@
     <span>The PC's page wants to open a link to <b id="pc-link-host"></b>.</span>
     <a class="btn" id="pc-link-go" href="#" target="_blank" rel="noopener noreferrer">Open it</a>
     <button class="btn" id="pc-link-no" type="button">No</button>
+  </div>
+  <div class="pc-gone" id="pc-gone" role="status">
+    <h2>Not connected</h2>
+    <p id="pc-gone-why"></p>
+    <div class="go"><button class="btn primary" id="pc-gone-retry" type="button">Try again</button><button class="btn" id="pc-gone-back" type="button">Your PCs</button></div>
   </div>
   <div class="pc-frame" id="pc-frame"></div>
 </div>

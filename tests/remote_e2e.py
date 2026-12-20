@@ -979,7 +979,8 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
     run.ok(page.js("document.body.classList.contains('in-pc')"), "body has in-pc")
     run.ok(page.js("document.getElementById('pc-state').textContent") == "Connected", "#pc-state says Connected")
     run.ok(page.js("document.getElementById('pc-name').textContent") == "TESTPC", "the bar shows the PC's name from its hello")
-    run.ok(page.js(SHOWN.format("pc-retry")) is False, "no Try again while connected (on screen, not just the attribute)")
+    run.ok(page.js(SHOWN.format("pc-retry")) is False and page.js(SHOWN.format("pc-gone")) is False,
+           "no Try again and no ended panel while connected (on screen, not just the attribute)")
     frames = page.js("[...document.querySelectorAll('iframe')].map(f => f.getAttribute('sandbox'))")
     run.ok(frames == ["allow-scripts allow-forms allow-downloads"], "one iframe, sandbox allow-scripts allow-forms allow-downloads", frames)
     run.ok("allow-same-origin" not in frames[0], "the frame has no allow-same-origin")
@@ -1023,9 +1024,10 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
         page.js("location = 'https://example.invalid/?x'; 'sent'", ctx, timeout=5)
     except (RuntimeError, TimeoutError):
         pass   # the frame's context may go with it
-    page.until(SHOWN.format("pc-retry"), "the shell ends the session when the frame tries to leave: Try again on screen", timeout=15)
+    page.until(SHOWN.format("pc-gone-retry"), "the shell ends the session when the frame tries to leave: the ended panel's Try again on screen", timeout=15)
     state = page.js("document.getElementById('pc-state').textContent")
-    run.ok("tried to leave" in state, "the shell says the page tried to leave", state)
+    why = page.js("document.getElementById('pc-gone-why').textContent")
+    run.ok("tried to leave" in state and why == state, "the shell says the page tried to leave, in the bar and the panel", (state, why))
     run.ok(page.js("document.querySelectorAll('iframe').length") == 0, "the frame is gone")
     time.sleep(0.5)
     run.ok(not [r for r in w.requests if r[0] == LEAVE_HOST],
@@ -1112,7 +1114,7 @@ def stills(page: Page, w: World, folder: Path):
         page.js("location = 'https://example.invalid/?x'; 'sent'", ctx, timeout=5)
     except (RuntimeError, TimeoutError):
         pass
-    page.until(SHOWN.format("pc-retry"), "the ended state")
+    page.until(SHOWN.format("pc-gone-retry"), "the ended state")
     shoot(page, folder, "ended")
     # 7 the list on a second visit, with a second PC this browser was shared
     page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
@@ -1138,7 +1140,7 @@ def stills(page: Page, w: World, folder: Path):
     # 6 offline: the relay closes the socket with 4001, the PC last seen three hours ago
     w.offline = 1
     open_row(page, "TESTPC")
-    page.until(SHOWN.format("pc-retry") + " && document.getElementById('pc-state').textContent.includes('off')", "the offline state")
+    page.until(SHOWN.format("pc-gone-retry") + " && document.getElementById('pc-state').textContent.includes('off')", "the offline state")
     shoot(page, folder, "offline")
     page.js("document.getElementById('pc-back').click()")
     # 9 signed in, no PCs
