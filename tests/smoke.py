@@ -14449,6 +14449,12 @@ def u_landing_page():
     assert hosts <= {"api.github.com", "github.com"}, hosts   # (github.com: the release links it checks against, never fetched)
     assert js.count("fetch(") == 1 and "fetch(`https://api.github.com/repos/" in js and "innerHTML" not in js and "insertAdjacentHTML" not in js
     assert "url !== `${RELEASES}download/${tag}/${asset.name}`" in js   # only the release's own file
+    # the real response headers (Cloudflare Pages reads _headers): a meta CSP can't carry frame-ancestors (CI-97)
+    hdr = (web / "_headers").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert hdr.startswith("/*\n"), hdr[:40]
+    got = dict(line.strip().split(": ", 1) for line in hdr.splitlines()[1:] if line.strip())
+    assert got.get("Content-Security-Policy") == csp.group(1) + "; frame-ancestors 'none'", got.get("Content-Security-Policy")
+    assert got.get("X-Content-Type-Options") == "nosniff" and got.get("Referrer-Policy") == "no-referrer", got
     return f"CSP {len(rules)} rules, {len(local)} local files, {len(set(re.findall(r'fonts/([A-Za-z]+)-', css)))} font families with licences"
 
 
