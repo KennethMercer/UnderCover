@@ -887,10 +887,14 @@ Discord, through a relay that can't read what passes. What exists so far is the 
   travel only in POST bodies. Unlinking a PC closes its connection at once.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
   account (as a visitor, or as the owner of a PC) or to one of two small ceilings (connections no PC has vouched for
-  yet; wrong tries at a PC's secret). A connection is paid for as it opens; after a PC vouches for a session its
-  messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block. When a share
-  is used up the relay says so with a WebSocket close code a browser can read, and the door stops asking until
-  00:00 UTC. The limits are in `remote/worker/config.js`.
+  yet; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
+  a PC that isn't registered or isn't online costs its account the one call that says so. After a PC vouches for a
+  session its messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block;
+  each `Relay` tells it the PC's vouches promptly and when the PC goes. No one account can fill the shared ceilings:
+  each has a small daily allowance of connections no PC vouches for, and tries at a PC's secret are held per address
+  (a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
+  a WebSocket close code a browser can read, or a 503 with the time it ends, and the door stops asking until then.
+  The limits are in `remote/worker/config.js`.
 
 The relay's rules run against stand-ins for Cloudflare's objects in `remote/tests`; `tests/smoke.py` runs them when
 Node 20+ or Deno is installed.
