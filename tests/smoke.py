@@ -2874,7 +2874,7 @@ def u_phone_jobs():
         jobs.JOBS.clear()
         jobs.JOBS.update(saved)
     src = inspect.getsource(server.Handler.do_POST) + inspect.getsource(server.Handler._retry)
-    assert src.count("except jobs.TooManyJobs as e:") == 2 and "r.remote, r.device = self.remote, self.device" in src
+    assert src.count("except jobs.TooManyJobs as e:") == 2 and "r.remote, r.device, r.afar = self.remote, self.device, self.afar" in src
     for m, p in (("DELETE", "/api/library/covers/0123456789"), ("DELETE", "/api/library/speech/0123456789"),
                  ("DELETE", "/api/library/songs/0123456789abcdef"), ("DELETE", "/api/speak/0123456789"),
                  ("DELETE", "/api/train/projects/someone")):
@@ -2928,6 +2928,7 @@ def u_phone_stream():
     def stream(dev, job):
         """Handler._sse on a fake request, in a thread: (the thread, the fake) to see whether it ends."""
         h = SimpleNamespace(remote=dev is not None, device=dev, wfile=io.BytesIO(), close_connection=False)
+        h._still_in = lambda: server.Handler._still_in(h)
         h.send_response = h.send_header = lambda *a: None
         h.end_headers = lambda: None
         h._error = lambda *a: None
@@ -4931,7 +4932,7 @@ def u_launcher_said():
         (app / "UnderCover.cmd").write_text("@echo off\n", encoding="utf-8")   # (an installer copy with a scripts folder: still the Start menu)
         assert about.launcher(app) == "start-menu"
     src = (ROOT / "undercover" / "app" / "server.py").read_text(encoding="utf-8")
-    assert '"launcher": None if self.remote else about.LAUNCHER' in src and about.LAUNCHER == about.launcher(), "/api/status lost its launcher"
+    assert '"launcher": None if self.remote or self.afar else about.LAUNCHER' in src and about.LAUNCHER == about.launcher(), "/api/status lost its launcher"
     return f"start-menu / bat / start-menu; this checkout: {about.launcher()}"
 
 
@@ -20184,9 +20185,14 @@ def u_remote_store():
                 assert refused(remote.clean_profile, bad), bad
             assert remote.clean_profile({**host, "relay": "http://127.0.0.1:9/relay"})["relay"].startswith("http://127.0.0.1")   # (test mode only)
             assert not remote.enabled() and not remote.linked() and remote.identity() is None and remote.profile()["site"] == "https://undercover.catcave.gg"
+            first = _link_parts(remote.link_code()["url"])   # (the default host; then another is chosen before anyone links)
             got = remote.link_code(host)
             link = _link_parts(got["url"])
             ident = remote.identity()
+            assert link["pcid"] != first["pcid"] and link["public"] != first["public"] and link["secret_hash"] != first["secret_hash"], "another host was given the first one's identity"
+            assert _link_parts(remote.link_code(host)["url"])["pcid"] == link["pcid"], "the same host again made a new identity"
+            got = remote.link_code(host)
+            link = _link_parts(got["url"])
             assert link["site"] == "https://remote.example" and link["pcid"] == ident["pcid"] and link["public"] == ident["public"]
             assert link["secret_hash"] == hashlib.sha256(ident["secret"].encode()).hexdigest() and 590 < got["until"] - time.time() <= 600
             assert remote.linking() and not remote.linked()
@@ -20306,6 +20312,15 @@ def u_remote_store():
             time.sleep(0.02)
             f.write_text(json.dumps(data), encoding="utf-8")
             assert not remote.linked() and not remote.lookup(dev[0])["owner"], "an owner who isn't on the list"
+            for wrong in ({"people": 5}, {"people": [{**data["people"][0], "devices": [{**data["people"][0]["devices"][0], "added": "yesterday"}]}]},
+                          {"codes": 7}):
+                time.sleep(0.02)
+                f.write_text(json.dumps({**data, **wrong}), encoding="utf-8")
+                assert not remote.enabled() and remote.lookup(dev[0]) is None and remote.public()["unreadable"], f"read as good: {list(wrong)}"
+                assert refused(remote.set_enabled, True, status=500)
+            time.sleep(0.02)   # a host that can't be read is the default host; a code that can't be read is no code
+            f.write_text(json.dumps({**data, "profile": {**host, "site": "https://[::1"}, "codes": [{"hash": 7}]}), encoding="utf-8")
+            assert remote.profile()["site"] == "https://undercover.catcave.gg" and not remote.public()["codes"] and not remote.public()["unreadable"]
             time.sleep(0.02)
             f.write_text(raw, encoding="utf-8")
             # Unlink: everyone dropped, a new identity next time, the old one handed back for the relay to forget
@@ -20360,12 +20375,30 @@ def u_remote_link():
         link = L.Link(serve, lambda kind, info: heard.append((kind, info)), "9.9.9")
         try:
             L.POLL_LINKING, L.HANDSHAKE_S = (0.1, 12, 0.3), 1.0
+            # the default host is on the internet: a copy run by the tests never asks it anything
+            from undercover.core import tls
+            asked_out, real_open = [], tls.urlopen_direct
+            tls.urlopen_direct = lambda req, **kw: asked_out.append(req.full_url) or real_open(req, **kw)
+            try:
+                remote.link_code()
+                remote.set_enabled(True)
+                link.start()
+                wait_for(lambda: "test copy" in link.status()["text"], 10, 0.05, "the test copy staying home")
+                L.unregister(remote.unlink())
+                assert not asked_out, f"a test asked a relay on the internet: {asked_out}"
+                remote.set_enabled(False)
+            finally:
+                tls.urlopen_direct = real_open
             parts = _link_parts(remote.link_code(relay.profile(kid, x))["url"])
             ident = remote.identity()
             remote.set_enabled(True)
             link.start()
+            link.poke()   # (as Link does at the PC)
             # not registered yet: it asks (with its secret, in a POST body), is refused, and asks again
             relay.wait(lambda: len(relay.posts) >= 3, 10, "the PC asking whether it is registered")
+            link._polls = 99
+            link.poke()   # (as a new Link code does: asked after quickly again)
+            assert link._polls <= 3, link._polls
             assert all(p == "/relay/ticket" and set(b) == {"pcid", "secret"} and b["pcid"] == parts["pcid"] for p, b in relay.posts), relay.posts
             assert link.status()["state"] == "linking" and relay.pc is None
             relay.registered[parts["pcid"]] = parts["secret_hash"]   # the owner's shell registers the hash from the link
@@ -20699,6 +20732,8 @@ def u_remote_gate():
             r = AtPc("/api/remote", {})
             r.command = "GET"
             assert remote_api.handle(r, "GET", "/api/remote") and r.out["people"] and "notices" in r.out and r.out["link"]["state"] == "off"
+            status, got, _ = run(me, "POST", "/api/ear/forget", {"all": True})   # (full rights on: still the PC's, nothing brings them back)
+            assert status >= 400 and "on the PC" in got["error"], (status, got)
             # a job feed through Remote: its events pass, its keep-alives don't (the relay counts messages)
             out = _RemoteAsk(owner, "GET", "/api/jobs/x/events")
             w = server._RemoteOut(out)
@@ -20802,6 +20837,105 @@ def a_remote():
     return "Link, enrol, the real routes through a sealed session, refusals, Remove, Unlink"
 
 
+@check("Remote, the WebSocket client keeps to its bounds (core/wsclient.py): a flood of pings to a client whose answers aren't being read queues one pong, not one each, and the latest is the one sent; our own pings stop being queued when the outbox is full; a message in fragments without end is refused, also when they carry nothing; an answer to the upgrade that comes a byte at a time ends at the one deadline")
+def u_wsclient_bounds():
+    import socket
+    import threading
+    from undercover.core import wsclient as ws
+    # the parser
+    for piece in (bytes([ws.CONT, 0]), bytes([ws.CONT, 1]) + b"x"):   # (fragments that carry nothing, and ones that do)
+        p = ws.Parser()
+        p.feed(bytes([ws.BINARY, 1]) + b"x")
+        try:
+            for _ in range(ws.MAX_FRAGMENTS + 1):
+                p.feed(piece)
+            raise AssertionError("a message in fragments without end was taken")
+        except ws.WsError:
+            assert p.buffered() <= ws.MAX_FRAGMENTS + 1
+    p = ws.Parser()   # (a message in a few fragments is still one message)
+    got = p.feed(bytes([ws.BINARY, 2]) + b"ab" + bytes([ws.CONT, 1]) + b"c" + bytes([0x80 | ws.CONT, 2]) + b"de")
+    assert got == [(ws.BINARY, b"abcde")] and p.buffered() == 0, got
+    # pings without end, and nobody reading our answers
+    a, b = socket.socketpair()
+    try:
+        b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        c = ws.WebSocket(a, ws.MAX_MESSAGE)
+        flood = b"".join(ws.frame(ws.PING, b"%08d" % i + b"p" * 100, mask=False) for i in range(3000))
+
+        def pour():
+            try:
+                b.sendall(flood + ws.frame(ws.PING, b"the last one", mask=False))
+            except OSError:
+                pass
+        t = threading.Thread(target=pour, daemon=True)
+        t.start()
+        peak = 0
+        end = time.time() + 20
+        while t.is_alive() and time.time() < end:
+            try:
+                c.recv(timeout=0.05)
+            except TimeoutError:
+                pass
+            peak = max(peak, c._queued + len(c._pong or b""))
+        try:
+            c.recv(timeout=0.3)
+        except TimeoutError:
+            pass
+        peak = max(peak, c._queued + len(c._pong or b""))
+        assert not t.is_alive(), "the client stopped reading"
+        assert peak <= 400, f"{peak} bytes of pongs queued for {len(flood)} bytes of pings"
+        # our own pings: not queued past the outbox's room
+        c._queued += ws.MAX_QUEUED + ws.CONTROL_ROOM + 1   # (as if that much data were waiting)
+        before = len(c._out)
+        c.ping(b"x")
+        assert len(c._out) == before, "a ping was queued behind a full outbox"
+        c._queued -= ws.MAX_QUEUED + ws.CONTROL_ROOM + 1
+        # the other end reads at last: the pong it gets last answers the last ping
+        b.settimeout(5)
+        seen, parser = [], ws.Parser(from_client=True)
+        while not any(pl == b"the last one" for op, pl in seen):
+            try:
+                c.recv(timeout=0.05)   # (the client's turn pushes its outbox along)
+            except TimeoutError:
+                pass
+            b.settimeout(0.2)
+            try:
+                seen += parser.feed(b.recv(65536))
+            except TimeoutError:
+                pass
+            assert time.time() < end + 20, "the last ping was never answered"
+        assert all(op == ws.PONG for op, _ in seen) and len(seen) <= 3001, len(seen)
+    finally:
+        a.close()
+        b.close()
+    # the upgrade's answer, a byte at a time: the one deadline ends it
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def drip():
+        try:
+            conn, _ = srv.accept()
+            conn.recv(4096)
+            for ch in b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" * 20:
+                conn.sendall(bytes([ch]))
+                time.sleep(0.1)
+        except OSError:
+            pass
+    threading.Thread(target=drip, daemon=True).start()
+    t0 = time.time()
+    try:
+        ws.connect(f"ws://127.0.0.1:{srv.getsockname()[1]}/", timeout=1.0)
+        raise AssertionError("a handshake fed a byte at a time went through")
+    except ws.WsError:
+        took = time.time() - t0
+    finally:
+        srv.close()
+    assert 0.8 < took < 3.0, f"{took:.1f} s for a 1 s deadline"
+    return f"3,000 pings: {peak} bytes queued at most, {len(seen)} pongs sent; the slow handshake ended after {took:.1f} s"
+
+
 @check("Remote, the browser's end and the relay (remote/tests): no cookies set or read anywhere in remote/; Noise IK and the framing match the Python end's vectors; the relay's limits hold")
 def u_remote_js():
     # Remote sets and reads no cookies (so the site's own cookies are neither at risk from it nor a risk to it): nothing
@@ -20891,7 +21025,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
                u_fonts_latin):
         fn()
     if not a.unit_only:

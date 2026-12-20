@@ -132,7 +132,10 @@ def clean_profile(p) -> dict:
     out = {"name": clean_name(p.get("name"), "a host")}
     for field in ("site", "relay"):
         v = p.get(field)
-        u = urlsplit(v) if isinstance(v, str) and len(v) <= 200 else None
+        try:
+            u = urlsplit(v) if isinstance(v, str) and len(v) <= 200 else None
+        except ValueError:
+            u = None
         local = bool(u) and u.scheme == "http" and u.hostname == "127.0.0.1" and _test_mode()
         if not u or not (u.scheme == "https" or local) or not u.hostname or u.username or u.password or u.query or u.fragment:
             raise RemoteError(f"That host's {field} address must be an https address.")
@@ -203,16 +206,18 @@ def _load() -> dict:
             data = json.loads(f.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("not an object")
+            fresh = _clean_state(data)
             _UNREADABLE[0] = None
         except FileNotFoundError:
-            data, _UNREADABLE[0] = {}, None
-        except (OSError, ValueError):   # half-written, or edited by hand: Remote stays off, and the file is never saved over
+            fresh, _UNREADABLE[0] = _blank(), None
+        except Exception:   # noqa: BLE001 - half-written, or edited by hand into something else (a word where a number
+            #                 goes): Remote stays off, nobody is in, and the file is never saved over
             _UNREADABLE[0], _FILE[0] = key, key
             _STATE.clear()
             _STATE.update(_blank())
             return _STATE
         _STATE.clear()
-        _STATE.update(_clean_state(data))
+        _STATE.update(fresh)
         _FILE[0] = key
     now = time.time()
     _STATE["codes"] = [c for c in _STATE["codes"] if c["until"] > now]
@@ -311,7 +316,9 @@ def link_code(host: dict | None = None) -> dict:
         if host is not None:
             if st["owner"] is not None:
                 raise RemoteError("This PC is linked already. Unlink it first to link it to another host.", 409)
-            st["profile"] = clean_profile(host)
+            new = clean_profile(host)
+            if new != st["profile"]:
+                st["profile"], st["pcid"], st["codes"] = new, None, []
         if st["pcid"] is None:
             st["pcid"], st["secret"] = secrets.token_hex(16), secrets.token_hex(16)
             st["key"] = b64u(noise.private_bytes(noise.private_key()))

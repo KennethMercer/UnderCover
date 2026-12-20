@@ -63,6 +63,8 @@ def unregister(old: dict):
     """Unlink: ask the relay to forget this PC's old name ({pcid, secret, profile} from core/remote.unlink). Best
     effort: the old name is useless without the key that went with it."""
     try:
+        if not _reachable(old["profile"]):
+            return
         req = urllib.request.Request(old["profile"]["relay"] + "/unregister",
                                      data=json.dumps({"pcid": old["pcid"], "secret": old["secret"]}).encode("ascii"),
                                      headers={"Content-Type": "application/json"}, method="POST")
@@ -70,6 +72,11 @@ def unregister(old: dict):
             r.read(1024)
     except (OSError, ValueError, KeyError, TypeError):
         pass
+
+
+def _reachable(prof: dict) -> bool:
+    """A copy run by the tests (or a sandbox) connects only to a relay on this machine, never to one on the internet."""
+    return not remote._test_mode() or prof["relay"].startswith("http://127.0.0.1")
 
 
 class _Later(Exception):
@@ -331,7 +338,8 @@ class Session:
         who = remote.still_valid(self.device["id"])
         if who is None:
             return self.close()
-        busy = len(self.streams) >= MAX_STREAMS or (length and sum(1 for x in self.streams.values() if x.length) >= MAX_UPLOADS)
+        live = list(self.streams.values())   # (a snapshot: request threads remove their streams as they finish)
+        busy = len(live) >= MAX_STREAMS or (length and sum(1 for x in live if x.length) >= MAX_UPLOADS)
         if busy:
             try:
                 s.respond(429, {"Content-Type": "application/json"})
@@ -393,7 +401,9 @@ class Link:
             t.join(5)
 
     def poke(self):
-        """Something changed (Remote on or off, a Link code, Unlink): look again now."""
+        """Something changed (Remote on or off, a Link code, Unlink): look again now, and a Link code is asked after
+        quickly again."""
+        self._polls = 0
         self._wake.set()
 
     def status(self) -> dict:
@@ -435,7 +445,7 @@ class Link:
             self._cv.notify_all()
 
     def vouch(self, session: Session) -> bool:
-        if sum(1 for s in self._sessions.values() if s.state == "open") >= SESSIONS:
+        if sum(1 for s in list(self._sessions.values()) if s.state == "open") >= SESSIONS:
             return False
         self._note({"t": "auth", "s": session.n})
         return True
@@ -531,6 +541,8 @@ class Link:
 
     def _connect(self, ident: dict, prof: dict):
         from . import noise   # (ImportError here: cryptography isn't installed)
+        if not _reachable(prof):
+            raise _Later(600.0, "off", "A test copy connects only to a relay on this machine.")
         if self._status["state"] not in ("linking", "resting", "unregistered"):   # (asking again says what it said, until answered)
             self._set("connecting")
         ticket = self._ticket(ident, prof)
@@ -625,7 +637,7 @@ class Link:
         elif note.get("t") == "open":
             if old is not None:
                 old.close(tell=False)
-            waiting = sum(1 for s in self._sessions.values() if s.state != "open")
+            waiting = sum(1 for s in list(self._sessions.values()) if s.state != "open")
             if waiting >= WAITING or len(self._sessions) >= SESSIONS + WAITING:
                 return self._note({"t": "drop", "s": n})
             self._sessions[n] = Session(self, n, noise.Handshake(False, key, prologue))

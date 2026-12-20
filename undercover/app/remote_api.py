@@ -49,13 +49,16 @@ def announce(who: dict, what: str):
     """Something done from afar: one line in the Doctor's log, and a notice the PC's page shows."""
     label, device = who.get("label") or "someone", who.get("name") or "a device"
     doctor_log(f"From afar: {label}'s {device}: {what}.")
-    NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what})
+    with _LOCK:
+        NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what})
 
 
 def state() -> dict:
     link = LINK[0]
+    with _LOCK:
+        notices = list(NOTICES)
     return {**remote.public(), "link": link.status() if link is not None else {"state": "off", "text": "", "until": None, "sessions": []},
-            "notices": list(NOTICES)}
+            "notices": notices}
 
 
 def _poke(start: bool = False):

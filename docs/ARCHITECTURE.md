@@ -880,7 +880,8 @@ web page that uses them, and sharing with friends, come next.
 - **The PC's WebSocket client** (`core/wsclient.py`) is standard-library only: `wss://` with certificate checks
   (`ws://` to loopback only, for the tests), bounded handshake and message sizes, refusal on the declared length.
   After the handshake its socket never blocks: any thread may send (what the socket won't take yet waits in an outbox),
-  one thread reads, and the reader pushes the outbox along.
+  one thread reads, and the reader pushes the outbox along. Opening a connection has one deadline, however the bytes
+  are spaced; only the latest ping is owed a pong; a message may come in at most 4,096 fragments.
 - **The relay** (`remote/worker/`) is a Cloudflare Worker with two Durable Object classes. `Relay` (one per PC) holds
   the PC's connection and its visitors' and passes sealed bytes by session number; what it must remember lives on the
   sockets, so it sleeps between messages (what a PC paid for and didn't use is kept for its next connection). `Ledger` (one for the whole relay) keeps the day's budget and the registered
@@ -901,7 +902,7 @@ Node 20+ or Deno is installed.
 outgoing WebSocket to its relay (`core/remotelink.py`), asked for with a one-minute ticket it gets for its secret, then
 for a signed pass so the secret is rarely sent. That request is never redirected. The connection backs off from 1 s to
 60 s, waits until 00:00 UTC when the relay says a share is used up, and hangs up within a second of Remote being
-switched off.
+switched off. A copy run by the tests or a sandbox connects only to a relay on its own machine.
 
 - **Who may come in** is `core/remote.py` and its file `remote.json`, next to the config (this PC's name at the relay,
   its secret and its private key; the people and their device keys; codes, stored hashed). The vault and the
@@ -911,7 +912,8 @@ switched off.
   (`remote.CATCAVE`, or another host's profile chosen when linking), made for this PC and this device key, at most
   five minutes long and in date. A Link code makes the first account to use it the owner, and nobody else after; an
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
-  device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away.
+  device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
+  and so does choosing another host before anyone has linked.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is, or that it must enrol;
   REQ / BODY / END carry a request (`{m, p, h, n}`: method, path, a few allowed headers, the body's length), RES / BODY /
