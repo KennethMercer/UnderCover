@@ -31,7 +31,10 @@ const BAD = { error: "bad" }, REFUSED = { error: "refused" };
 
 export const jwks = new Jwks(async () => (await fetch(JWKS_URL, { headers: { Accept: "application/json" } })).json());
 const seen = new Map();          // address -> [window start, count], in this isolate
-const shut = new Map();          // what the Ledger said is used up -> until when: "resting", "pre", "anon", "sub:<sub>", "pc:<sub>", "wait:<sub>", "ip:<address hash>"
+// What the Ledger said is used up -> until when: "resting", "anon", "sub:<sub>", "pc:<sub>", "ip:<address hash>", and
+// per visitor and PC "pre:<sub>:<pcid>" and "wait:<sub>:<pcid>" (the Ledger never says those to a PC's own owner, so a
+// refusal elsewhere never keeps an owner from their own PC).
+const shut = new Map();
 let key = null;
 
 export function reply(status, body) {
@@ -104,7 +107,8 @@ async function ledger(env, ask, who = "", ip = "") {
   } catch { /* over the account's limit, or gone */ }
   if (!got) return { ok: false, why: "resting" };
   if (!got.ok && got.until) {
-    const name = { resting: "resting", pre: "pre", anon: "anon", sub: "sub:" + who, pc: "pc:" + who, wait: "wait:" + who, slow: ip && "ip:" + ip }[got.why];
+    const pair = ask.sub + ":" + ask.pcid;
+    const name = { resting: "resting", pre: "pre:" + pair, anon: "anon", sub: "sub:" + who, pc: "pc:" + who, wait: "wait:" + pair, slow: ip && "ip:" + ip }[got.why];
     if (name) { if (shut.size > 5000) shut.clear(); shut.set(name, got.until); }
   }
   return got;
@@ -180,7 +184,8 @@ async function post(request, env, path, ip, now) {
   if (origin !== ORIGIN) return reply(403, REFUSED);   // everything with a login comes from the shell
   const who = await verifyLogin(b.token, jwks, now);
   if (path === "/relay/ticket") {   // no Durable Object asked: the connection itself is what's charged
-    const no = closed(now, "resting", "pre", "sub:" + who.sub, "wait:" + who.sub);
+    const pair = who.sub + ":" + b.pcid;
+    const no = closed(now, "resting", "pre:" + pair, "sub:" + who.sub, "wait:" + pair);
     return no ? refusal(no) : reply(200, { ticket: await sign(key, "uc-ticket", { role: "c", pcid: b.pcid, sub: who.sub, ip: at, exp }) });
   }
   if (path === "/relay/assert") {
@@ -218,7 +223,7 @@ async function connect(request, env, path, ip, now) {
   const t = await verify(key, "uc-ticket", ticket.slice(7), now);
   if (t.role !== role || t.pcid !== pcid || !SUB.test(t.sub || "") || t.ip !== await sha256hex(ip)) return reply(403, REFUSED);
   // The ticket is good. From here a refusal is a WebSocket closed with a code, which a browser can read.
-  const no = closed(now, "resting", ...(role === "c" ? ["pre", "sub:" + t.sub, "wait:" + t.sub] : ["pc:" + t.sub]));
+  const no = closed(now, "resting", ...(role === "c" ? ["pre:" + t.sub + ":" + pcid, "sub:" + t.sub, "wait:" + t.sub + ":" + pcid] : ["pc:" + t.sub]));
   if (no) return turnedAway(closeCode(no.why));
   const got = await ledger(env, { op: "connect", role, pcid, sub: t.sub, hash: t.h }, t.sub);
   if (got.why === "offline") return turnedAway(CLOSE.offline, Number.isInteger(got.seen) && got.seen > 0 ? "last seen " + got.seen : "never seen");

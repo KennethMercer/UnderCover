@@ -423,6 +423,23 @@ async function fairnessChecks() {
     eq((await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [SUB(5)]: 1 } })).ok, true);
   }
   eq([w.day().wait[SUB(5)], w.day().pre], [undefined, (cfg.WAIT_PER_SUB + 1) * cfg.CLIENT_COST]);
+  // the owner at their own PC: charged to the PC's share, never to "pre" or its waits, so others' unvouched tries
+  // (here: "pre" full) can't keep them out; their vouches and their turned-away visits leave "pre" alone too
+  {
+    const pre = w.day().pre, own = w.day().own[SUB(1)];
+    w.setDay({ ...w.day(), pre: cfg.PRE_DAY });
+    eq((await w.ask({ op: "connect", role: "c", sub: SUB(4), pcid: PC(1) })).why, "pre");
+    for (let i = 0; i < cfg.WAIT_PER_SUB + 5; i++) eq((await w.ask({ op: "connect", role: "c", sub: SUB(1), pcid: PC(1) })).ok, true, "owner visit " + i);
+    eq([w.day().pre, w.day().wait[SUB(1)], w.day().own[SUB(1)] - own], [cfg.PRE_DAY, undefined, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1)]);
+    await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [SUB(1)]: 2 } });
+    eq([w.day().pre, w.day().own[SUB(1)] - own], [cfg.PRE_DAY, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1) + 1]);   // (+1: the report)
+    const before = { own: w.day().own[SUB(1)], sub: w.day().sub[SUB(1)] || 0 };
+    await w.ask({ op: "away", pcid: PC(1), sub: SUB(1) });
+    eq([w.day().pre, w.day().own[SUB(1)], w.day().sub[SUB(1)]], [cfg.PRE_DAY, before.own - (cfg.CLIENT_COST - 2), before.sub + 1]);
+    w.setDay({ ...w.day(), pre, own: { ...w.day().own, [SUB(1)]: cfg.PER_PC } });   // the PC's share used up: the owner waits too
+    eq((await w.ask({ op: "connect", role: "c", sub: SUB(1), pcid: PC(1) })).why, "pc");
+    w.setDay({ ...w.day(), own: { ...w.day().own, [SUB(1)]: own } });
+  }
   // the PC goes: the Relay's report says so, and the next visitor hears it from the Ledger
   w.clock.now += 1000;
   await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), gone: true });   // (no number: not this connection's word)
@@ -934,7 +951,13 @@ async function doorChecks() {
     door.forget(); w.setDay({ pre: cfg.PRE_DAY });
     [status, b] = await visit(6);
     eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), closedResting);
-    eq(await visit(7), resting);
+    eq(await visit(6), resting);
+    // ...remembered per visitor and PC: the PC's own owner is never told "pre", so another account's refusal can't
+    // keep the owner from their own PC
+    eq(w.ledgerState.storage.m.get("pc:" + PC(1)).sub, SUB(1));
+    [status, b] = await visit(1);
+    eq(status, 200);
+    eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), [200, "relayed"]);
     eq((await go(post("/relay/ticket", { pcid: PC(1), pass }, null)))[0], 200);
     // wrong secrets: at the ceiling the door stops asking about secrets, right or wrong; a pass still works
     door.forget(); w.setDay({ anon: cfg.ANON_DAY - 1 });
