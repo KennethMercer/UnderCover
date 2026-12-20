@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>UnderCover Remote: checks</title>
+<style>body{font:14px/1.5 system-ui;margin:2rem;background:#111;color:#ddd}li{margin:.3rem 0}.no{color:#f66}.ok{color:#7c7}small{color:#999}</style>
+<h1>UnderCover Remote: checks</h1>
+<p id="sum">running</p>
+<ol id="out"></ol>
+<script type="module">
+// Serve the repository's top folder over http (any static server) and open /remote/tests/ : the same checks CI runs
+// under Node (node.mjs).
+import { run } from "./tests.js";
+const load = async name => (await fetch("../../tests/" + name)).json();
+const out = document.getElementById("out"), sum = document.getElementById("sum");
+try {
+  const res = await run(load);
+  for (const r of res) {
+    const li = document.createElement("li");
+    li.className = r.ok ? "ok" : "no";
+    li.textContent = (r.ok ? "PASS  " : "FAIL  ") + r.name;
+    const s = document.createElement("small");
+    s.textContent = "  " + r.note + "  (" + r.ms + " ms)";
+    li.append(s); out.append(li);
+  }
+  const bad = res.filter(r => !r.ok).length;
+  sum.textContent = bad ? bad + " of " + res.length + " failed" : "all " + res.length + " passed";
+  window.results = res;
+} catch (e) { sum.textContent = "could not run: " + e; window.results = [{ name: "load", ok: false, note: String(e) }]; }
+</script>

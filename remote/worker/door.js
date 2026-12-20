@@ -1,0 +1,198 @@
+// UnderCover Remote's relay (undercover.catcave.gg/relay/*) passes sealed bytes between a PC and the browsers
+// allowed to reach it; it can't read them. This file is the door (worker.js hands every request to handle()):
+//
+//   GET  /relay/health                     "ok"
+//   POST /relay/ticket   {token, pcid}     a visitor's login (a Supabase token, in the body) -> {ticket}
+//   POST /relay/ticket   {pcid, secret}    a PC's own secret (in the body) -> {ticket, pass}
+//   POST /relay/ticket   {pcid, pass}      a PC's pass (in the body) -> {ticket}
+//   POST /relay/register {token, pcid, secret_hash}   the owner's login registers their PC
+//   POST /relay/unregister {token, pcid} | {pcid, secret}
+//   POST /relay/assert   {token, pcid, cnf}   an enrolment assertion: this login, for that PC and that device key only
+//   GET  /relay/c/<pcid>   WebSocket, Sec-WebSocket-Protocol: undercover.v1, ticket.<ticket>   (a visitor)
+//   GET  /relay/pc/<pcid>  WebSocket, the same                                                 (the PC)
+//
+// Logins, secrets and passes arrive only in POST bodies, which no request log records. A ticket lasts a minute and
+// opens one kind of connection to one PC from one address; every connection it opens is charged by the Ledger, so
+// using one twice buys nothing. Nothing here prints a body, a token, a secret, a pass or a ticket.
+//
+// What reaches a Durable Object: a connection with a ticket this door signed (so: a checked login, or a PC's pass),
+// a logged-in register or unregister, and a PC showing its secret, which has a small daily ceiling of its own. A
+// refused login, a bad ticket or a bad pass costs none. When the Ledger says something is used up for the day, the
+// door remembers until the day ends and stops asking.
+
+import { ORIGIN, JWKS_URL, TICKET_SECONDS, ASSERT_SECONDS, PASS_DAYS, MAX_BODY, IP_BURST, IP_WINDOW_MS, CLOSE } from "./config.js";
+import { Jwks, verifyLogin, signer, sign, verify, sha256hex, AuthError } from "./auth.js";
+import { turnedAway } from "./relay.js";
+
+const PCID = /^[0-9a-f]{32}$/, HEX64 = /^[0-9a-f]{64}$/, SECRET = /^[0-9a-f]{32,64}$/, CNF = /^[A-Za-z0-9_-]{43}$/, SUB = /^[0-9a-f-]{36}$/;
+const BAD = { error: "bad" }, REFUSED = { error: "refused" };
+
+export const jwks = new Jwks(async () => (await fetch(JWKS_URL, { headers: { Accept: "application/json" } })).json());
+const seen = new Map();          // address -> [window start, count], in this isolate
+const shut = new Map();          // what the Ledger said is used up -> when the day ends: "resting", "pre", "anon", "sub:<sub>", "pc:<sub>"
+let key = null;
+
+export function reply(status, body) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+}
+
+// The address the limits go by: an IPv6 address counts as its /64 (one line, however many addresses it hands out).
+export function addr(ip) {
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
+  const all = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return all.slice(0, 4).map(x => x.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+// Requests from one address, before anything is checked.
+export function tooFast(ip, now, table = seen) {
+  if (table.size > 5000) for (const [k, v] of table) if (now - v[0] > IP_WINDOW_MS) table.delete(k);
+  const e = table.get(ip);
+  if (!e || now - e[0] > IP_WINDOW_MS) { table.set(ip, [now, 1]); return false; }
+  e[1]++;
+  return e[1] > IP_BURST;
+}
+
+async function body(request) {
+  const type = request.headers.get("Content-Type") || "";
+  if (!type.startsWith("application/json")) return null;
+  const text = await request.text();
+  if (text.length > MAX_BODY) return null;
+  try { const b = JSON.parse(text); return b && typeof b === "object" && !Array.isArray(b) ? b : null; } catch { return null; }
+}
+
+// Is any of these used up for today? -> { why, until } or null.
+function closed(now, ...names) {
+  for (const name of names) {
+    const until = shut.get(name);
+    if (until > now) return { why: name.split(":")[0], until };
+    if (until) shut.delete(name);
+  }
+  return null;
+}
+
+// Ask the Ledger (one Durable Object request). A refusal that lasts the day is remembered (an account's or a PC's
+// under "who"); no answer is a no.
+async function ledger(env, ask, who = "") {
+  let got = null;
+  try {
+    const stub = env.LEDGER.get(env.LEDGER.idFromName("ledger"));
+    got = await (await stub.fetch("https://ledger/", { method: "POST", body: JSON.stringify(ask) })).json();
+  } catch { /* over the account's limit, or gone */ }
+  if (!got) return { ok: false, why: "resting" };
+  if (!got.ok && got.until) {
+    const name = { resting: "resting", pre: "pre", anon: "anon", sub: "sub:" + who, pc: "pc:" + who }[got.why];
+    if (name) { if (shut.size > 5000) shut.clear(); shut.set(name, got.until); }
+  }
+  return got;
+}
+
+function refusal(no) {
+  if (["resting", "pre", "anon"].includes(no.why)) return reply(503, { error: "resting", until: no.until });
+  if (no.why === "sub" || no.why === "pc") return reply(503, { error: no.why, until: no.until });
+  if (no.why === "unknown") return reply(403, REFUSED);
+  if (no.why === "taken" || no.why === "many") return reply(409, { error: no.why });
+  return reply(400, BAD);
+}
+
+const closeCode = why => ({ resting: CLOSE.resting, pre: CLOSE.resting, anon: CLOSE.resting, sub: CLOSE.subShare, pc: CLOSE.pcShare, unknown: CLOSE.unknown })[why] || 1011;
+
+export async function handle(request, env) {
+  const url = new URL(request.url), now = Date.now();
+  const path = url.pathname;
+  if (path === "/relay/health") return new Response("ok", { headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+  const ip = addr(request.headers.get("CF-Connecting-IP") || "");
+  if (tooFast(ip, now) || (env.CONNECT_LIMIT && !(await env.CONNECT_LIMIT.limit({ key: ip })).success)) return reply(429, { error: "slow down" });
+  try {
+    if (request.method === "POST") return await post(request, env, path, ip, now);
+    if (request.method === "GET") return await connect(request, env, path, ip, now);
+  } catch (e) {
+    if (e instanceof AuthError) return reply(403, REFUSED);
+    throw e;
+  }
+  return reply(405, BAD);
+}
+
+// For the tests: forget what this isolate remembers (the per-address counts, what's used up, the key).
+export function forget() { seen.clear(); shut.clear(); key = null; }
+
+async function post(request, env, path, ip, now) {
+  const origin = request.headers.get("Origin");
+  if (origin !== null && origin !== ORIGIN) return reply(403, REFUSED);   // a browser, but not the shell
+  const b = await body(request);
+  if (!b || !PCID.test(b.pcid || "")) return reply(400, BAD);
+  key = key || await signer(env.ENROL_SIGNING_KEY);
+  const exp = Math.floor(now / 1000) + TICKET_SECONDS, at = await sha256hex(ip);
+  const pcTicket = (sub, h) => sign(key, "uc-ticket", { role: "pc", pcid: b.pcid, sub, h, ip: at, exp });
+
+  if (typeof b.pass === "string") {   // a PC with its pass: checked here, no Durable Object asked
+    if (origin !== null || path !== "/relay/ticket") return reply(400, BAD);
+    const p = await verify(key, "uc-pc", b.pass, now);
+    if (p.pcid !== b.pcid || !SUB.test(p.sub || "") || !HEX64.test(p.h || "")) return reply(403, REFUSED);
+    const no = closed(now, "resting", "pc:" + p.sub);
+    return no ? refusal(no) : reply(200, { ticket: await pcTicket(p.sub, p.h) });
+  }
+
+  if (typeof b.secret === "string") {   // a PC with its secret (no browser, so no Origin): only the Ledger knows its hash
+    if (origin !== null || !SECRET.test(b.secret)) return reply(400, BAD);
+    const no = closed(now, "resting", "anon", "pc:" + b.pcid);
+    if (no) return refusal(no);
+    const hash = await sha256hex(b.secret);
+    if (path === "/relay/ticket") {
+      const got = await ledger(env, { op: "pcCheck", pcid: b.pcid, hash }, b.pcid);
+      if (!got.ok) return refusal(got);
+      const pass = await sign(key, "uc-pc", { pcid: b.pcid, sub: got.sub, h: hash, exp: Math.floor(now / 1000) + PASS_DAYS * 86400 });
+      return reply(200, { ticket: await pcTicket(got.sub, hash), pass });
+    }
+    if (path === "/relay/unregister") { const got = await ledger(env, { op: "unregister", pcid: b.pcid, hash }); return got.ok ? reply(200, { ok: true }) : refusal(got); }
+    return reply(404, BAD);
+  }
+
+  if (origin !== ORIGIN) return reply(403, REFUSED);   // everything with a login comes from the shell
+  const who = await verifyLogin(b.token, jwks, now);
+  if (path === "/relay/ticket") {   // no Durable Object asked: the connection itself is what's charged
+    const no = closed(now, "resting", "pre", "sub:" + who.sub);
+    return no ? refusal(no) : reply(200, { ticket: await sign(key, "uc-ticket", { role: "c", pcid: b.pcid, sub: who.sub, ip: at, exp }) });
+  }
+  if (path === "/relay/assert") {
+    if (!CNF.test(b.cnf || "")) return reply(400, BAD);
+    const iat = Math.floor(now / 1000);
+    return reply(200, { assertion: await sign(key, "uc-enrol", { sub: who.sub, name: who.name, aud: b.pcid, cnf: b.cnf, iat, exp: iat + ASSERT_SECONDS }) });
+  }
+  const ask = path === "/relay/register" ? (HEX64.test(b.secret_hash || "") ? { op: "register", sub: who.sub, pcid: b.pcid, hash: b.secret_hash } : null)
+    : path === "/relay/unregister" ? { op: "unregister", sub: who.sub, pcid: b.pcid } : undefined;
+  if (ask === undefined) return reply(404, BAD);
+  if (ask === null) return reply(400, BAD);
+  const no = closed(now, "resting", "sub:" + who.sub);
+  if (no) return refusal(no);
+  const got = await ledger(env, ask, who.sub);
+  return got.ok ? reply(200, { ok: true }) : refusal(got);
+}
+
+async function connect(request, env, path, ip, now) {
+  const m = /^\/relay\/(c|pc)\/([0-9a-f]{32})$/.exec(path);
+  if (!m || (request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return reply(404, BAD);
+  const [, role, pcid] = m;
+  const origin = request.headers.get("Origin");
+  if (role === "c" ? origin !== ORIGIN : origin !== null) return reply(403, REFUSED);
+  const offered = (request.headers.get("Sec-WebSocket-Protocol") || "").split(",").map(s => s.trim());
+  const ticket = offered.find(p => p.startsWith("ticket."));
+  if (!offered.includes("undercover.v1") || !ticket) return reply(403, REFUSED);
+  key = key || await signer(env.ENROL_SIGNING_KEY);
+  const t = await verify(key, "uc-ticket", ticket.slice(7), now);
+  if (t.role !== role || t.pcid !== pcid || !SUB.test(t.sub || "") || t.ip !== await sha256hex(ip)) return reply(403, REFUSED);
+  // The ticket is good. From here a refusal is a WebSocket closed with a code, which a browser can read.
+  const no = closed(now, "resting", ...(role === "c" ? ["pre", "sub:" + t.sub] : ["pc:" + t.sub]));
+  if (no) return turnedAway(closeCode(no.why));
+  const got = await ledger(env, { op: "connect", role, pcid, sub: t.sub, hash: t.h }, t.sub);
+  if (!got.ok) return turnedAway(closeCode(got.why));
+  const headers = new Headers(request.headers);
+  for (const name of [...headers.keys()]) if (name.toLowerCase().startsWith("x-uc-")) headers.delete(name);
+  headers.set("Sec-WebSocket-Protocol", "undercover.v1");   // the ticket goes no further
+  headers.set("X-UC-Role", role);
+  headers.set("X-UC-Pcid", pcid);
+  headers.set("X-UC-Sub", t.sub);
+  headers.set("X-UC-IP", t.ip);
+  return env.RELAY.get(env.RELAY.idFromName(pcid)).fetch(request.url, { method: "GET", headers });
+}
