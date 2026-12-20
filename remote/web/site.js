@@ -33,7 +33,7 @@ async function latest() {
     dl.href = url;
     dl.textContent = `Download UnderCover ${version}`;
     document.getElementById("dl-say").textContent =
-      `${asset.name}${Number.isFinite(asset.size) && asset.size > 0 ? `, ${size(asset.size)}` : ""}. For Windows 10 or 11.`;
+      `${asset.name}${Number.isFinite(asset.size) && asset.size > 0 ? `, ${size(asset.size)}` : ""}. For Windows\u00a010\u00a0or\u00a011.`;
     document.getElementById("exe-name").textContent = asset.name;
     document.getElementById("hash-cmd").textContent = `Get-FileHash .\\${asset.name}`;
     const say = document.getElementById("hash-say");

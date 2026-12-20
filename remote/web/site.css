@@ -24,7 +24,7 @@ a:hover { color: color-mix(in srgb, var(--accent) 80%, var(--fg)); }
 code, pre { font-family: var(--mono); font-size: .88em; }
 code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; overflow-wrap: anywhere; }
 pre { margin: 8px 0; padding: 12px 14px; background: var(--base); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
-pre code { background: none; padding: 0; overflow-wrap: normal; }
+pre code { background: none; padding: 0; overflow-wrap: normal; font-size: 1em; }
 
 .top, main, footer { max-width: 1040px; margin: 0 auto; padding-inline: 24px; }
 .top { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; justify-content: space-between; padding-block: 28px 8px; }
@@ -44,7 +44,7 @@ p { margin: 0 0 12px; max-width: 68ch; }
 .note { color: var(--fg); background: var(--panel-2); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 0 8px 8px 0; font-size: 15px; }
 
 .parts { list-style: none; margin: 26px 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.parts li { background: var(--panel); border-radius: 12px; padding: 14px 16px 14px 18px; border-left: 3px solid var(--c); display: grid; gap: 2px; }
+.parts li { background: var(--panel); border-radius: 12px; padding: 14px 16px 14px 18px; border-left: 3px solid var(--c); display: grid; gap: 2px; align-content: start; }
 .parts b { font: 700 17px var(--display); color: var(--c); }
 .parts span { color: var(--muted); font-size: 15px; }
 .parts .fm { --c: var(--c-frontman); } .parts .da { --c: var(--c-doubleagent); } .parts .se { --c: var(--c-speakeasy); } .parts .sh { --c: var(--c-safehouse); }
@@ -75,7 +75,8 @@ p { margin: 0 0 12px; max-width: 68ch; }
 
 .links { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-wrap: wrap; gap: 8px 22px; }
 .links a { display: inline-block; padding: 10px 0; font-weight: 600; }
-footer { padding-block: 26px 40px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+footer { padding-block: 0 40px; color: var(--muted); font-size: 14px; }
+footer p { border-top: 1px solid var(--line); padding-top: 26px; max-width: none; }   /* (the rule on the text's edge, like the sections') */
 
 @media (max-width: 720px) {
   h1 { font-size: 34px; }
@@ -85,6 +86,7 @@ footer { padding-block: 26px 40px; border-top: 1px solid var(--line); color: var
   .stages li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
   .stages li::before { margin: 0; }
   .stages li::after { margin-left: auto; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }   /* (one short line to copy: wrapped, not a hidden scroll) */
 }
 @media (max-width: 480px) {
   .top, main, footer { padding-inline: 16px; }
