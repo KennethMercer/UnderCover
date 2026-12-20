@@ -899,15 +899,19 @@ Discord, through a relay that can't read what passes. What exists so far is the 
   library), and the browser keeps a device key that can't be exported, the PCs it is linked to and each PC's saved
   page settings in IndexedDB. A PC's link address carries its id, its public key and a one-time code in the fragment,
   which no server sees; the shell registers the PC, gets the relay's assertion for its device key, opens a session and
-  enrols. No cookies anywhere.
+  enrols. Only the link's own Continue carries it out, and forgetting a PC this browser registered unlinks it at the
+  relay too. No cookies anywhere.
 - **The session protocol** (`remote/web/session.js`): after the handshake, every sealed message is one frame
-  (type, stream, payload): the PC's hello, one enrolment, then HTTP-shaped streams (request, body, end, answer, cancel,
-  credit) with a window each way, so neither end holds more than a window per stream.
+  (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one: a
+  sealed frame from the browser is what tells the PC the handshake wasn't replayed), then HTTP-shaped streams (request,
+  body, end, answer, cancel, credit) with a window each way, so neither end holds more than a window per stream.
+  `tests/session_frames.json` holds the frames as bytes for both ends.
 - **The sealed frame** (`remote/web/host.js`, `shim.js`): the PC's own page, from `v/<hash>/` for its version, runs in
   a sandboxed `srcdoc` frame with no same-origin access, no network (`connect-src 'none'`) and no way to navigate
   (the shell's `frame-src 'none'`; a blocked navigation ends the session). The shim inside it carries `fetch`,
   uploads, the job feed, audio and images (as `blob:` URLs), downloads and storage over a message port; the shell
-  passes only allow-listed headers and content types back to it. `versions.json` has a `min`: a PC older than it is
+  passes only allow-listed headers and content types back to it, and serves the frame only files inside its own
+  version folder (judged after the browser's own resolving). `versions.json` has a `min`: a PC older than it is
   asked to update.
 
 The relay's rules run against stand-ins for Cloudflare's objects in `remote/tests`; `tests/smoke.py` runs them when
