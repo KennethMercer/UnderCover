@@ -38,7 +38,7 @@ async function latest() {
     document.getElementById("hash-cmd").textContent = `Get-FileHash .\\${asset.name}`;
     const say = document.getElementById("hash-say");
     if (digest) {
-      say.textContent = "It should print this SHA-256.";
+      say.textContent = "It should print this SHA-256, the same one the release page on GitHub shows.";   // (the release page: a second place to compare, CI 43)
       const h = document.createElement("p");
       h.className = "hash";
       h.textContent = digest.toUpperCase();   // (Get-FileHash prints capitals)
