@@ -1,0 +1,602 @@
+"""UnderCover Remote on the PC: this PC's link, and who may come in through it (the maintainers' notes, Remote).
+
+Remote lets the owner, and later the friends they invite, reach this PC from a web page through a relay that can't
+read what passes. Nothing here talks to the network: this is the record and its rules. core/remotelink.py is the
+connection, app/remote_api.py the routes.
+
+remote.json, beside the settings file:
+    on           Remote switched on (off: no connection to the relay at all)
+    full_rights  "Owner's full rights from afar" (on by default; from afar it can only be switched off)
+    profile      the host this PC is linked to: its site, its relay, and the public keys (by kid) its relay signs
+                 enrolment assertions with. The PC trusts only the profile its owner linked.
+    pcid, secret, key   this PC's name at the relay (128 random bits), the secret it shows the relay, and its own
+                 X25519 private key, which never leaves this file. A browser learns the public half from the link.
+    owner        the account (the login's `sub`) that linked this PC
+    people       each person: sub, label, owner, groups, may_add, invited_by, and their devices (public key, name,
+                 when added, which device added it, last used)
+    codes        outstanding single-use codes, hashed: Link (the owner), Add a device (the minter's own account)
+    pass         the relay's pass for this PC (30 days), so a reconnect doesn't show the secret again
+
+A device is its X25519 public key: a known key is in, with its person's rights; an unknown one may only enrol, with a
+code this PC minted and the relay's signed word on who is asking (an assertion: Ed25519, a pinned kid, for this PC and
+this device key only, five minutes). The relay's operator can sign an assertion for anyone, but without a code minted
+here it opens nothing, and a code never passes the relay in the clear.
+
+In test mode (storage.ALLOWED_ROOTS) the file is only written inside the test's folders, and only there may a profile
+point at this machine over plain http (a stand-in relay).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import config, fsutil
+
+CATCAVE = {"name": "catcave", "site": "https://undercover.catcave.gg", "relay": "https://undercover.catcave.gg/relay",
+           "keys": {"uc-enrol-2026-12-20": "NcneXesYaUv-2FkFD8jNdr1pRBr_inhjHCi7imMpYcs"}}
+LINK_S = 600            # a Link code
+DEVICE_CODE_S = 600     # an Add a device code
+MAX_DEVICES = 5         # per person
+CODES_PER_HOUR = 3      # Add a device codes, per person
+MAX_CODES = 16          # outstanding at once, all kinds
+ASSERT_MAX_S = 300      # an assertion's whole life (exp - iat)
+SKEW_S = 60             # this PC's clock against the relay's
+MAX_JWS = 2048
+USED_EVERY = 300        # write "last used" at most this often (s)
+GROUPS = ("make", "library", "voices", "tidy")
+
+_SUB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_PCID = re.compile(r"[0-9a-f]{32}")
+_B64U = re.compile(r"[A-Za-z0-9_-]*")
+_KID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_UNSEEN = re.compile(r"[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
+
+_LOCK = threading.RLock()
+_STATE: dict = {}
+_FILE: list = [None]         # the file _STATE was read from, and its version on disk
+_UNREADABLE: list = [None]   # a version of remote.json that couldn't be read: never saved over
+_MINTED: dict = {}           # sub -> when its Add a device codes were minted (memory: the hourly rule)
+_USED_AT: dict = {}          # device id -> when "last used" was last written
+
+
+class RemoteError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def unb64u(text: str) -> bytes:
+    if not isinstance(text, str) or not _B64U.fullmatch(text) or len(text) % 4 == 1:
+        raise RemoteError("not base64url")
+    try:
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except ValueError as e:
+        raise RemoteError("not base64url") from e
+
+
+def sha256hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def device_id(public_key: bytes) -> str:
+    return sha256hex(public_key)[:12]
+
+
+def clean_name(name, fallback: str = "") -> str:
+    """A label as it is shown: no control or direction characters, 40 characters."""
+    s = _UNSEEN.sub("", name if isinstance(name, str) else "").strip()[:40]
+    return s or fallback
+
+
+# ------------------------------------------------------------------------------------------------ the file
+def state_file() -> Path:
+    return Path(config.CONFIG_FILE).with_name("remote.json")
+
+
+def _test_mode() -> bool:
+    from . import storage
+    return storage.ALLOWED_ROOTS is not None
+
+
+def _file_key(f: Path):
+    try:
+        st = f.stat()
+        return (f, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (f, None, None)
+
+
+def _blank() -> dict:
+    return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(CATCAVE)), "pcid": None,
+            "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None}
+
+
+def clean_profile(p) -> dict:
+    """A host's profile, checked: an https site (an origin, nothing after the host) and an https relay address, and
+    the relay's Ed25519 public keys by kid. Plain http to this machine only in test mode."""
+    if not isinstance(p, dict):
+        raise RemoteError("That host's profile can't be read.")
+    out = {"name": clean_name(p.get("name"), "a host")}
+    for field in ("site", "relay"):
+        v = p.get(field)
+        u = urlsplit(v) if isinstance(v, str) and len(v) <= 200 else None
+        local = bool(u) and u.scheme == "http" and u.hostname == "127.0.0.1" and _test_mode()
+        if not u or not (u.scheme == "https" or local) or not u.hostname or u.username or u.password or u.query or u.fragment:
+            raise RemoteError(f"That host's {field} address must be an https address.")
+        if field == "site" and u.path not in ("", "/"):
+            raise RemoteError("That host's site must be an address with nothing after the host.")
+        out[field] = v.rstrip("/")
+    keys = p.get("keys")
+    if not isinstance(keys, dict) or not 1 <= len(keys) <= 4:
+        raise RemoteError("That host's profile has no signing keys.")
+    out["keys"] = {}
+    for kid, x in keys.items():
+        if not isinstance(kid, str) or not _KID.fullmatch(kid) or not isinstance(x, str) or len(x) != 43 or len(unb64u(x)) != 32:
+            raise RemoteError("That host's profile has a signing key that can't be read.")
+        out["keys"][kid] = x
+    return out
+
+
+def _clean_state(data: dict) -> dict:
+    st = _blank()
+    st["on"], st["full_rights"] = bool(data.get("on")), data.get("full_rights") is not False
+    try:
+        st["profile"] = clean_profile(data.get("profile"))
+    except RemoteError:
+        pass   # (the default host)
+    if (isinstance(data.get("pcid"), str) and _PCID.fullmatch(data["pcid"]) and isinstance(data.get("secret"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", data["secret"]) and isinstance(data.get("key"), str)):
+        try:
+            if len(unb64u(data["key"])) == 32:
+                st["pcid"], st["secret"], st["key"] = data["pcid"], data["secret"], data["key"]
+        except RemoteError:
+            pass
+    if st["pcid"] is None:   # no identity, so nobody is enrolled against it
+        return st
+    for p in data.get("people") or []:
+        if not isinstance(p, dict) or not isinstance(p.get("sub"), str) or not _SUB.fullmatch(p["sub"]):
+            continue
+        devices = []
+        for d in p.get("devices") or []:
+            if isinstance(d, dict) and isinstance(d.get("key"), str) and _HEX64.fullmatch(d["key"]):
+                devices.append({"id": device_id(bytes.fromhex(d["key"])), "key": d["key"], "name": clean_name(d.get("name"), "a device"),
+                                "added": float(d.get("added") or 0), "added_by": str(d.get("added_by") or "pc")[:12],
+                                "used": float(d.get("used") or 0)})
+        st["people"].append({"sub": p["sub"], "label": clean_name(p.get("label"), "someone"), "owner": False,
+                             "groups": [g for g in p.get("groups") or [] if g in GROUPS], "may_add": p.get("may_add") is not False,
+                             "invited_by": (str(p["invited_by"])[:12] if p.get("invited_by") else None),
+                             "added": float(p.get("added") or 0), "devices": devices[:MAX_DEVICES]})
+    owner = data.get("owner")
+    if isinstance(owner, str) and any(p["sub"] == owner for p in st["people"]):
+        st["owner"] = owner
+        for p in st["people"]:
+            p["owner"] = p["sub"] == owner
+    for c in data.get("codes") or []:
+        if (isinstance(c, dict) and isinstance(c.get("hash"), str) and _HEX64.fullmatch(c["hash"]) and c.get("kind") in ("link", "device")
+                and isinstance(c.get("until"), (int, float))):
+            st["codes"].append({"hash": c["hash"], "kind": c["kind"], "until": float(c["until"]), "sub": c.get("sub") if isinstance(c.get("sub"), str) else None,
+                                "by": str(c.get("by") or "pc")[:12]})
+    ps = data.get("pass")
+    if isinstance(ps, dict) and isinstance(ps.get("jws"), str) and len(ps["jws"]) <= MAX_JWS and isinstance(ps.get("until"), (int, float)):
+        st["pass"] = {"jws": ps["jws"], "until": float(ps["until"])}
+    return st
+
+
+def _load() -> dict:
+    f = state_file()
+    key = _file_key(f)
+    if _FILE[0] != key:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+            _UNREADABLE[0] = None
+        except FileNotFoundError:
+            data, _UNREADABLE[0] = {}, None
+        except (OSError, ValueError):   # half-written, or edited by hand: Remote stays off, and the file is never saved over
+            _UNREADABLE[0], _FILE[0] = key, key
+            _STATE.clear()
+            _STATE.update(_blank())
+            return _STATE
+        _STATE.clear()
+        _STATE.update(_clean_state(data))
+        _FILE[0] = key
+    now = time.time()
+    _STATE["codes"] = [c for c in _STATE["codes"] if c["until"] > now]
+    return _STATE
+
+
+def _save():
+    from . import storage
+    f = state_file()
+    if storage.ALLOWED_ROOTS is not None and not any(storage._inside(f, r) for r in storage.ALLOWED_ROOTS):
+        raise RemoteError(f"Test mode: {f} is outside the test's folders.", 500)
+    if _UNREADABLE[0] is not None and _file_key(f) == _UNREADABLE[0]:
+        raise RemoteError(f"Remote's settings file can't be read ({f}). Fix it or delete it, then try again.", 500)
+    fsutil.write_text(f, json.dumps(_STATE, indent=1))
+    _FILE[0] = _file_key(f)
+
+
+def forget_cache():
+    """For the tests: read the file again."""
+    with _LOCK:
+        _FILE[0] = None
+        _MINTED.clear()
+        _USED_AT.clear()
+
+
+# ------------------------------------------------------------------------------------------------ the link
+def enabled() -> bool:
+    with _LOCK:
+        return bool(_load()["on"])
+
+
+def set_enabled(on: bool):
+    with _LOCK:
+        st = _load()
+        if st["on"] != bool(on):
+            st["on"] = bool(on)
+            _save()
+
+
+def linked() -> bool:
+    with _LOCK:
+        return _load()["owner"] is not None
+
+
+def linking() -> bool:
+    """A Link code is out: the owner may be opening it now."""
+    with _LOCK:
+        return any(c["kind"] == "link" for c in _load()["codes"])
+
+
+def profile() -> dict:
+    with _LOCK:
+        return json.loads(json.dumps(_load()["profile"]))
+
+
+def identity() -> dict | None:
+    """This PC at the relay: {pcid, secret, key (the 32 private bytes), public (the 32 public bytes)}, or None before
+    the first Link."""
+    with _LOCK:
+        st = _load()
+        if st["pcid"] is None:
+            return None
+        pcid, secret, raw = st["pcid"], st["secret"], unb64u(st["key"])
+    from . import noise
+    return {"pcid": pcid, "secret": secret, "key": raw, "public": noise.public_bytes(noise.private_key(raw))}
+
+
+def _mint(st: dict, kind: str, seconds: int, sub: str | None, by: str) -> tuple[str, float]:
+    if len(st["codes"]) >= MAX_CODES:
+        st["codes"] = sorted(st["codes"], key=lambda c: c["until"])[-(MAX_CODES - 1):]
+    code, until = secrets.token_bytes(16), time.time() + seconds
+    st["codes"].append({"hash": sha256hex(code), "kind": kind, "until": until, "sub": sub, "by": by})
+    return b64u(code), until
+
+
+def link_code(host: dict | None = None) -> dict:
+    """Link to Discord, at the PC: this PC's identity (made the first time) and a Link code -> {url, until}. The
+    address's fragment carries the pcid, this PC's public key, the code and the secret's hash; a browser never sends a
+    fragment to a server. host: another host's profile, only while no one is linked."""
+    from . import noise
+    with _LOCK:
+        st = _load()
+        if host is not None:
+            if st["owner"] is not None:
+                raise RemoteError("This PC is linked already. Unlink it first to link it to another host.", 409)
+            st["profile"] = clean_profile(host)
+        if st["pcid"] is None:
+            st["pcid"], st["secret"] = secrets.token_hex(16), secrets.token_hex(16)
+            st["key"] = b64u(noise.private_bytes(noise.private_key()))
+            st["pass"] = None
+        st["codes"] = [c for c in st["codes"] if c["kind"] != "link"]   # one Link code at a time
+        code, until = _mint(st, "link", LINK_S, None, "pc")
+        _save()
+        pub = noise.public_bytes(noise.private_key(unb64u(st["key"])))
+        url = f"{st['profile']['site']}/link#{st['pcid']}.{b64u(pub)}.{code}.{sha256hex(st['secret'].encode('ascii'))}"
+        return {"url": url, "until": until}
+
+
+def device_code(sub: str, by: str) -> dict:
+    """Add a device: a code that enrols one more device for the SAME account, with that person's existing rights and
+    nothing more -> {url, until}. by: the device that asked ("pc" at the PC). Three an hour per person; five devices."""
+    from . import noise
+    with _LOCK:
+        st = _load()
+        p = _person(st, sub)
+        if p is None or st["pcid"] is None:
+            raise RemoteError("That person isn't on this PC.", 404)
+        if by != "pc":
+            if _device(st, by) is None or _device(st, by)[0] is not p:
+                raise RemoteError("Only your own devices can add a device for you.", 403)
+            if not p["owner"] and not p["may_add"]:
+                raise RemoteError("The owner has switched off adding your own devices.", 403)
+        if len(p["devices"]) >= MAX_DEVICES:
+            raise RemoteError(f"That's {MAX_DEVICES} devices already. Remove one first.", 409)
+        now = time.time()
+        made = [t for t in _MINTED.get(sub, []) if now - t < 3600]
+        if len(made) >= CODES_PER_HOUR:
+            raise RemoteError("Three codes an hour is the limit. Try again later.", 429)
+        _MINTED[sub] = made + [now]
+        code, until = _mint(st, "device", DEVICE_CODE_S, sub, by)
+        _save()
+        pub = noise.public_bytes(noise.private_key(unb64u(st["key"])))
+        return {"url": f"{st['profile']['site']}/link#{st['pcid']}.{b64u(pub)}.{code}", "until": until}
+
+
+def unlink() -> dict | None:
+    """Unlink, at the PC only: everyone is dropped and this PC's identity is thrown away (the next Link makes a new
+    pcid, secret and key). -> what the relay needs to forget the old one ({pcid, secret, profile}), or None."""
+    with _LOCK:
+        st = _load()
+        old = {"pcid": st["pcid"], "secret": st["secret"], "profile": st["profile"]} if st["pcid"] else None
+        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"]}
+        st.clear()
+        st.update(_blank())
+        st.update(keep)
+        _MINTED.clear()
+        _USED_AT.clear()
+        _save()
+        return old
+
+
+def relay_pass() -> str | None:
+    with _LOCK:
+        ps = _load()["pass"]
+        return ps["jws"] if ps and ps["until"] > time.time() + 3600 else None
+
+
+def set_relay_pass(jws: str | None, days: float = 30):
+    with _LOCK:
+        st = _load()
+        st["pass"] = {"jws": jws, "until": time.time() + days * 86400} if isinstance(jws, str) and 0 < len(jws) <= MAX_JWS else None
+        _save()
+
+
+# ------------------------------------------------------------------------------------------------ people and devices
+def _person(st: dict, sub: str) -> dict | None:
+    return next((p for p in st["people"] if p["sub"] == sub), None)
+
+
+def _device(st: dict, dev_id: str) -> tuple[dict, dict] | None:
+    for p in st["people"]:
+        for d in p["devices"]:
+            if d["id"] == dev_id:
+                return p, d
+    return None
+
+
+def grant(person: dict, st: dict | None = None) -> dict:
+    """What a person's devices may do: {owner, full (the owner, with full rights on), groups}."""
+    full_on = (st or _STATE).get("full_rights", True)
+    return {"owner": bool(person["owner"]), "full": bool(person["owner"] and full_on), "groups": list(person["groups"])}
+
+
+def lookup(public_key: bytes) -> dict | None:
+    """The device with this key -> {id, name, sub, label, owner, full, groups}, or None (unknown: it may only enrol)."""
+    key = public_key.hex()
+    with _LOCK:
+        st = _load()
+        for p in st["people"]:
+            for d in p["devices"]:
+                if hmac.compare_digest(d["key"], key):
+                    return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], **grant(p, st)}
+    return None
+
+
+def still_valid(dev_id: str) -> dict | None:
+    """Asked on every request and every frame of a stream: the device's rights as they are now, or None once it (or
+    its person, or Remote itself) is gone."""
+    with _LOCK:
+        st = _load()
+        if not st["on"]:
+            return None
+        got = _device(st, dev_id)
+        if got is None:
+            return None
+        p, d = got
+        return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], **grant(p, st)}
+
+
+def touch(dev_id: str):
+    """Last used, written at most every five minutes."""
+    now = time.time()
+    with _LOCK:
+        if now - _USED_AT.get(dev_id, 0) < USED_EVERY:
+            return
+        got = _device(_load(), dev_id)
+        if got is None:
+            return
+        _USED_AT[dev_id] = now
+        got[1]["used"] = now
+        try:
+            _save()
+        except (OSError, RemoteError):
+            pass
+
+
+def _added_by(st: dict, ids: set) -> set:
+    """Every device added, directly or through others, by one of these devices."""
+    grown = True
+    while grown:
+        grown = False
+        for p in st["people"]:
+            for d in p["devices"]:
+                if d["added_by"] in ids and d["id"] not in ids:
+                    ids.add(d["id"])
+                    grown = True
+    return ids
+
+
+def remove_device(dev_id: str, cascade: bool = False) -> list[str]:
+    """Remove a device; cascade: and every device, and every person, it added (directly or through those). The codes a
+    removed device minted go with it. -> the ids removed (their sessions close)."""
+    with _LOCK:
+        st = _load()
+        if _device(st, dev_id) is None:
+            raise RemoteError("That device isn't on this PC.", 404)
+        gone = _added_by(st, {dev_id}) if cascade else {dev_id}
+        if cascade:
+            for p in list(st["people"]):
+                if p["invited_by"] in gone and not p["owner"]:
+                    gone.update(d["id"] for d in p["devices"])
+                    st["people"].remove(p)
+        for p in st["people"]:
+            p["devices"] = [d for d in p["devices"] if d["id"] not in gone]
+        st["codes"] = [c for c in st["codes"] if c["by"] not in gone]
+        _save()
+        return sorted(gone)
+
+
+def remove_person(sub: str) -> list[str]:
+    """Remove a person and all their devices (never the owner: Unlink does that)."""
+    with _LOCK:
+        st = _load()
+        p = _person(st, sub)
+        if p is None:
+            raise RemoteError("That person isn't on this PC.", 404)
+        if p["owner"]:
+            raise RemoteError("The owner can't be removed. Remove their devices, or Unlink.", 409)
+        gone = [d["id"] for d in p["devices"]]
+        st["people"].remove(p)
+        st["codes"] = [c for c in st["codes"] if c["by"] not in gone and c["sub"] != sub]
+        _save()
+        return gone
+
+
+def set_may_add(sub: str, on: bool):
+    with _LOCK:
+        st = _load()
+        p = _person(st, sub)
+        if p is None:
+            raise RemoteError("That person isn't on this PC.", 404)
+        p["may_add"] = bool(on)
+        if not on:
+            st["codes"] = [c for c in st["codes"] if not (c["kind"] == "device" and c["sub"] == sub)]
+        _save()
+
+
+def set_full_rights(on: bool, at_pc: bool):
+    """Owner's full rights from afar. It can be switched off from anywhere, and on only at the PC."""
+    with _LOCK:
+        st = _load()
+        if on and not at_pc:
+            raise RemoteError("Full rights from afar can only be switched back on at the PC.", 403)
+        st["full_rights"] = bool(on)
+        _save()
+
+
+def public() -> dict:
+    """Remote's card: nothing secret (no key, no secret, no code)."""
+    with _LOCK:
+        st = _load()
+        now = time.time()
+        return {"on": st["on"], "linked": st["owner"] is not None, "full_rights": st["full_rights"],
+                "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]},
+                "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
+                            "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}
+                                        for d in p["devices"]]} for p in st["people"]],
+                "codes": [{"kind": c["kind"], "until": c["until"]} for c in st["codes"] if c["until"] > now],
+                "unreadable": _UNREADABLE[0] is not None}
+
+
+# ------------------------------------------------------------------------------------------------ enrolment
+def verify_assertion(jws: str, device_key: bytes, now: float | None = None) -> dict:
+    """The relay's signed word on who is asking -> {sub, name}. EdDSA only; the kid must be one this PC's profile
+    pins; for this PC (aud) and this device key (cnf) only; at most five minutes from iat to exp, and in date."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    bad = RemoteError("That proof of who you are wasn't accepted.", 403)
+    if not isinstance(jws, str) or len(jws) > MAX_JWS or jws.count(".") != 2:
+        raise bad
+    head64, body64, sig64 = jws.split(".")
+    try:
+        header, claims, sig = json.loads(unb64u(head64)), json.loads(unb64u(body64)), unb64u(sig64)
+    except (RemoteError, ValueError):
+        raise bad from None
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise bad
+    with _LOCK:
+        st = _load()
+        keys, pcid = dict(st["profile"]["keys"]), st["pcid"]
+    kid = header.get("kid")
+    if header.get("alg") != "EdDSA" or header.get("typ") != "uc-enrol" or not isinstance(kid, str) or kid not in keys or len(sig) != 64:
+        raise bad
+    try:
+        Ed25519PublicKey.from_public_bytes(unb64u(keys[kid])).verify(sig, f"{head64}.{body64}".encode("ascii"))
+    except (InvalidSignature, ValueError, RemoteError):
+        raise bad from None
+    now = time.time() if now is None else now
+    iat, exp, sub = claims.get("iat"), claims.get("exp"), claims.get("sub")
+    if (type(iat) is not int or type(exp) is not int or not 0 < exp - iat <= ASSERT_MAX_S or iat > now + SKEW_S or exp < now - SKEW_S
+            or pcid is None or claims.get("aud") != pcid
+            or not isinstance(claims.get("cnf"), str) or not hmac.compare_digest(claims["cnf"], b64u(hashlib.sha256(device_key).digest()))
+            or not isinstance(sub, str) or not _SUB.fullmatch(sub)):
+        raise bad
+    return {"sub": sub, "name": clean_name(claims.get("name"))}
+
+
+def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float | None = None) -> dict:
+    """An unknown device asks to come in, with a code this PC minted and the relay's assertion of who it is. The code
+    works once, whatever happens next. -> the device as lookup() gives it."""
+    refused = RemoteError("That link has been used or has run out. Make a new one.", 403)
+    if len(device_key) != 32:
+        raise refused
+    try:
+        want = sha256hex(unb64u(code)) if isinstance(code, str) and len(code) <= 64 else None
+    except RemoteError:
+        want = None
+    with _LOCK:
+        st = _load()
+        hit = None
+        for c in st["codes"]:   # every code is compared, in constant time each
+            if want is not None and hmac.compare_digest(c["hash"], want) and c["until"] > time.time():
+                hit = c
+        if hit is None:
+            raise refused
+        st["codes"].remove(hit)   # single use, also when the proof below fails
+        _save()
+    who = verify_assertion(proof, device_key, now)
+    with _LOCK:
+        st = _load()
+        key = device_key.hex()
+        if any(d["key"] == key for p in st["people"] for d in p["devices"]):
+            raise RemoteError("This device is on this PC already.", 409)
+        t = time.time()
+        if hit["kind"] == "link":
+            if st["owner"] is not None and st["owner"] != who["sub"]:
+                raise RemoteError("This PC is linked to another account. Unlink it at the PC first.", 403)
+            p = _person(st, who["sub"])
+            if p is None:
+                p = {"sub": who["sub"], "label": who["name"] or "the owner", "owner": True, "groups": [], "may_add": True,
+                     "invited_by": None, "added": t, "devices": []}
+                st["people"].append(p)
+            st["owner"], p["owner"] = who["sub"], True
+        elif hit["kind"] == "device":
+            p = _person(st, hit["sub"] or "")
+            if p is None or who["sub"] != p["sub"]:   # the same account as the one that minted it, and still here
+                raise RemoteError("That code adds a device for the account that made it, and this is another account.", 403)
+            if hit["by"] != "pc" and _device(st, hit["by"]) is None:   # the device that minted it was removed since
+                raise refused
+        else:
+            raise refused
+        if len(p["devices"]) >= MAX_DEVICES:
+            raise RemoteError(f"That's {MAX_DEVICES} devices already. Remove one at the PC first.", 409)
+        d = {"id": device_id(device_key), "key": key, "name": clean_name(name, "a device"), "added": t, "added_by": hit["by"], "used": t}
+        p["devices"].append(d)
+        _save()
+        return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], "new_owner": hit["kind"] == "link", **grant(p, st)}

@@ -126,6 +126,11 @@ def public_bytes(k: X25519PrivateKey) -> bytes:
     return _pub(k)
 
 
+def private_bytes(k: X25519PrivateKey) -> bytes:
+    """The 32 raw bytes of a private key, for remote.json and nowhere else."""
+    return k.private_bytes_raw()
+
+
 class Handshake:
     """One IK handshake. initiator=True is the browser's side (it knows rs); False is the PC's.
 

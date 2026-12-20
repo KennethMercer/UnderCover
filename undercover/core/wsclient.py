@@ -41,6 +41,9 @@ _GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CONT, TEXT, BINARY, CLOSE, PING, PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 
 
+from . import tls
+
+
 class WsError(Exception):
     """The other end broke the protocol, the connection failed, or it's closed."""
 
@@ -222,6 +225,7 @@ class WebSocket:
         self._out: collections.deque[bytes] = collections.deque()   # pieces still to write, in order
         self._queued = 0
         self._moved = time.monotonic()   # when bytes last went out, or the outbox was last empty
+        self.heard = time.monotonic()    # when anything last arrived (a pong counts): a caller's dead-connection check
         self.closed = False
         sock.settimeout(0)
         if leftover:
@@ -359,7 +363,10 @@ class WebSocket:
                     self._flush()
                     waiting = bool(self._out)
                     try:
-                        return self._sock.recv(65536)
+                        data = self._sock.recv(65536)
+                        if data:
+                            self.heard = time.monotonic()
+                        return data
                     except _WOULD_BLOCK:
                         pass
                 left = None if deadline is None else deadline - time.monotonic()
@@ -405,7 +412,7 @@ def connect(url: str, protocols: list[str] | None = None, headers: dict[str, str
     sock = raw
     try:
         if u.scheme == "wss":
-            ctx = context or ssl.create_default_context()
+            ctx = context or tls.context()   # the system's roots plus certifi's, verified, as every fetch of the app's
             sock = ctx.wrap_socket(raw, server_hostname=host)
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
