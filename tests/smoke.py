@@ -5771,7 +5771,7 @@ def u_layout():
     if not files:
         return "not a git checkout: skipped"
     top = sorted({f.split("/")[0] for f in files})
-    assert top == [".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "docs", "installer", "scripts", "tests",
+    assert top == [".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "docs", "installer", "remote", "scripts", "tests",
                    "undercover"], top
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
@@ -14440,6 +14440,46 @@ def _chrome():
         (c for c in (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe") if Path(c).is_file()), None)
 
 
+@check("the public landing page (remote/web): a strict CSP and no inline script or style, every local file it names is there, fonts with "
+       "their licences, the page asks no server anything, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
+def u_landing_page():
+    web = ROOT / "remote" / "web"
+    html = (web / "index.html").read_text(encoding="utf-8")
+    js = (web / "site.js").read_text(encoding="utf-8")
+    css = (web / "site.css").read_text(encoding="utf-8")
+    csp = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html)
+    assert csp, "no CSP meta"
+    rules = dict(r.strip().split(" ", 1) for r in csp.group(1).split(";") if r.strip())
+    assert rules.get("default-src") == "'none'" and rules.get("script-src") == "'self'" and rules.get("style-src") == "'self'", rules
+    assert rules.get("connect-src") == "'none'" and rules.get("base-uri") == "'none'", rules
+    assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
+        "inline script, style or handler"
+    local = [u for u in re.findall(r'(?:src|href)="([^"#:]+)"', html)] + re.findall(r'url\("([^":]+)"\)', css)
+    missing = [u for u in local if not (web / u).is_file()]
+    assert local and not missing, missing
+    for face in re.findall(r'url\("fonts/([A-Za-z]+)-', css):
+        assert (web / "fonts" / f"OFL-{face}.txt").is_file(), f"no licence text for {face}"
+    assert "fetch(" not in js and "XMLHttpRequest" not in js and "http" not in js and "innerHTML" not in js, "the page's script reaches out"
+    # the release, baked in by installer/bake_landing.py at release time (Ken, CI 43): it must be this version's
+    version = (ROOT / "undercover" / "VERSION").read_text(encoding="utf-8").strip()
+    name = f"UnderCover-Setup-{version}.exe"
+    want = f"https://github.com/KennethMercer/UnderCover/releases/download/v{version}/{name}"
+    dl = re.search(r'<a class="btn primary" id="dl" href="([^"]+)">([^<]+)</a>', html)
+    assert dl and dl.group(1) == want and dl.group(2) == f"Download UnderCover {version}", \
+        f"the page offers {dl.groups() if dl else None}, not {version}: run installer/bake_landing.py after building the installer"
+    assert re.search(rf'<p class="meta" id="dl-say">{re.escape(name)}, \d+(\.\d)? (MB|GB)\. ', html), "the size line"
+    assert f'<code id="exe-name">{name}</code>' in html and f'<code id="hash-cmd">Get-FileHash .\\{name}</code>' in html
+    assert re.search(r'<p class="hash" id="hash">[0-9A-F]{64}</p>', html), "the SHA-256"
+    assert (ROOT / "installer" / "bake_landing.py").is_file()
+    # the real response headers (Cloudflare Pages reads _headers): a meta CSP can't carry frame-ancestors (CI-97)
+    hdr = (web / "_headers").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert hdr.startswith("/*\n"), hdr[:40]
+    got = dict(line.strip().split(": ", 1) for line in hdr.splitlines()[1:] if line.strip())
+    assert got.get("Content-Security-Policy") == csp.group(1) + "; frame-ancestors 'none'", got.get("Content-Security-Policy")
+    assert got.get("X-Content-Type-Options") == "nosniff" and got.get("Referrer-Policy") == "no-referrer", got
+    return f"CSP {len(rules)} rules, {len(local)} local files, fonts with licences; offers {name}"
+
+
 @check("page scripts all parse and load (headless Chrome on the static page; skipped when there is no Chrome)")
 def u_page_syntax():
     """A script that fails to parse or redeclares a name takes its whole feature with it (P8-1: tutorial.js, two days; a bad regex in app.js
@@ -19393,7 +19433,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac):
         fn()
     if not a.unit_only:
