@@ -690,6 +690,27 @@ async function relayChecks() {
   eq([back.a.allow, back.a.vouched], [cfg.BLOCK - 2, { [SUB(7)]: 1 }]);
   const again = await k.pc();   // or connects again while the old connection is still up
   eq([again.a.allow, again.a.vouched, back.closed.code, k.grants()], [cfg.BLOCK - 2, { [SUB(7)]: 1 }, cfg.CLOSE.replaced, 1]);
+  // the Ledger doesn't answer an ask, and the PC goes meanwhile: the untold vouches are still kept
+  {
+    const k2 = await relayKit(), q = await k2.pc();
+    const qv = await k2.vouched(q, SUB(8));
+    let release;
+    const gate = new Promise(r => { release = r; });
+    k2.w.env.LEDGER.get = () => ({ fetch: async () => { await gate; throw new Error("no answer"); } });
+    const sending = k2.relay.webSocketMessage(qv, Uint8Array.of(1).buffer);   // the block runs out: an ask, held
+    await new Promise(r => setTimeout(r, 0));
+    const closing = k2.relay.webSocketClose(q, 1006);
+    release();
+    await sending; await closing; await k2.relay.keeping;
+    eq(k2.state.storage.m.get("left"), { allow: 0, vouched: { [SUB(8)]: 1 } });
+  }
+  // a late close from an old PC connection never touches the newer one's visitors
+  {
+    const k3 = await relayKit(), old = await k3.pc(), fresh = await k3.pc(), guest3 = await k3.vouched(fresh);
+    old.a = { ...old.a, done: false };   // (as if its end hadn't been recorded)
+    await k3.relay.webSocketClose(old, 1006);
+    ok(!guest3.closed && !fresh.closed, "the newer connection's visitor was closed");
+  }
   // unlinked: the PC's connection and its sessions end at once, and nothing is kept
   const guest = await k.vouched(again);
   const gone = await k.relay.fetch({ headers: new Head({ "X-UC-Role": "kick" }) });

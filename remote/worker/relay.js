@@ -221,6 +221,7 @@ export class Relay {
     if (!got || !got.ok || !Number.isInteger(got.block) || got.block < 2) {
       // (an answer, even a no, means the Ledger took the report; with none, the vouches are kept for the next time)
       if (!got && pc) { const na = att(pc); na.vouched = merge(na.vouched, vouched); pc.serializeAttachment(na); }
+      else if (!got) this.keep({ allow: 0, vouched });
       this.closeAll(got && got.why === "pc" ? CLOSE.pcShare : CLOSE.resting);
       return false;
     }
@@ -312,10 +313,10 @@ export class Relay {
     a.done = true;
     try { ws.serializeAttachment(a); } catch { /* already gone */ }
     if (a.r === "pc") {
+      if (this.pc()) return this.keep(a);   // (a newer connection is already here: the visitors are its own)
       const { subs } = this.untold();   // what the visitors sent, before they go
       this.closeVisitors(CLOSE.offline);
       this.ctx.storage.put("seen", this.clock());
-      if (this.pc()) return this.keep(a);   // (a newer connection is already here)
       // The Ledger is told the PC has gone (the next visitors hear "offline" from it, for one call) and what was untold.
       const got = await this.tell({ op: "report", pcid: a.pcid, owner: a.own, subs, vouched: merge(a.vouched), gone: true, gen: a.gen || 0 });
       await this.keep({ allow: a.allow, vouched: got ? {} : a.vouched });
