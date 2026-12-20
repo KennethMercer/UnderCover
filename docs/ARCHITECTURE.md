@@ -917,7 +917,8 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   and so does choosing another host before anyone has linked.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
-  called, or that it must enrol;
+  called, or that it must enrol; a known device answers READY, and it is vouched for, listed and marked as used on
+  that first sealed frame and not before (within 10 s, or the session is dropped);
   REQ / BODY / END carry a request (`{m, p, h, n}`: method, path, a few allowed headers, the body's length), RES / BODY /
   END its answer, CANCEL ends either early, and CREDIT grants more body bytes: a stream may send 2 MiB of answer and
   take 1 MiB of upload before the other end grants more, so a slow reader holds memory to that. Sixteen requests at

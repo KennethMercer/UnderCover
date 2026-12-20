@@ -34,6 +34,9 @@ from collections import deque
 from . import relaywire, remote, tls, wsclient
 
 HELLO, ENROL, ERROR, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
+READY = 0x04   # the browser's answer to HELLO (stream 0, nothing in it): its first sealed frame. A handshake's first
+#                message can be sent again by whoever carried it; a frame that opens can only come from the key's holder,
+#                so a known device is vouched for, listed and marked as used on that frame and not before.
 HEAD = 5                       # type and stream number
 MAX_PLAIN = 65535 - 16         # one Noise message, less its tag
 MAX_CHUNK = MAX_PLAIN - HEAD   # body bytes in one frame
@@ -43,7 +46,7 @@ MAX_STREAMS = 16               # requests in flight per session
 MAX_UPLOADS = 4                # of those, requests with a body
 MAX_REQ = 16384                # a REQ's JSON
 MAX_PATH = 2048
-HANDSHAKE_S = 10.0             # from "open" to a finished handshake, and from HELLO {enrol} to ENROL
+HANDSHAKE_S = 10.0             # from "open" to a finished handshake, and from HELLO to ENROL or to a first frame
 WAITING = 4                    # sessions not yet vouched for
 SESSIONS = 8                   # vouched sessions (the relay's own number)
 FAST_S, FEED_S = 0.02, 0.1     # how long a frame waits for company
@@ -201,7 +204,7 @@ class Request:
 class Session:
     def __init__(self, link: "Link", number: int, handshake):
         self.link, self.n, self._hs = link, number, handshake
-        self.state = "handshake"          # handshake -> (enrol ->) open -> closed
+        self.state = "handshake"          # handshake -> (enrol | proving ->) open -> closed
         self.t0 = time.monotonic()
         self.transport = None
         self.key: bytes | None = None     # the browser's static key, once the handshake proved it
@@ -259,7 +262,11 @@ class Session:
         body = plain[HEAD:]
         if self.state == "enrol":
             return self._enrol(body) if kind == ENROL and sid == 0 else self.close()
+        if self.state == "proving" and not self._open():
+            return
         if self.state != "open":
+            return
+        if kind == READY:
             return
         if kind == REQ:
             return self._request(sid, body)
@@ -289,19 +296,29 @@ class Session:
         self._hs = None
         self.link.queue(self, m2, FAST_S)
         self.device = remote.lookup(self.key) if remote.enabled() else None
+        self.t0 = time.monotonic()
         if self.device is None:
-            self.state, self.t0 = "enrol", time.monotonic()
+            self.state = "enrol"
             return self.send(HELLO, 0, json.dumps({"v": 1, "enrol": True}).encode("utf-8"))
-        self._open()
+        self.state = "proving"   # (HELLO is sealed for the key's holder; nobody else can read it or answer it)
+        self._hello()
 
-    def _open(self):
-        if not self.link.vouch(self):
-            return self.close(error="This PC is full. Try again in a moment.")
-        self.state = "open"
+    def _hello(self):
         d = self.device
-        remote.touch(d["id"])
         self.send(HELLO, 0, json.dumps({"v": 1, "app": self.link.version, "pc": remote.pc_name(), "person": d["label"], "device": d["name"],
                                         "owner": d["owner"], "full": d["full"], "groups": d["groups"]}).encode("utf-8"))
+
+    def _open(self) -> bool:
+        """A frame from this device opened: it holds its key. Vouch for it at the relay, list it, mark it as used."""
+        if remote.still_valid(self.device["id"]) is None:
+            self.close()
+            return False
+        if not self.link.vouch(self):
+            self.close(error="This PC is full. Try again in a moment.")
+            return False
+        self.state = "open"
+        remote.touch(self.device["id"])
+        return True
 
     def _enrol(self, body: bytes):
         try:
@@ -317,7 +334,8 @@ class Session:
         except Exception:   # (remote.json couldn't be written, cryptography missing: nobody is let in)
             return self.close(error="This PC couldn't finish that. Look at Remote on the PC.")
         self.link.notify("enrolled", self.device)
-        self._open()
+        if self._open():   # (ENROL was a sealed frame: the key's holder sent it)
+            self._hello()
 
     def _request(self, sid: int, body: bytes):
         try:
@@ -591,7 +609,7 @@ class Link:
                 if now - swept >= 1.0:
                     swept = now
                     for s in list(self._sessions.values()):
-                        if s.state in ("handshake", "enrol") and now - s.t0 > HANDSHAKE_S:
+                        if s.state in ("handshake", "enrol", "proving") and now - s.t0 > HANDSHAKE_S:
                             s.close()
                     want = self._wanted()
                     if want is None or want[0]["pcid"] != ident["pcid"]:   # switched off, or unlinked, at the PC

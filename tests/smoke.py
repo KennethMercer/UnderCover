@@ -20082,17 +20082,21 @@ class _FakeBrowser:
         self.t = None
         self.sid = 0
 
-    def open(self, m1_change=None):
+    def open(self, m1_change=None, ready=True):
+        """-> HELLO. ready: answer a known device's HELLO with READY, as the shell does (the PC lets it in on that)."""
         from undercover.core import noise
         self.relay.note(t="open", s=self.n)
         hs = noise.Handshake(True, self.key, noise.prologue(self.pcid), rs=self.pc_public)
-        m1 = hs.write_message(b"")
+        self.m1 = m1 = hs.write_message(b"")
         self.relay.data(self.n, [m1_change(m1) if m1_change else m1])
         if m1_change:
             return None
         assert hs.read_message(self.relay.msg(self.n)) == b"", "the PC's handshake message carried something"
         self.t = noise.Transport(*hs.split())
-        return self.frame()   # HELLO
+        hello = self.frame()
+        if ready and hello[0] == 0x01 and b'"enrol"' not in hello[2]:
+            self.send(0x04, 0)
+        return hello
 
     def send(self, kind: int, sid: int, payload: bytes = b""):
         import struct
@@ -20334,7 +20338,7 @@ def u_remote_store():
     return f"{len(bad_proofs) + 1} assertions refused; one Link, one account, five devices; codes used once"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes; a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -20481,6 +20485,28 @@ def u_remote_link():
             b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
             kind, sid, payload = b2.open()
             assert kind == L.HELLO and json.loads(payload)["owner"] and relay.saw("auth", 2)
+            # a known device is let in on its first sealed frame, not on the handshake's first message (which whoever carried
+            # it can send again): the same first message on another session gets an answer nobody else can read, and no
+            # place, no line on the card and no "last used"; it is dropped when its time is up
+            used = lambda: remote.public()["people"][0]["devices"][0]["used"]
+            live, before = len(link.status()["sessions"]), used()
+            remote._USED_AT.clear()   # ("last used" is written every five minutes at most: the next real use writes it)
+            time.sleep(0.05)
+            relay.note(t="open", s=40)
+            relay.data(40, [b2.m1])
+            relay.msg(40)
+            time.sleep(0.4)
+            assert not any(n == {"t": "auth", "s": 40} for n in relay.notes), "vouched for a first message sent again"
+            assert len(link.status()["sessions"]) == live and used() == before, "a first message sent again is listed or marked as used"
+            relay.saw("drop", 40, 5)
+            b41 = _FakeBrowser(relay, 41, parts["pcid"], parts["public"], key=b1.key)   # the real device, saying nothing yet
+            assert b41.open(ready=False)[0] == L.HELLO
+            time.sleep(0.3)
+            assert not any(n == {"t": "auth", "s": 41} for n in relay.notes) and len(link.status()["sessions"]) == live
+            sid = b41.request("GET", "/hello")   # ... is let in by its first request, which is answered
+            assert relay.saw("auth", 41) and b41.frame()[:2] == (L.RES, sid) and used() > before
+            b41.send(L.READY, 0)   # (a late READY changes nothing)
+            assert len(link.status()["sessions"]) == live + 1
             # refused
             b3 = _FakeBrowser(relay, 3, parts["pcid"], parts["public"])
             b3.open(m1_change=lambda m: m[:40] + bytes([m[40] ^ 1]) + m[41:])
