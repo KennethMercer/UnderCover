@@ -115,7 +115,7 @@ export class Session {
     s.ws = new WebSocketImpl(`${relay}/c/${pcid}`, ["undercover.v1", `ticket.${ticket}`]);
     s.ws.binaryType = "arraybuffer";
     s.deadline = setTimeout(() => s._fail(new SessionError("The PC didn't answer in time.", "timeout")), HANDSHAKE_MS);
-    s.ws.onopen = () => s._start(pcKey, device).catch(e => s._fail(e));
+    s.ws.onopen = () => { s.opened = true; s._start(pcKey, device).catch(e => s._fail(e)); };
     s.ws.onmessage = ev => s._message(ev.data);
     s.ws.onclose = ev => s._closedBy(ev.code, ev.reason);
     s.ws.onerror = () => {};
@@ -265,10 +265,12 @@ export class Session {
 
   _closedBy(code, reason) {
     if (this.state === "closed") return;
-    const kind = CLOSED[code] || "closed";
+    // Never opened: the door said no before the upgrade (a ticket used, run out, or from another address: one retry
+    // with a new ticket is worth it) or the relay can't be reached. A browser can't tell which.
+    const kind = CLOSED[code] || (this.opened ? "closed" : "door");
     let detail = null;
     if (kind === "offline") { try { detail = JSON.parse(String(reason).slice(0, 200)); } catch { detail = null; } }
-    this._finish(new SessionError(kind === "closed" ? "The connection ended." : kind, kind, detail));
+    this._finish(new SessionError(kind === "closed" ? "The connection ended." : kind === "door" ? "The relay didn't let this connection in." : kind, kind, detail));
   }
 
   _finish(err) {

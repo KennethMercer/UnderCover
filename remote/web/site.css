@@ -94,3 +94,38 @@ footer p { border-top: 1px solid var(--line); padding-top: 26px; max-width: none
   .mark { width: 220px; }
   .go .btn { flex: 1 1 100%; justify-content: center; }
 }
+
+/* UnderCover Remote's shell (remote.js): the PCs, a link from a PC, and a PC's own page under a thin bar */
+button.btn { border: 0; font: inherit; cursor: pointer; }
+.app { padding: 28px 0 8px; }
+.app h2 { margin-top: 0; }
+.small { color: var(--muted); font-size: .92em; }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
+.offsite { margin-top: 24px; }
+.linking { border: 1px solid var(--accent); }
+.pcs { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 10px; }
+.pc { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name open" "meta open" "more more"; gap: 2px 16px; align-items: center;
+      background: var(--panel); border-radius: 12px; padding: 14px 18px; }
+.pc > b { grid-area: name; font-size: 1.1em; }
+.pc-meta { grid-area: meta; color: var(--muted); font-size: .92em; }
+.pc > .btn { grid-area: open; }
+.pc-more { grid-area: more; margin-top: 6px; color: var(--muted); }
+.pc-more summary { cursor: pointer; width: max-content; }
+.pc-more .btn { min-height: 36px; margin: 8px 8px 0 0; }
+body.has-pcs .hero { display: none; }
+body.in-pc { overflow: hidden; }
+body.in-pc > header, body.in-pc > main, body.in-pc > footer { display: none; }
+.pc-view { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--base); }
+.pc-view[hidden] { display: none; }
+.pc-bar { display: flex; align-items: center; gap: 12px; padding: 6px 10px; min-height: 44px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.pc-bar .btn { min-height: 32px; padding: 0 12px; }
+.pc-state { color: var(--muted); font-size: .92em; margin-right: auto; }
+.pc-state::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--muted); vertical-align: 1px; }
+.pc-bar[data-state="open"] .pc-state::before { background: #7fae7a; }
+.pc-bar[data-state="ended"] .pc-state::before { background: #c0705f; }
+.pc-link { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--panel-2); }
+.pc-link[hidden] { display: none; }
+.pc-link .btn { min-height: 32px; padding: 0 12px; }
+.pc-frame { flex: 1; min-height: 0; }
+.pc-page { display: block; width: 100%; height: 100%; border: 0; background: var(--base); }
+@media (max-width: 560px) { .pc-bar b { display: none; } }
