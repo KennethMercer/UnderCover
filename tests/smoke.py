@@ -19333,6 +19333,70 @@ def u_body_close():
     return "an unread body ends the connection; a read one keeps it; a dropped upload during a move says the move; no method twice"
 
 
+@check("drill into a running job: a job says its steps (planned, now, done with their time, skipped, failed), Deep Cover's facts once per change, and a short log whose progress lines fold; /api/jobs carries the log only while a job runs (and for the one that ended last); the page opens the sheet from the strip and says hours over 90 min")
+def u_drill_in():
+    from undercover.core import jobs as J
+    j = J.Job("oneshot", "drill")
+    j.plan_steps([{"key": "get", "part": "song", "label": "Get the song", "est_s": 60},
+                  {"key": "look", "part": "voice:A", "label": "Look", "est_s": 30},
+                  {"key": "clips", "part": "voice:A", "label": "Clips", "est_s": 600},
+                  {"key": "make", "part": "cover", "label": "Make it", "est_s": 120}])
+    assert [s["state"] for s in j.steps] == ["next"] * 4
+    j.step("get", part="song")
+    j.push(stage="song", message="Downloading 10%", step_frac=0.1)
+    ev = j.events[-1]
+    assert ev["sid"] == "song/get" and "plan_steps" in ev and ev["log"][0]["text"] == "Downloading 10%", ev
+    j.push(stage="song", message="Downloading 55%", step_frac=0.55)
+    ev = j.events[-1]
+    assert "plan_steps" not in ev and len(j.log) == 1 and j.log[0]["text"] == "Downloading 55%", (ev, j.log)
+    assert ev["log"] == [{"i": 1, "at": j.log[0]["at"], "text": "Downloading 55%"}]   # (the same line, updated)
+    j.note("Kept: the clean take")
+    j.push(stage="song", message="Downloading 55%")          # said again after a note: not twice
+    assert [x["text"] for x in j.log] == ["Downloading 55%", "Kept: the clean take"], j.log
+    j.part = "voice:A"
+    j.step("look")
+    assert j.steps[0]["state"] == "done" and j.steps[0]["took_s"] is not None and j.steps[1]["state"] == "now"
+    j.step("look")                                           # (again: nothing moves)
+    assert j.steps[1]["state"] == "now"
+    j.step_done(sub="Found one")
+    j.steps_skip()                                           # the voice is there: nothing is trained
+    assert [s["state"] for s in j.steps] == ["done", "done", "skipped", "next"] and j.steps[1]["sub"] == "Found one"
+    j.step("extra", label="Unplanned", est_s=5)              # an unplanned step goes after its part's last step
+    assert [s["id"] for s in j.steps] == ["song/get", "voice:A/look", "voice:A/clips", "voice:A/extra", "cover/make"]
+    j.step_say("make", part="cover", est_s=90)
+    assert j.steps[-1]["est_s"] == 90.0
+    j.facts("song", model="X")
+    j.push(stage="voice", message="x")
+    assert j.events[-1]["engine"] == {"song": {"model": "X"}}
+    j.facts("song", model="X")                               # unchanged: the next event doesn't carry it
+    j.push(stage="voice", message="y")
+    assert "engine" not in j.events[-1]
+    snap = j.snapshot()
+    assert snap["sid"] == "voice:A/extra" and snap["plan_steps"][3]["state"] == "now" and snap["log"] and snap["engine"]
+    assert j.running_step()["id"] == "voice:A/extra"
+    for i in range(J.LOG_N + 10):
+        j.note(f"line {chr(65 + i % 26)}{i}")
+    assert len(j.log) == J.LOG_N and j.log[-1]["i"] == j._log_i
+    j.finish("error", message="It broke")
+    assert j.steps[3]["state"] == "failed" and j.log[-1]["text"] == "It broke" and "sid" not in j.events[-1]
+    assert "log" not in j.snapshot() and j.snapshot(log=True)["log"]   # an ended job's log only when asked
+    k = J.Job("cover", "c")
+    k.plan_steps([{"key": "separating", "label": "Separate", "est_s": 10}])
+    k.step("separating")
+    k.finish("cancelled")
+    assert k.steps[0]["state"] == "now"   # (the page shows a stopped job's now-step as stopped)
+    srv = (ROOT / "undercover" / "app" / "server.py").read_text(encoding="utf-8")
+    assert "j.snapshot(log=not j.finished or j.id == last)" in srv and "LAST_LOG_S" in srv
+    web = ROOT / "undercover" / "web"
+    page = (web / "index.html").read_text(encoding="utf-8")
+    assert page.index('src="/static/work.js') < page.index('src="/static/jobsheet.js') and 'id="jd"' in page
+    assert "data-jsheet" in (web / "work.js").read_text(encoding="utf-8")
+    assert "dataset.jsheet = OS.job" in (web / "oneshot.js").read_text(encoding="utf-8")
+    sheet = (web / "jobsheet.js").read_text(encoding="utf-8")
+    assert "onJobs(() => renderJobSheet())" in sheet and "new EventSource" not in sheet   # (jobs.js owns the streams)
+    assert "s >= 5400 ? hoursText(s)" in (web / "app.js").read_text(encoding="utf-8")
+
+
 @check("the server's log keeps real errors only: a client that went away mid-request (closed tab, dropped connection) leaves nothing; any other error still leaves its traceback; two known library warnings are filtered by their own words")
 def u_quiet_drops():
     import contextlib, http.server, io, socket, threading
@@ -19929,7 +19993,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_drill_in, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_remote_js,
                u_fonts_latin):
