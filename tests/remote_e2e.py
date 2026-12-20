@@ -12,6 +12,7 @@ core/remotelink.py builds them): the handshake, HELLO, one ENROL, streams with w
   python tests/remote_e2e.py --check          the checks; the last line starts with PASS or FAIL
   python tests/remote_e2e.py --check --shots DIR
                                               also keeps a screenshot of the shell showing the PC's page
+  python tests/remote_e2e.py --shots DIR      stills of every state of the shell (<state>-desktop.png, <state>-phone.png)
   python tests/remote_e2e.py --forward http://127.0.0.1:PORT --headed
                                               links a visible Chrome to a stand-in PC that passes every request to an
                                               UnderCover sandbox server at that address, then waits until the window
@@ -55,6 +56,7 @@ SITE_HOST = "undercover.catcave.gg"
 SITE = "https://" + SITE_HOST
 SUPA_HOST = "trufuzbpuagdbhcnuqnr.supabase.co"
 LEAVE_HOST = "example.invalid"
+OFF_HOST = "catcave.gg"   # the same files served without our headers, where the shell must not run
 CODE = "TESTCODE"
 
 HELLO, ENROL, ERROR, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
@@ -118,7 +120,7 @@ def make_cert(folder: Path) -> tuple[Path, Path]:
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=5))
             .not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST)]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST, OFF_HOST)]), critical=False)
             .sign(key, hashes.SHA256()))
     cp, kp = folder / "cert.pem", folder / "key.pem"
     cp.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
@@ -165,6 +167,8 @@ class World:
         self.wav = tone_wav()
         self.started = time.time()
         self.verbose = False
+        self.offline = 0         # (--shots) the next sockets the relay closes with 4001, the PC offline
+        self.hold_hello = 0.0    # (--shots) seconds the PC waits before its HELLO
 
     def note(self, text: str):
         if self.verbose:
@@ -445,11 +449,22 @@ class PcSession:
         self._open()
 
     def _open(self):
+        if self.w.hold_hello:
+            self.state = "held"
+            return threading.Timer(self.w.hold_hello, self._hello).start()
+        self._hello()
+
+    def _hello(self):
+        if self.state == "closed":
+            return
         self.state = "open"
         hello = {"v": 1, "app": self.w.version, "pc": "TESTPC", "person": "Tester", "device": self.w.devices[self.key],
                  "owner": True, "full": True, "groups": []}
         self.record["hello"] = hello
-        self.send(HELLO, 0, jbytes(hello))
+        try:
+            self.send(HELLO, 0, jbytes(hello))
+        except Gone:
+            pass
 
     def _request(self, sid: int, body: bytes):
         try:
@@ -505,10 +520,10 @@ class WsConn:
                 raise Gone("the socket is closed")
             self.out.append(wsclient.frame(op, batch, mask=False))
 
-    def shutdown(self, code: int = 1000):
+    def shutdown(self, code: int = 1000, reason: str = ""):
         with self.lock:
             if not self.closed and not self.ending:
-                self.out.append(wsclient.frame(wsclient.CLOSE, struct.pack(">H", code), mask=False))
+                self.out.append(wsclient.frame(wsclient.CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:123], mask=False))
                 self.ending = True
 
     def _write(self) -> bool:
@@ -619,6 +634,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if host == SUPA_HOST:
                 return self._supabase(m, url)
+            if host == OFF_HOST and m == "GET" and url.path.startswith("/undercover/"):
+                return self._static(url.path[len("/undercover"):], site=False)
             if host != SITE_HOST:
                 return self._send(421)
             if url.path.startswith("/relay/"):
@@ -629,15 +646,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ConnectionError, ssl.SSLError):
             self.close_connection = True
 
-    def _static(self, path: str):
-        """What Cloudflare Pages serves: the folder, /link rewritten to the page (_redirects), _headers on every answer."""
+    def _static(self, path: str, site: bool = True):
+        """What Cloudflare Pages serves: the folder, /link rewritten to the page (_redirects), _headers on every answer.
+        site=False: the same files somewhere else, without our headers."""
         path = {"/": "/index.html", "/link": "/index.html"}.get(path, path)
         rel = path.lstrip("/")
         parts = rel.split("/")
         f = WEB.joinpath(*parts)
         if not rel or "\\" in rel or any(p in ("", ".", "..") or p.startswith("_") for p in parts) or not f.is_file():
-            return self._send(404, b"Not found", "text/plain; charset=utf-8", self.headers_site)
-        self._send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), self.headers_site)
+            return self._send(404, b"Not found", "text/plain; charset=utf-8", self.headers_site if site else ())
+        self._send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), self.headers_site if site else ())
 
     def _supabase(self, m: str, url):
         w = self.world
@@ -728,7 +746,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.flush()
         self.close_connection = True
-        WsConn(self.connection, w).run()
+        conn = WsConn(self.connection, w)
+        if w.offline > 0:   # the relay's word that the PC isn't there, and when it last was
+            w.offline -= 1
+            conn.shutdown(4001, json.dumps({"seen": int(time.time()) - 3 * 3600}))
+        conn.run()
 
 
 def start_server(world: World, cert: Path, key: Path) -> tuple[http.server.ThreadingHTTPServer, int]:
@@ -873,7 +895,7 @@ def find_chrome() -> str | None:
 
 
 def launch_chrome(exe: str, profile: Path, port: int, headed: bool) -> tuple[subprocess.Popen, Cdp]:
-    rules = ", ".join([f"MAP {h} 127.0.0.1:{port}" for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST)] + ["MAP * ~NOTFOUND"])
+    rules = ", ".join([f"MAP {h} 127.0.0.1:{port}" for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST, OFF_HOST)] + ["MAP * ~NOTFOUND"])
     args = [exe, f"--user-data-dir={profile}", "--remote-debugging-port=0", f"--host-resolver-rules={rules}",
             "--ignore-certificate-errors", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
             "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync",
@@ -1026,10 +1048,115 @@ def second_visit(run: Run, page: Page, w: World):
     run.ok(page.js("document.querySelectorAll('iframe').length") == 1, "the frame is back")
 
 
+# ---------------------------------------------------------------- stills of every shell state (--shots without --check)
+
+VIEWPORTS = {"desktop": {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False},
+             # (scale 1: at 2, Chrome lays the out-of-process frame out at half the size; a real phone doesn't)
+             "phone": {"width": 375, "height": 812, "deviceScaleFactor": 1, "mobile": True}}
+
+
+def shoot(page: Page, folder: Path, state: str):
+    """<state>-desktop.png and <state>-phone.png of the tab as it is now."""
+    for name, vp in VIEWPORTS.items():
+        page.cdp.call("Emulation.setDeviceMetricsOverride", vp, session=page.s)
+        time.sleep(0.6)   # the layout, the frame's too, and any web font settle
+        png = base64.b64decode(page.cdp.call("Page.captureScreenshot", {"format": "png"}, session=page.s)["data"])
+        (folder / f"{state}-{name}.png").write_bytes(png)
+    page.cdp.call("Emulation.setDeviceMetricsOverride", VIEWPORTS["desktop"], session=page.s)
+    print(f"  shot  {state}", flush=True)
+
+
+def out_of_process_frame(page: Page) -> tuple[str, int | None]:
+    tree = page.cdp.call("Page.getFrameTree", session=page.s)["frameTree"]
+    kids = [k["frame"]["id"] for k in tree.get("childFrames") or []]
+    with page.cdp.cv:
+        oop = [e["params"]["targetInfo"]["targetId"] for e in page.cdp.events
+               if e.get("method") == "Target.attachedToTarget" and e["params"]["targetInfo"]["type"] == "iframe"]
+    found = kids or oop[-1:]
+    assert len(found) == 1, ("the one frame", kids, oop)
+    return page.frame_ctx(found[0])
+
+
+def open_row(page: Page, label: str):
+    page.js("(() => { const li = [...document.querySelectorAll('#pcs .pc')].find(li => li.querySelector('b').textContent === "
+            + json.dumps(label) + "); li.querySelector('button.primary').click(); })()")
+
+
+def stills(page: Page, w: World, folder: Path):
+    """Every state of the shell, at a desktop and a phone viewport, for the designers."""
+    folder.mkdir(parents=True, exist_ok=True)
+    page.cdp.call("Emulation.setDeviceMetricsOverride", VIEWPORTS["desktop"], session=page.s)
+    connected = "document.getElementById('pc-state').textContent === 'Connected'"
+    # 1 the link card
+    page.cdp.call("Page.navigate", {"url": w.link}, session=page.s)
+    page.until(SHOWN.format("linking"), "the link card")
+    shoot(page, folder, "linking")
+    # the link's first try finds the PC offline: "Waiting for your PC to come online…", then the retry gets in
+    w.offline = 1
+    page.js("document.getElementById('link-go').click()")
+    page.until("document.getElementById('pc-state').textContent.startsWith('Waiting')", "waiting for the PC", timeout=30, stop=SHELL_STATE)
+    shoot(page, folder, "waiting")
+    # 3 connected, the PC's page rendered under the bar
+    page.until(connected, "connected after linking", timeout=40, stop=SHELL_STATE)
+    ctx = out_of_process_frame(page)
+    page.until("document.title === 'UnderCover' && !!document.querySelector('nav.mods')", "the PC's page rendered", ctx=ctx)
+    time.sleep(1.0)
+    shoot(page, folder, "connected")
+    # 4 the page opens a link: the bar offers it
+    page.js("window.open('https://github.com/'); 'asked'", ctx)
+    page.until(SHOWN.format("pc-link"), "the link offer")
+    shoot(page, folder, "link-offer")
+    page.js("document.getElementById('pc-link-no').click()")
+    # 5 the frame tries to leave
+    try:
+        page.js("location = 'https://example.invalid/?x'; 'sent'", ctx, timeout=5)
+    except (RuntimeError, TimeoutError):
+        pass
+    page.until(SHOWN.format("pc-retry"), "the ended state")
+    shoot(page, folder, "ended")
+    # 7 the list on a second visit, with a second PC this browser was shared
+    page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
+    page.until("document.querySelectorAll('#pcs .pc').length === 1", "the list")
+    page.js("import('/store.js').then(s => s.savePc({ pcid: [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''),"
+            " key: crypto.getRandomValues(new Uint8Array(32)), label: 'Studio PC', owner: false, person: 'Sam', seen: Date.now() - 2 * 86400000 })).then(() => 'saved')")
+    page.cdp.call("Page.reload", session=page.s)
+    page.until("document.querySelectorAll('#pcs .pc').length === 2", "the list of two")
+    shoot(page, folder, "list")
+    # 8 the first row's More, open
+    page.js("document.querySelector('#pcs .pc details.pc-more').open = true")
+    shoot(page, folder, "list-more")
+    page.js("document.querySelector('#pcs .pc details.pc-more').open = false")
+    # 2 connecting: the PC holds its HELLO a few seconds
+    w.hold_hello = 6.0
+    open_row(page, "TESTPC")
+    page.until("document.getElementById('pc-state').textContent === 'Connecting…'", "connecting", stop=SHELL_STATE)
+    shoot(page, folder, "connecting")
+    page.until(connected, "connected after the held hello", timeout=20, stop=SHELL_STATE)
+    w.hold_hello = 0.0
+    page.js("document.getElementById('pc-back').click()")
+    page.until("!document.body.classList.contains('in-pc')", "back to the list")
+    # 6 offline: the relay closes the socket with 4001, the PC last seen three hours ago
+    w.offline = 1
+    open_row(page, "TESTPC")
+    page.until(SHOWN.format("pc-retry") + " && document.getElementById('pc-state').textContent.includes('off')", "the offline state")
+    shoot(page, folder, "offline")
+    page.js("document.getElementById('pc-back').click()")
+    # 9 signed in, no PCs
+    page.js("import('/store.js').then(async s => { for (const p of await s.pcs()) await s.forgetPc(p.pcid); return 'gone'; })")
+    page.cdp.call("Page.reload", session=page.s)
+    page.until(SHOWN.format("no-pcs"), "no PCs")
+    shoot(page, folder, "no-pcs")
+    # 10 the same page somewhere else (catcave.gg/undercover/): it says where it works
+    page.cdp.call("Page.navigate", {"url": f"https://{OFF_HOST}/undercover/"}, session=page.s)
+    page.until(SHOWN.format("offsite"), "the offsite note")
+    shoot(page, folder, "offsite")
+    page.cdp.call("Emulation.clearDeviceMetricsOverride", session=page.s)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--check", action="store_true", help="run the checks and end")
-    ap.add_argument("--shots", type=Path, default=None, help="a folder for the screenshot")
+    ap.add_argument("--shots", type=Path, default=None, help="a folder for stills of every shell state (with --check: the one screenshot)")
     ap.add_argument("--forward", default=None, help="http://127.0.0.1:PORT of an UnderCover sandbox server, for a walk by hand")
     ap.add_argument("--headed", action="store_true", help="a visible Chrome window")
     ap.add_argument("--verbose", action="store_true")
@@ -1060,6 +1187,11 @@ def main(argv=None) -> int:
                 print(f"Linked to the stand-in PC, forwarding to {a.forward}. Close the window or press Ctrl+C to end.", flush=True)
                 while proc.poll() is None and cdp.alive:
                     time.sleep(0.5)
+                return 0
+            if a.shots and not a.check:
+                stills(page, w, a.shots)
+                run.ok(not w.errors, "the stand-in PC saw no protocol errors", w.errors)
+                print(f"PASS stills in {a.shots}", flush=True)
                 return 0
             first_visit(run, page, w, a.shots, frame_checks=(WEB / "shim.js").is_file())
             second_visit(run, page, w)
