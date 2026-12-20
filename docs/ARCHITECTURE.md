@@ -70,8 +70,9 @@ undercover/
     worklist (Pause / Resume, the overnight queue, registries), cadence/ (engines, client, worker, render), addons,
     youtube, ytdlp (self-healing), doctor, manifest, about, diagnostics, phone, qr, tailnet (the phone's link), themes,
     ear (thumbs), tray (the recent tray), trayicon (the system tray), gamepause, vault, platform (OS-specific calls),
-    quiet (two known library warnings kept out of the logs), noise + relaywire + wsclient (Remote's tunnel, the PC's
-    end: see Remote below)
+    quiet (two known library warnings kept out of the logs), tls (the one TLS context of the app's fetches), noise +
+    relaywire + wsclient (Remote's tunnel, the PC's end), remote (who may come in through Remote: `remote.json`),
+    remotelink (the PC's connection to its relay and the sessions inside it): see Remote below
   doubleagent/             project, sources, subject, trainer, voicecheck, clipsound, cadence, night (queue items),
                            improved (a retrained voice waiting beside the current one), frozen (the Improve test),
                            service (the public surface), api
@@ -81,7 +82,7 @@ undercover/
                            the text), api
   safehouse/               library, smaller (shrink an index, FLAC a project), api
   app/                     server.py (the HTTP shell, shared routes, the request gate), doctor_api, ear_api, firstrun,
-                           firstrun_api, gamepause_api, lowprofile_api, phone_api, themes_api, vault_api
+                           firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, vault_api
   web/                     index.html (one page, one view per module), shell.js/.css, app.js/.css, look.css, jobs.js,
                            one script per module and room, pair.html, move.html, manifest.webmanifest, fonts/ (OFL,
                            bundled), themes/ (the five shipped)
@@ -858,10 +859,11 @@ first `files.MAX_AUDIO_S`, read in blocks, never the whole file in memory; a ste
 (`pipeline.backing_quiet`), not read again on every estimate. A configured proxy is reached at its own address, and links behind it are checked by name. A voice zip unpacks under a running size
 cap (`max_download_gb`) with a member limit, links in it skipped. Windows PowerShell is started by its full path.
 
-### Remote (being built; nothing in the app uses it yet)
+### Remote (being built; off until a person links their PC, and no page for it yet)
 
 UnderCover Remote will let a person reach their own PC, or a friend's shared one, from a web page, signed in with
-Discord, through a relay that can't read what passes. What exists so far is the tunnel's parts:
+Discord, through a relay that can't read what passes. What exists so far is the tunnel's parts and the PC's side; the
+web page that uses them, and sharing with friends, come next.
 
 - **The sealed channel** is Noise_IK_25519_AESGCM_SHA256, written from the specification on both ends:
   `core/noise.py` (the PC, on `cryptography`'s X25519, AES-GCM and HMAC) and `remote/web/noise.js` (the browser, on
@@ -890,6 +892,48 @@ Discord, through a relay that can't read what passes. What exists so far is the 
 
 The relay's rules run against stand-ins for Cloudflare's objects in `remote/tests`; `tests/smoke.py` runs them when
 Node 20+ or Deno is installed.
+
+**The PC's side.** Nothing listens: while Remote is on and the PC is linked (or a Link code is out), the PC keeps one
+outgoing WebSocket to its relay (`core/remotelink.py`), asked for with a one-minute ticket it gets for its secret, then
+for a signed pass so the secret is rarely sent. That request is never redirected. The connection backs off from 1 s to
+60 s, waits until 00:00 UTC when the relay says a share is used up, and hangs up within a second of Remote being
+switched off.
+
+- **Who may come in** is `core/remote.py` and its file `remote.json`, next to the config (this PC's name at the relay,
+  its secret and its private key; the people and their device keys; codes, stored hashed). The vault and the
+  diagnostics file leave it out. A device is known by its static key, proven by the Noise handshake. An unknown device
+  may do one thing: enrol, with a single-use code this PC minted (128 bits, ten minutes, used up by any try) and the
+  relay's signed word on who is signed in. That assertion must be EdDSA, signed by a key the PC pins for its host
+  (`remote.CATCAVE`, or another host's profile chosen when linking), made for this PC and this device key, at most
+  five minutes long and in date. A Link code makes the first account to use it the owner, and nobody else after; an
+  Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
+  device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away.
+- **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
+  is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is, or that it must enrol;
+  REQ / BODY / END carry a request (`{m, p, h, n}`: method, path, a few allowed headers, the body's length), RES / BODY /
+  END its answer, CANCEL ends either early, and CREDIT grants more body bytes: a stream may send 2 MiB of answer and
+  take 1 MiB of upload before the other end grants more, so a slow reader holds memory to that. Sixteen requests at
+  once per session, four with a body; a handshake or an enrolment has ten seconds; four sessions may wait to be vouched
+  for, eight may be open. Frames wait 20 ms for company (100 ms on a job feed) and leave in relay messages of up to
+  1 MiB, because the relay's budget counts messages. Anything a session gets wrong ends that session and no other.
+- **Requests run through the same routes** as the PC's own page, with no socket: `server.RemoteHandler` builds the
+  request in memory and its gate reads one thing, the fifth column of `app/phone_api.ROUTES`. `yes`: the owner's
+  devices, as a paired phone (audio files only, a phone's cap on work) unless full rights are on. `owner`: the owner
+  with "full rights from afar" on, answered as the PC's own page would be, written to the Doctor's log and kept as a
+  notice when it changes something. `trash`: a delete, refused from afar until deletes go to a trash they can be
+  recovered from. `remote`: Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
+  folder or file from outside UnderCover (storage moves, the vault's folder and restore, importing a theme file),
+  opening a window on the PC, Doctor fixes, the phone link and pairing, the yt-dlp update, and Link, Unlink, Remote
+  on or off, or switching full rights back on. A route that isn't in the table is `never`. Until sharing is built,
+  only the owner's devices come in. A device is looked up again on every request and between a stream's events, so
+  Remove ends what it was doing. Host, Origin, cookies and addresses are not read at all, and the checks for the PC's
+  own page refuse if a remote request ever reaches one. Only a few response headers pass (never Set-Cookie: Remote
+  has no cookies), and a job feed's keep-alive comments are dropped.
+- **Routes** (`app/remote_api.py`): `GET /api/remote` (the card: on, linked, the host, people and devices, the
+  connection, what was done from afar lately), `POST /api/remote {on}`, `/api/remote/link` (a link and its QR; the
+  address's fragment carries the PC's name, public key, the code and the hash of its secret, and a browser never sends
+  a fragment to a server), `/api/remote/unlink`, `/api/remote/rights`, `/api/remote/device-code`,
+  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`.
 
 ### System tray
 
