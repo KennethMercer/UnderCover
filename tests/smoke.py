@@ -19380,6 +19380,18 @@ def u_drill_in():
     j.finish("error", message="It broke")
     assert j.steps[3]["state"] == "failed" and j.log[-1]["text"] == "It broke" and "sid" not in j.events[-1]
     assert "log" not in j.snapshot() and j.snapshot(log=True)["log"]   # an ended job's log only when asked
+    m = J.Job("auto", "fold")
+    for v in ("pg-1", "pg-2"):
+        m.push(stage="voice", message=f"Checking whether “{v}” sounds like X")
+    m.push(stage="voice", message="Training: epoch 3 of 300")
+    m.push(stage="voice", message="Training: epoch 4 of 300")
+    assert [x["text"] for x in m.log] == ["Checking whether “pg-1” sounds like X", "Checking whether “pg-2” sounds like X",
+                                          "Training: epoch 4 of 300"], m.log   # two voices stay two lines; epochs fold
+    d = J.Job("cover", "skip")
+    d.plan_steps([{"key": "separating", "label": "Separate"}, {"key": "converting", "label": "Sing"}])
+    d.step("converting")
+    d.finish("done")
+    assert [s["state"] for s in d.steps] == ["skipped", "done"], d.steps   # a step it never needed isn't left to come
     k = J.Job("cover", "c")
     k.plan_steps([{"key": "separating", "label": "Separate", "est_s": 10}])
     k.step("separating")

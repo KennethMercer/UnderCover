@@ -1329,12 +1329,15 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
         prep = PrepTime(getattr(job, "plan_min", None), TC["target_minutes"])
         t_prep, kept_before = time.time(), proj.kept_seconds() / 60   # (this training's shape, for the next estimate)
 
-        def said(frac, msg, batch_left=0.0, n=None, doing=None):
+        def said(frac, msg, batch_left=0.0, n=None, doing=None, src_frac=None):
             left = prep.left(batch_left)
-            # the job sheet's step: sources done of all, clean minutes kept of the target, the source it's on
+            # the job sheet's step: sources done of all, clean minutes kept of the target (as of the round's start), the
+            # source it's on; its bar moves with the sources within a batch, the minutes kept between rounds
+            kept_f = min(1.0, prep.kept / prep.target) if prep.target else None
+            f = max(x for x in (kept_f, src_frac, 0.0) if x is not None)
             step = {"n": n, "n_of": max(prep.total, n or 0) or None, "unit": "sources" if n else None, "doing": doing,
                     "kept_min": round(prep.kept, 1), "target_min": round(prep.target, 1),
-                    "step_frac": round(min(1.0, prep.kept / prep.target), 3) if prep.target else None}
+                    "step_frac": round(f, 3) if kept_f is not None or src_frac is not None else None}
             push("voice", prep.frac(frac), msg, **({"left_est": round(left, 1)} if left is not None else {}),
                  **{k: v for k, v in step.items() if v is not None})
         for rnd in range(rounds):
@@ -1358,9 +1361,9 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
             todo = todo[:3 if singer else 2]
             if todo:
                 def prog(f, label, n=len(todo), **kw):
-                    said(0.02 + 0.08 * min(1.0, (prep.done + f * n) / max(1, prep.total)),
-                         prep.line(kw.get("index") or 1, label), batch_left=n * (1 - f),
-                         n=prep.done + (kw.get("index") or 1), doing=label)
+                    sf = min(1.0, (prep.done + f * n) / max(1, prep.total))
+                    said(0.02 + 0.08 * sf, prep.line(kw.get("index") or 1, label), batch_left=n * (1 - f),
+                         n=prep.done + (kw.get("index") or 1), doing=label, src_frac=sf)
                 t_batch = time.time()
                 try:
                     P.prepare_sources(proj.name, todo, gpu.MODELS.separator, emb, progress=prog, between=control.service,

@@ -249,7 +249,20 @@ def counted_down(said: float, since: float) -> float:
 
 
 LOG_N, LOG_TEXT = 50, 300   # a job's log: its last lines, each cut to this many characters (they carry video titles)
-_LOG_NUM = re.compile(r"\d+(?:[.,:]\d+)*\s*%?")   # a progress line that only moves on: the same line with other numbers
+# a progress line that only moves on: the same line with other numbers. Numbers inside a quoted name (“pg-2”) or joined to
+# a word or a dash (v2, pg-1) are part of a name, not progress, so lines about two different voices never fold into one
+_LOG_QUOTED = re.compile(r"“[^”]*”|\"[^\"]*\"")
+_LOG_NUM = re.compile(r"(?<![\w-])\d+(?:[.,:]\d+)*(?![\w-])\s*%?")
+
+
+def _log_key(text: str) -> str:
+    parts, at = [], 0
+    for m in _LOG_QUOTED.finditer(text):
+        parts += [_LOG_NUM.sub("#", text[at:m.start()]), m.group(0)]
+        at = m.end()
+    return "".join(parts + [_LOG_NUM.sub("#", text[at:])])
+
+
 STEP_FIELDS = ("step_frac", "step_left", "n", "n_of", "unit", "kept_min", "target_min", "doing")   # the running step's own
 
 
@@ -422,7 +435,7 @@ class Job:
         text = text.strip()[:LOG_TEXT]
         if not text:
             return
-        key = _LOG_NUM.sub("#", text)
+        key = _log_key(text)
         last = self.log[-1] if self.log else None
         if any(x["text"] == text for x in self.log[-3:]):   # (said again after a note in between: once is enough)
             return
@@ -567,6 +580,11 @@ class Job:
             if cur is not None and state in ("done", "error"):
                 self._close(cur, "done" if state == "done" else "failed", self.ended)
                 self._dirty.add("steps")
+            if state == "done":   # a step it never needed (a cover from stems kept): not left saying it's still to come
+                for s in self.steps:
+                    if s["state"] == "next":
+                        s["state"] = "skipped"
+                        self._dirty.add("steps")
             if state == "error" and ev.get("message"):
                 self._log_add(str(ev["message"]), keep=True)
         self.push(state=state, final=True, **ev)
