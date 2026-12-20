@@ -15129,7 +15129,7 @@ def u_first_walk():
     ok(`a duet, your voice and a second singer to train: no switch, the button trains (${$("#os-go").textContent})`, !$("#os-switch") && !$("#os-tonight")
        && /a new Lois Griffin voice, trained here first/.test($("#os-plan").textContent) && /^Train a voice, then make it/.test($("#os-go").textContent));
     drawPlan({ ...planned, from_library: undefined, total_s: 312, cover_s: 72, duet: lois });
-    ok(`a duet, your voice and a second singer to download: the switch names them (${$("#os-train-l")?.textContent})`, $("#os-train-l")?.textContent === "Train my own Lois Griffin instead"
+    ok(`a duet, your voice and a second singer to download: the switch names them (${$("#os-train-l")?.textContent})`, $("#os-train-l")?.textContent === "Train a new voice of Lois Griffin instead"
        && $("#os-go").textContent === "Make it · about 5 min");
     ok(`F7 the sample song and the demo voice (${sampleLine.slice(0, 140)})`, /Hold On, a 46-second excerpt: the sample song that comes with UnderCover/.test(sampleLine)
        && /Agent Smoke, the demo voice/.test(sampleLine) && !/album version|your voice/.test(sampleLine));
