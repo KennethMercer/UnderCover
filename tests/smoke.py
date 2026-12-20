@@ -14427,7 +14427,7 @@ def _chrome():
 
 
 @check("the public landing page (remote/web): a strict CSP and no inline script or style, every local file it names is there, fonts with "
-       "their licences, and its one script reaches only api.github.com and writes text, never markup")
+       "their licences, the page asks no server anything, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
 def u_landing_page():
     web = ROOT / "remote" / "web"
     html = (web / "index.html").read_text(encoding="utf-8")
@@ -14437,7 +14437,7 @@ def u_landing_page():
     assert csp, "no CSP meta"
     rules = dict(r.strip().split(" ", 1) for r in csp.group(1).split(";") if r.strip())
     assert rules.get("default-src") == "'none'" and rules.get("script-src") == "'self'" and rules.get("style-src") == "'self'", rules
-    assert rules.get("connect-src") == "https://api.github.com" and rules.get("base-uri") == "'none'", rules
+    assert rules.get("connect-src") == "'none'" and rules.get("base-uri") == "'none'", rules
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
         "inline script, style or handler"
     local = [u for u in re.findall(r'(?:src|href)="([^"#:]+)"', html)] + re.findall(r'url\("([^":]+)"\)', css)
@@ -14445,17 +14445,25 @@ def u_landing_page():
     assert local and not missing, missing
     for face in re.findall(r'url\("fonts/([A-Za-z]+)-', css):
         assert (web / "fonts" / f"OFL-{face}.txt").is_file(), f"no licence text for {face}"
-    hosts = set(re.findall(r"https://([a-z0-9.-]+)/", js))
-    assert hosts <= {"api.github.com", "github.com"}, hosts   # (github.com: the release links it checks against, never fetched)
-    assert js.count("fetch(") == 1 and "fetch(`https://api.github.com/repos/" in js and "innerHTML" not in js and "insertAdjacentHTML" not in js
-    assert "url !== `${RELEASES}download/${tag}/${asset.name}`" in js   # only the release's own file
+    assert "fetch(" not in js and "XMLHttpRequest" not in js and "http" not in js and "innerHTML" not in js, "the page's script reaches out"
+    # the release, baked in by installer/bake_landing.py at release time (Ken, CI 43): it must be this version's
+    version = (ROOT / "undercover" / "VERSION").read_text(encoding="utf-8").strip()
+    name = f"UnderCover-Setup-{version}.exe"
+    want = f"https://github.com/KennethMercer/UnderCover/releases/download/v{version}/{name}"
+    dl = re.search(r'<a class="btn primary" id="dl" href="([^"]+)">([^<]+)</a>', html)
+    assert dl and dl.group(1) == want and dl.group(2) == f"Download UnderCover {version}", \
+        f"the page offers {dl.groups() if dl else None}, not {version}: run installer/bake_landing.py after building the installer"
+    assert re.search(rf'<p class="meta" id="dl-say">{re.escape(name)}, \d+(\.\d)? (MB|GB)\. ', html), "the size line"
+    assert f'<code id="exe-name">{name}</code>' in html and f'<code id="hash-cmd">Get-FileHash .\\{name}</code>' in html
+    assert re.search(r'<p class="hash" id="hash">[0-9A-F]{64}</p>', html), "the SHA-256"
+    assert (ROOT / "installer" / "bake_landing.py").is_file()
     # the real response headers (Cloudflare Pages reads _headers): a meta CSP can't carry frame-ancestors (CI-97)
     hdr = (web / "_headers").read_text(encoding="utf-8").replace("\r\n", "\n")
     assert hdr.startswith("/*\n"), hdr[:40]
     got = dict(line.strip().split(": ", 1) for line in hdr.splitlines()[1:] if line.strip())
     assert got.get("Content-Security-Policy") == csp.group(1) + "; frame-ancestors 'none'", got.get("Content-Security-Policy")
     assert got.get("X-Content-Type-Options") == "nosniff" and got.get("Referrer-Policy") == "no-referrer", got
-    return f"CSP {len(rules)} rules, {len(local)} local files, {len(set(re.findall(r'fonts/([A-Za-z]+)-', css)))} font families with licences"
+    return f"CSP {len(rules)} rules, {len(local)} local files, fonts with licences; offers {name}"
 
 
 @check("page scripts all parse and load (headless Chrome on the static page; skipped when there is no Chrome)")

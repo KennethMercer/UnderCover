@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>UnderCover</title>
 <meta name="description" content="UnderCover makes covers and speech in the voices you choose, right on your PC. It's free software for Windows.">
@@ -28,10 +28,10 @@
     <li class="sh"><b>SafeHouse</b><span>Keeps your covers, speech, songs and voices in one library, with backups and a built-in doctor that checks the installation.</span></li>
   </ul>
   <div class="go">
-    <a class="btn primary" id="dl" href="https://github.com/KennethMercer/UnderCover/releases/latest">Download UnderCover</a>
+    <a class="btn primary" id="dl" href="https://github.com/KennethMercer/UnderCover/releases/download/v1.2.1/UnderCover-Setup-1.2.1.exe">Download UnderCover 1.2.1</a>
     <a class="btn" href="#install">How to install</a>
   </div>
-  <p class="meta" id="dl-say">Requires Windows&nbsp;10&nbsp;or&nbsp;11. The latest release is on GitHub.</p>
+  <p class="meta" id="dl-say">UnderCover-Setup-1.2.1.exe, 76 MB. Requires Windows&nbsp;10&nbsp;or&nbsp;11.</p>
   <p class="note" id="not-windows" hidden>UnderCover requires a Windows PC. Open this page on one to download it.</p>
 </section>
 
@@ -50,7 +50,7 @@
     <div>
       <h3>Steps</h3>
       <ol class="steps">
-        <li>Open <code id="exe-name">UnderCover-Setup.exe</code>. It installs for your Windows user account only and doesn't require administrator rights.</li>
+        <li>Open <code id="exe-name">UnderCover-Setup-1.2.1.exe</code>. It installs for your Windows user account only and doesn't require administrator rights.</li>
         <li>The installer isn't signed, so Windows may show <q>Windows protected your PC</q>. Click <b>More info</b>, then click <b>Run anyway</b>.</li>
         <li>Choose where to keep your files, or use the defaults.</li>
         <li>Setup downloads and verifies everything, then runs a self-test. On a 75 Mbit/s connection, this took about 22 minutes. If you cancel, your progress is kept, and running the installer again continues from where it stopped.</li>
@@ -61,8 +61,9 @@
   <div class="panel check">
     <h3>Check the download</h3>
     <p>To verify the download, open PowerShell in the folder where you saved it and enter this command.</p>
-    <pre><code id="hash-cmd">Get-FileHash .\UnderCover-Setup.exe</code></pre>
-    <p id="hash-say">The SHA-256 value it returns should match the one on the release page.</p>
+    <pre><code id="hash-cmd">Get-FileHash .\UnderCover-Setup-1.2.1.exe</code></pre>
+    <p id="hash-say">It should return this SHA-256 value, the same one shown on the release page.</p>
+    <p class="hash" id="hash">D0DAB7518B864413D7113808BA02088F5134196E4817BD1E29282EA5E0A5364A</p>
   </div>
   <div class="cols">
     <div><h3>Update</h3><p>To update, run a newer installer. It installs over the current version and keeps your files and settings.</p></div>
