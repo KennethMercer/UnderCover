@@ -14481,6 +14481,45 @@ def u_landing_page():
     return f"CSP {len(rules)} rules, {len(local)} local files, fonts with licences; offers {name}"
 
 
+# bundled faces allowed to miss 0-9, a-z and A-Z in their latin file: none (1.2.2 bundled the real latin halves of Schibsted Grotesk,
+# JetBrains Mono and VT323). A face added here waits on the user's eye; once fixed it must leave (the check says so)
+FONT_LATIN_GAPS = set()
+
+
+@check("bundled fonts: every face's latin file draws 0-9, a-z and A-Z itself, not a fallback (1.2.2: the look phase bundled only other "
+       "scripts' halves of three faces, so the headings drew in Segoe UI); the known gaps are named (headless Chrome; skipped without it)")
+def u_fonts_latin():
+    """Each latin file is drawn with the same 62 characters twice, once with monospace behind it and once with serif: a face that has them
+    measures the same both times; one that lacks them lets each fallback through, and the two widths differ."""
+    import subprocess, tempfile
+    exe = _chrome()
+    if not exe:
+        return "skipped: no Chrome here"
+    fonts = ROOT / "undercover" / "web" / "fonts"
+    files = sorted(p for p in fonts.glob("*.woff2") if not p.stem.endswith("-ext"))
+    assert len(files) >= 10, [p.name for p in files]
+    faces = "".join(f'@font-face {{ font-family: "T{i}"; src: url("{p.as_uri()}") format("woff2"); }}' for i, p in enumerate(files))
+    with tempfile.TemporaryDirectory() as td:
+        page = Path(td) / "fonts.html"
+        page.write_text("<!doctype html><meta charset=utf-8><style>" + faces + "</style><body><script>"
+                        f"const N={len(files)}, S='0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';"
+                        "const w=(f)=>{const c=document.createElement('canvas').getContext('2d'); c.font='40px '+f; return c.measureText(S).width;};"
+                        "Promise.all([...Array(N).keys()].map(i=>document.fonts.load('40px T'+i, S))).then(()=>{"
+                        "document.title='RESULT '+JSON.stringify([...Array(N).keys()].map(i=>Math.abs(w('T'+i+', monospace')-w('T'+i+', serif'))<0.5));});"
+                        "</script>", encoding="utf-8")
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", "--allow-file-access-from-files", f"--user-data-dir={prof}",
+                                "--virtual-time-budget=6000", "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=90)
+    m = re.search(r"RESULT (\[.*?\])", r.stdout)
+    assert m, r.stdout[-300:]
+    own = dict(zip((p.name for p in files), json.loads(m.group(1))))
+    lacking = sorted(n for n, ok in own.items() if not ok and n not in FONT_LATIN_GAPS)
+    fixed = sorted(n for n in FONT_LATIN_GAPS if own.get(n))
+    assert not lacking, f"these faces draw 0-9 / a-z / A-Z in a fallback: {lacking}"
+    assert not fixed, f"these now draw their own latin: take them off FONT_LATIN_GAPS: {fixed}"
+    return f"{sum(own.values())} of {len(own)} faces draw their own latin; known gaps: {', '.join(sorted(FONT_LATIN_GAPS)) or 'none'}"
+
+
 @check("page scripts all parse and load (headless Chrome on the static page; skipped when there is no Chrome)")
 def u_page_syntax():
     """A script that fails to parse or redeclares a name takes its whole feature with it (P8-1: tutorial.js, two days; a bad regex in app.js
@@ -19892,7 +19931,8 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_remote_js):
+               u_noise, u_relaywire, u_wsclient, u_remote_js,
+               u_fonts_latin):
         fn()
     if not a.unit_only:
         if a.port:   # someone else's server (7861 for a manual look): nothing that writes
