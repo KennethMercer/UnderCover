@@ -19604,6 +19604,31 @@ def u_wsclient():
     return f"1 MiB echo; 16 refusals; parser: 4,000 inputs, {errors} refused, {whole} messages read"
 
 
+@check("Remote, the browser's end and the relay (remote/tests): Noise IK and the framing match the Python end's vectors; the relay's limits hold")
+def u_remote_js():
+    # The JS runs under Node 20+ (GitHub's runners have it) or Deno. A machine with neither says so and passes; CI must run it.
+    import shutil
+    import subprocess
+    script = ROOT / "remote" / "tests" / "node.mjs"
+    assert script.is_file() and (ROOT / "remote" / "tests" / "index.html").is_file()
+    cmd = None
+    node = shutil.which("node")
+    if node:
+        v = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=60).stdout.strip()
+        if v.startswith("v") and int(v[1:].split(".")[0]) >= 20:
+            cmd, what = [node, str(script)], "Node " + v
+    if not cmd and shutil.which("deno"):
+        cmd, what = [shutil.which("deno"), "run", "--no-prompt", "--no-remote", "--allow-read=" + str(ROOT), str(script)], "Deno"
+    if not cmd:
+        assert not os.environ.get("CI"), "no Node 20+ on this runner: Remote's JS checks didn't run"
+        return "no Node 20+ or Deno on this machine: not run here (CI runs them)"
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, cwd=str(ROOT))
+    out = r.stdout.strip().splitlines()
+    assert r.returncode == 0 and out and out[-1].startswith("all ") and out[-1].endswith(" passed"), (r.stdout[-3000:], r.stderr[-2000:])
+    assert not any(ln.startswith("FAIL") for ln in out) and sum(ln.startswith("PASS") for ln in out) >= 9, out
+    return f"{out[-1]} under {what}"
+
+
 @check("the real folders (uploads, output, models, cache, voices) and settings files are exactly as they were when this run started")
 def a_untouched(before: dict, dirs: dict, busy: set = frozenset(), since: float | None = None):
     """busy: the projects the user's server was training when the run started; with the ones it trained during the
@@ -19658,7 +19683,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient):
+               u_noise, u_relaywire, u_wsclient, u_remote_js):
         fn()
     if not a.unit_only:
         if a.port:   # someone else's server (7861 for a manual look): nothing that writes
