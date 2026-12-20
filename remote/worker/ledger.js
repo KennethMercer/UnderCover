@@ -121,9 +121,9 @@ export class Ledger {
   // A try that opened nothing. early: the PC isn't registered (a PC waiting for its owner to link it asks like this
   // every few seconds); otherwise a wrong secret at a registered PC, which nothing legitimate sends. Both count in
   // "anon"; each has its own allowance per address, and past it that address waits (to the hour's end, or the day's).
+  // The address is looked at first: a try past its allowance is refused without counting in "anon", so one address
+  // can't fill it by finding doors that haven't heard it is waiting.
   async wrong(d, ip, early) {
-    d.anon++;
-    if (d.anon >= ANON_DAY) return this.rest("anon");
     if (IP.test(ip || "")) {
       const now = this.clock(), hour = Math.floor(now / HOUR);
       let ips = await this.storage.get("ips");
@@ -136,6 +136,8 @@ export class Ledger {
       ips.m[key] = e;
       await this.storage.put("ips", ips);
     }
+    d.anon++;
+    if (d.anon >= ANON_DAY) return this.rest("anon");
     return { ok: false, why: "unknown" };
   }
 

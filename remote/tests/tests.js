@@ -448,8 +448,10 @@ async function fairnessChecks() {
   const ipA = "a".repeat(64), ipB = "b".repeat(64), ipC = "c".repeat(64), hour = DEC20 + 3600e3;
   const tryAt = (pcid, hash, ip) => v.ask({ op: "pcCheck", pcid, hash, ip });
   for (let i = 0; i < cfg.WRONG_PER_IP_HOUR; i++) eq(await tryAt(PC(1), HASH(2), ipA), { ok: false, why: "unknown" });
-  eq(await tryAt(PC(1), HASH(2), ipA), { ok: false, why: "slow", until: hour });
+  const anonThen = v.day().anon;
+  for (let i = 0; i < 200; i++) eq(await tryAt(PC(1), HASH(2), ipA), { ok: false, why: "slow", until: hour });
   eq((await v.ask({ op: "unregister", pcid: PC(1), hash: HASH(2), ip: ipA })).why, "slow");   // unlinking by secret is the same door
+  eq(v.day().anon, anonThen);   // tries past an address's allowance don't count towards everyone's ceiling
   eq((await tryAt(PC(1), HASH(2), ipB)).why, "unknown");   // another address isn't held up
   eq((await tryAt(PC(1), HASH(1), ipA)).ok, true);   // the right secret is answered
   v.clock.now = hour;
