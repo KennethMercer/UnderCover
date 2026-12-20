@@ -14379,9 +14379,9 @@ def _chrome():
         (c for c in (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe") if Path(c).is_file()), None)
 
 
-# bundled faces whose latin file is still missing 0-9, a-z and A-Z (the look phase bundled other scripts' halves): each waits on the user's
-# eye, as it renders today in a fallback. A face fixed here must leave this list (the check says so)
-FONT_LATIN_GAPS = {"JetBrainsMono-wght.woff2", "VT323.woff2"}
+# bundled faces allowed to miss 0-9, a-z and A-Z in their latin file: none (1.2.2 bundled the real latin halves of Schibsted Grotesk,
+# JetBrains Mono and VT323). A face added here waits on the user's eye; once fixed it must leave (the check says so)
+FONT_LATIN_GAPS = set()
 
 
 @check("bundled fonts: every face's latin file draws 0-9, a-z and A-Z itself, not a fallback (1.2.2: the look phase bundled only other "
