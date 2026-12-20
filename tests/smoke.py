@@ -15099,7 +15099,7 @@ def u_first_walk():
     OS.train = false; drawPlan(dl);
     const dlText = $("#os-plan").textContent, sw = $("#os-switch");
     ok(`download first: the row and the switch (${dlText.slice(0, 160)})`, /Peter Griffin, a voice shared online, downloaded first · about 2 min/.test(dlText) && /Time\s*about 4 min/i.test(dlText.replace(/TIME/, "Time"))
-       && !!sw && !sw.closest("[data-deep]") && /Train my own voice instead/.test(sw.textContent) && /About 2½ hours\. A voice you train here is yours to improve\./.test(sw.textContent)
+       && !!sw && !sw.closest("[data-deep]") && /Train a new voice instead/.test(sw.textContent) && /About 2½ hours\. A voice you train here is yours to improve\./.test(sw.textContent)
        && $("#os-go").textContent === "Make it · about 4 min");
     ok("Set it up yourself keeps the card's gap under a plan", getComputedStyle($(".os-line > .os-else")).marginTop === "12px");
     const wasStore = store.get("uc-os-train", null), realPreview = window.previewPlan;
@@ -15123,7 +15123,7 @@ def u_first_walk():
     OS.train = false; drawPlan({ ...dl, total_s: 360, duet: lois });
     const both = $("#os-plan").textContent;
     ok(`a duet, both downloaded: each row, one switch for both (${both.slice(0, 200)})`, /With\s*Lois Griffin, a voice shared online, downloaded first · about 2 min, taking turns/i.test(both)
-       && $("#os-train-l")?.textContent === "Train my own voices instead" && /About 5 hours\. Voices you train here are yours to improve\./.test($("#os-train-say").textContent)
+       && $("#os-train-l")?.textContent === "Train new voices instead" && /About 5 hours\. Voices you train here are yours to improve\./.test($("#os-train-say").textContent)
        && $("#os-go").textContent === "Make it · about 6 min");
     drawPlan({ ...planned, from_library: undefined, total_s: 9000 + 72 - 120, cover_s: 120, duet: { ...lois, path: "train", can_download: false, download_s: null } });
     ok(`a duet, your voice and a second singer to train: no switch, the button trains (${$("#os-go").textContent})`, !$("#os-switch") && !$("#os-tonight")
@@ -15255,7 +15255,7 @@ def u_token_ratios():
     # don't hold up end the job asking, in ExteriorDesign's words, the job's own message in Deep; it never trains by itself
     osj = (web / "oneshot.js").read_text(encoding="utf-8")
     assert 'id="os-train-row"' not in ix and '$("#os-train").checked' not in osj and "prefer_train: OS.train && trainOffered(last.plan)," in osj
-    assert "`Train my own ${a ? who : who2} instead`" in osj and "Train my own voices instead" in osj and " too`" not in osj
+    assert "`Train a new voice of ${a ? who : who2} instead`" in osj and "Train new voices instead" in osj and " too`" not in osj
     assert "No shared voice of ${esc(who)} sounds close enough.</b> UnderCover can train one from clips found online." in osj
     assert '<p class="meta" data-deep>${esc(said)}</p>' in osj and 'prefer_train: true, choice: OS.choice' in osj
     # a duet's second singer not found (duetdl): the first sang it alone, and the done card offers their training; it never trains by itself
