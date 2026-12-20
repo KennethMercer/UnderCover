@@ -597,7 +597,8 @@ async function doorChecks() {
   eq(status, 200); eq((await auth.verify(key, "uc-ticket", b.ticket)).h, hash);
   eq(await go(post("/relay/ticket", { pcid: PC(2), pass }, null)), no403);   // another PC's
   eq(await go(post("/relay/ticket", { pcid: PC(1), pass: pcTicket }, null)), no403);   // a ticket is not a pass
-  eq(await go(post("/relay/ticket", { pcid: PC(1), pass: pass.slice(0, -2) + "AA" }, null)), no403);
+  const sig = pass.lastIndexOf(".") + 3;   // one character of the signature, changed
+  eq(await go(post("/relay/ticket", { pcid: PC(1), pass: pass.slice(0, sig) + (pass[sig] === "A" ? "B" : "A") + pass.slice(sig + 1) }, null)), no403);
   eq(await go(post("/relay/ticket", { pcid: PC(1), pass })), no400);
   eq(await go(post("/relay/unregister", { pcid: PC(1), pass }, null)), no400);
   // a visitor's ticket: a login in the body; nothing is charged until it connects
