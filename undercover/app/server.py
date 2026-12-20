@@ -34,7 +34,7 @@ from ..doubleagent import night  # noqa: F401 - registers the overnight queue's 
 from ..doubleagent import cadence  # noqa: F401 - registers the cadence items (phase 4) and the engines' add-ons
 from ..speakeasy import api as speakeasy_api
 from ..speakeasy import speak  # noqa: F401 - registers SpeakEasy's user-facing errors
-from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, themes_api, vault_api
+from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, vault_api
 
 UCFG = CONFIG["ui"]
 PKG = Path(__file__).resolve().parents[1]   # the undercover package
@@ -395,6 +395,11 @@ class Handler(BaseHTTPRequestHandler):
     # Your phone (phase 11; one link since 1.2.1)
     remote = False   # the request came from the network (a paired phone), not from this PC
     device = None    # that phone ({id, name, hash, ...})
+    afar = None      # the request came through Remote's sealed session: its device and rights (RemoteHandler)
+
+    def _still_in(self) -> bool:
+        """Asked between a stream's frames: may whoever is listening still listen? (A phone removed, or the link off.)"""
+        return not self.remote or phone.still_valid(self.device["hash"])
 
     def _relayed(self) -> bool:
         """Is this loopback connection held by a relay (the link's daemon) rather than a program of the PC's own? Asked
@@ -530,6 +535,7 @@ class Handler(BaseHTTPRequestHandler):
             if (train_api.handle(self, "GET", p) or safehouse_api.handle(self, "GET", p)
                     or frontman_api.handle(self, "GET", p) or speakeasy_api.handle(self, "GET", p)
                     or doctor_api.handle(self, "GET", p) or phone_api.handle(self, "GET", p)
+                    or remote_api.handle(self, "GET", p)
                     or themes_api.handle(self, "GET", p) or ear_api.handle(self, "GET", p)
                     or vault_api.handle(self, "GET", p) or gamepause_api.handle(self, "GET", p)):
                 return
@@ -568,13 +574,16 @@ class Handler(BaseHTTPRequestHandler):
                                    "ytdlp_updated": ytdlp_swapped(), "build": BUILD,
                                    "low_profile": lowprofile.status(),   # (absent = None: no card to share, the control hides)
                                    "tour": firstrun.tour_status(),   # the First assignment's spotlight tour (web/firstrun.js)
-                                   "client": "phone" if self.remote else "pc", "device": self.device and self.device["name"],
+                                   "client": "remote" if self.afar else "phone" if self.remote else "pc",
+                                   "device": self.device and self.device["name"],
+                                   "afar": self.afar and {"person": self.afar["label"], "device": self.afar["name"],
+                                                          "owner": self.afar["owner"], "full": self.afar["full"]},
                                    "moving": bool(storage.MOVING),   # (a Storage move: an upload refused meanwhile may arrive as a drop)
                                    "move": _move_state() if self.remote and not self.away else None,
                                    # which install answers (phase 25: setup's yt-dlp step waits only for its own server)
-                                   "app_folder": None if self.remote else str(ROOT),
+                                   "app_folder": None if self.remote or self.afar else str(ROOT),
                                    # how it's started again, said when it stops: the Start menu, or a source checkout's .bat
-                                   "launcher": None if self.remote else about.LAUNCHER})
+                                   "launcher": None if self.remote or self.afar else about.LAUNCHER})
             if p == "/api/voices":
                 return self._json(voices_json())
             m = re.fullmatch(r"/api/voices/([a-z0-9-]+)/preview", p)
@@ -646,7 +655,7 @@ class Handler(BaseHTTPRequestHandler):
         if (train_api.handle(self, "POST", p) or safehouse_api.handle(self, "POST", p)
                 or frontman_api.handle(self, "POST", p) or speakeasy_api.handle(self, "POST", p)
                 or doctor_api.handle(self, "POST", p) or phone_api.handle(self, "POST", p)
-                or themes_api.handle(self, "POST", p)
+                or remote_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
                 or ear_api.handle(self, "POST", p) or vault_api.handle(self, "POST", p)
                 or gamepause_api.handle(self, "POST", p) or lowprofile_api.handle(self, "POST", p)
                 or firstrun_api.handle(self, "POST", p)):
@@ -692,8 +701,10 @@ class Handler(BaseHTTPRequestHandler):
         p, body = job.retry_req
         if self.remote and (_pc_only(job) or phone_api.policy("POST", p)[0] == "pc"):   # (the replay runs as the PC)
             return self._error(PC_ONLY_JOB, 403)
+        if self.afar is not None and phone_api.remote_policy("POST", p)[0] not in ("yes", "owner" if self.afar["full"] else "yes"):
+            return self._error(PC_ONLY_JOB, 403)   # (the replay skips the gate: the route it replays is held to Remote's rules here)
         r = _Replay(p, body)
-        r.remote, r.device = self.remote, self.device   # (a phone's retry counts against its cap)
+        r.remote, r.device, r.afar = self.remote, self.device, self.afar   # (a phone's retry counts against its cap)
         before = set(JOBS)
         jobs.ORIGIN.h = r
         try:
@@ -841,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
         i = 0
         while True:
-            if self.remote and not phone.still_valid(self.device["hash"]):   # removed, or the phone link turned off
+            if not self._still_in():   # removed, or the phone link (or Remote) turned off
                 self.close_connection = True
                 return
             with job.cond:
@@ -1183,6 +1194,150 @@ class _Replay(Handler):
         self.out, self.status = {"error": message}, status
 
 
+class _RemoteIn:
+    """A remote request's body, as the routes read it: read(n) gives n bytes unless the body ends first."""
+    def __init__(self, stream, length: int):
+        self._s, self._left, self.n = stream, length, 0
+
+    def read(self, size: int = -1) -> bytes:
+        want = self._left if size is None or size < 0 else min(size, self._left)
+        out = bytearray()
+        while len(out) < want:
+            chunk = self._s.read(want - len(out))
+            if not chunk:
+                break
+            out += chunk
+        self._left -= len(out)
+        self.n += len(out)
+        return bytes(out)
+
+
+class _RemoteOut:
+    """What a route writes (a status line, headers, a body), turned into the stream's answer. Only the headers a page
+    needs pass (never Set-Cookie: Remote has no cookies); a job feed's keep-alive comments are dropped, because the
+    relay's budget counts messages and the session itself says the PC is there."""
+    PASS = {"content-type": "Content-Type", "content-length": "Content-Length", "content-range": "Content-Range",
+            "accept-ranges": "Accept-Ranges", "cache-control": "Cache-Control", "content-disposition": "Content-Disposition",
+            "etag": "ETag"}
+    MAX_HEAD = 65536
+
+    def __init__(self, stream):
+        self._s, self._head, self._feed, self._held = stream, bytearray(), False, b""
+
+    @property
+    def answered(self) -> bool:
+        return self._head is None
+
+    def write(self, data) -> int:
+        data = bytes(data)
+        if self._head is None:
+            self._body(data)
+            return len(data)
+        self._head += data
+        end = self._head.find(b"\r\n\r\n")
+        if end < 0:
+            if len(self._head) > self.MAX_HEAD:
+                raise OSError("a response without an end to its headers")
+            return len(data)
+        lines, rest = bytes(self._head[:end]).decode("iso-8859-1").split("\r\n"), bytes(self._head[end + 4:])
+        self._head = None
+        parts = lines[0].split(" ", 2)
+        status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 500
+        headers = {}
+        for line in lines[1:]:
+            k, _, v = line.partition(":")
+            name = self.PASS.get(k.strip().lower())
+            if name:
+                headers[name] = v.strip()
+        self._feed = headers.get("Content-Type", "").startswith("text/event-stream")
+        self._s.respond(status, headers)
+        if rest:
+            self._body(rest)
+        return len(data)
+
+    def _body(self, data: bytes):
+        if not self._feed:
+            return self._s.write(data)
+        events = (self._held + data).split(b"\n\n")
+        self._held = events.pop()   # (an event not finished yet)
+        keep = [e for e in events if any(line and not line.startswith(b":") for line in e.split(b"\n"))]
+        if keep:
+            self._s.write(b"\n\n".join(keep) + b"\n\n")
+
+    def flush(self):
+        pass
+
+
+class RemoteHandler(Handler):
+    """A request that came through Remote's sealed session (core/remotelink.py): the same routes, with no socket. Who is
+    asking was settled by the session (a known device key); nothing here reads an address, Host, Origin or a cookie,
+    and the gates for this PC's own page and for phones are never asked: one that is reached is a fault, and refuses."""
+
+    def __init__(self, req):   # noqa: D107 - no socket, so BaseHTTPRequestHandler's own setup is skipped
+        from email.message import Message
+        self.req = req
+        self.command, self.path = req.method, req.path
+        self.request_version, self.requestline = "HTTP/1.1", f"{req.method} {req.path} HTTP/1.1"
+        self.headers = Message()
+        for k, v in req.headers.items():
+            self.headers[k] = v
+        self.headers["Content-Length"] = str(req.length)
+        self.client_address = ("remote", 0)   # a sentinel: never an address anything trusts
+        self.server = None
+        self.rfile, self.wfile = _RemoteIn(req.stream, req.length), _RemoteOut(req.stream)
+        self.close_connection = True
+        self.afar = dict(req.who)
+        self.away, self._slow, self._shut = False, None, False
+
+    def run(self):
+        do = {"GET": self.do_GET, "POST": self.do_POST, "DELETE": self.do_DELETE}.get(self.command)
+        if do is None:
+            return self._error("Not found", 404)
+        do()
+        if not self.wfile.answered:   # (a route that returned without a word)
+            self.req.stream.respond(500, {})
+
+    def _no(self, message: str, status: int = 403) -> bool:
+        self._json({"error": message}, status)
+        return False
+
+    def _gate(self, method: str) -> bool:
+        """Remote's gate, alone (app/phone_api.ROUTES' fifth column): the device must still be on this PC; a route that
+        isn't listed, or is the PC's, is refused for everyone; until sharing arrives only the owner's devices come in;
+        with full rights the owner's request is answered as the PC's own, without them as a phone's."""
+        self._read, self.set_cookie, self.device = None, None, None
+        who = self.req.still_valid()
+        if who is None:
+            return self._no("This device isn't on this PC any more.", 401)
+        self.afar = who
+        p = urlparse(self.path).path
+        rule, pol, what = phone_api.remote_policy(method, p)
+        if not who["owner"]:
+            return self._no("Only this PC's owner can use it from afar for now.")
+        if rule == "never":
+            return self._no(f"That needs the PC ({what}): it can't be done from afar.")
+        if rule == "trash":
+            return self._no(f"That deletes something ({what}). From afar it waits for the trash; until then it's done at the PC.")
+        if rule == "owner" and not who["full"]:
+            return self._no(f"Full rights from afar are switched off on this PC ({what}).")
+        self.remote = not who["full"]
+        if self.remote:   # (a phone's rules: audio files only, its own cap on jobs)
+            self.device = {"id": "remote-" + who["id"], "name": who["name"], "hash": None}
+        if rule == "owner" and (method != "GET" or re.search(r"/(bundle|bundle\.zip|export)$", p)):
+            remote_api.announce(who, what)
+        from ..core import remote as remote_core
+        remote_core.touch(who["id"])
+        return True
+
+    def _still_in(self) -> bool:
+        return self.req.still_valid() is not None
+
+    def _fault(self, *a, **kw):
+        raise RuntimeError("a request from afar reached one of the PC's own checks")
+
+    _gate_away = _guard_host = _guard_origin = _relayed = _cookie = _other_method = _fault
+
+
 class ExclusiveServer(ThreadingHTTPServer):
     """On Windows, Python's default SO_REUSEADDR lets a SECOND server bind the same port, so two copies of
     UnderCover would answer requests at random. Bind exclusively so a second launch detects the first."""
@@ -1482,6 +1637,10 @@ def main():
         phone_api.setup(lambda a, p: PhoneServer((a, p), Handler), port, lambda a, p: AwayServer((a, p), Handler))
     except Exception as e:   # noqa: BLE001 - never block startup
         print(f"Your phone's link couldn't start: {e}", flush=True)
+    try:   # Remote: this PC connects out to its relay while Remote is on and linked (no port opens here)
+        remote_api.setup(lambda req: RemoteHandler(req).run(), about.VERSION)
+    except Exception as e:   # noqa: BLE001 - never block startup
+        print(f"Remote couldn't start: {e}", flush=True)
     _start_tray(port)
     url = f"http://{host}:{port}/"
     print(f"UnderCover is running at {url}\nKeep this window open while you use it. Press Ctrl+C to stop.")

@@ -28,3 +28,15 @@ def context() -> ssl.SSLContext:
 def urlopen(req, timeout: float = 60):
     """urllib.request.urlopen with this context (a plain http:// address ignores it)."""
     return urllib.request.urlopen(req, timeout=timeout, context=context())
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):   # noqa: D102 - None: the 3xx comes back as an HTTPError
+        return None
+
+
+def urlopen_direct(req, timeout: float = 60):
+    """As urlopen, and a redirect is an error: for a request that must be answered by the host it names (one that
+    carries a secret, or whose answer is trusted because of who gave it)."""
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=context()))
+    return opener.open(req, timeout=timeout)

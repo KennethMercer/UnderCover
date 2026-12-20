@@ -432,12 +432,13 @@ def u_vault():
             (tr / "project.json").write_text('{"name": "mine", "mode": "speaking"}', encoding="utf-8")
             sf.write(tr / "clips" / "c1.wav", tone, 44100, subtype="PCM_16")
             (CONFIG_FILE.parent / "phone.json").write_text('{"devices": [{"token": "SECRET"}]}', encoding="utf-8")
+            (CONFIG_FILE.parent / "remote.json").write_text('{"secret": "SECRET"}', encoding="utf-8")
             keys = {k: kind for kind, k, _ in vault.items("matters")}
             assert "voices/mine-uc/model.pth" in keys and not any(k.startswith(("voices/downloaded", "voices/agent-smoke")) for k in keys), keys
             assert "songs/abc.flac" in keys and keys["covers/speech/line.wav"] == "speech" and "settings/config.toml" in keys, keys
             assert "training/mine/project.json" in keys and not any("clips" in k for k in keys), "clips are for Everything"
             assert any("clips" in k for _, k, _ in vault.items("everything"))
-            assert not any(k.endswith("phone.json") for _, k, _ in vault.items("everything")), "a secret went in"
+            assert not any(k.endswith(("phone.json", "remote.json")) for _, k, _ in vault.items("everything")), "a secret went in"
             # the folder: refused inside the library, fine beside it
             assert not vault.check_folder(str(path("uploads_dir") / "v"))["ok"]
             vf = box / "vault-drive"
@@ -2873,7 +2874,7 @@ def u_phone_jobs():
         jobs.JOBS.clear()
         jobs.JOBS.update(saved)
     src = inspect.getsource(server.Handler.do_POST) + inspect.getsource(server.Handler._retry)
-    assert src.count("except jobs.TooManyJobs as e:") == 2 and "r.remote, r.device = self.remote, self.device" in src
+    assert src.count("except jobs.TooManyJobs as e:") == 2 and "r.remote, r.device, r.afar = self.remote, self.device, self.afar" in src
     for m, p in (("DELETE", "/api/library/covers/0123456789"), ("DELETE", "/api/library/speech/0123456789"),
                  ("DELETE", "/api/library/songs/0123456789abcdef"), ("DELETE", "/api/speak/0123456789"),
                  ("DELETE", "/api/train/projects/someone")):
@@ -2927,6 +2928,7 @@ def u_phone_stream():
     def stream(dev, job):
         """Handler._sse on a fake request, in a thread: (the thread, the fake) to see whether it ends."""
         h = SimpleNamespace(remote=dev is not None, device=dev, wfile=io.BytesIO(), close_connection=False)
+        h._still_in = lambda: server.Handler._still_in(h)
         h.send_response = h.send_header = lambda *a: None
         h.end_headers = lambda: None
         h._error = lambda *a: None
@@ -4930,7 +4932,7 @@ def u_launcher_said():
         (app / "UnderCover.cmd").write_text("@echo off\n", encoding="utf-8")   # (an installer copy with a scripts folder: still the Start menu)
         assert about.launcher(app) == "start-menu"
     src = (ROOT / "undercover" / "app" / "server.py").read_text(encoding="utf-8")
-    assert '"launcher": None if self.remote else about.LAUNCHER' in src and about.LAUNCHER == about.launcher(), "/api/status lost its launcher"
+    assert '"launcher": None if self.remote or self.afar else about.LAUNCHER' in src and about.LAUNCHER == about.launcher(), "/api/status lost its launcher"
     return f"start-menu / bat / start-menu; this checkout: {about.launcher()}"
 
 
@@ -16987,6 +16989,9 @@ PHONE_SAMPLES = [
     ("POST", "/api/work/to-queue"),
     ("POST", "/api/work/estimate"),
     ("GET", "/api/train/voices/some-voice/improved"), ("POST", "/api/train/voices/some-voice/improved/keep"),
+    ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
+    ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
+    ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"),
 ]
 
 
@@ -16996,7 +17001,7 @@ def u_phone_routes():
     from undercover.app import phone_api
     unlisted = [f"{m} {p}" for m, p in PHONE_SAMPLES if phone_api.policy(m, p)[1] == "not in the phone's list"]
     assert not unlisted, f"examples the table doesn't list: {unlisted}"
-    unused = [f"{m} {rx}" for m, rx, _, _ in phone_api.ROUTES
+    unused = [f"{m} {rx}" for m, rx, *_ in phone_api.ROUTES
               if not any(mm in m.split("|") and re.fullmatch(rx, p) for mm, p in PHONE_SAMPLES)]
     assert not unused, f"table rows with no example here: {unused}"
     # every literal /api/... path in the server code and the pages starts at least one example (a new route needs a row)
@@ -18121,7 +18126,7 @@ def u_no_assignment():
         assert not hasattr(firstrun, gone), gone
     for keep in ("first_run", "seed", "seed_song", "seed_voice", "sample_song_id", "demo_files"):
         assert callable(getattr(firstrun, keep)), keep
-    rows = " ".join(rx for _, rx, _, _ in phone_api.ROUTES)
+    rows = " ".join(rx for _, rx, *_ in phone_api.ROUTES)
     assert "/api/tutorial" not in rows, rows
     srv = (ROOT / "undercover" / "app" / "server.py").read_text(encoding="utf-8")
     assert "firstrun.handle" not in srv and '"tutorial":' not in srv
@@ -19842,6 +19847,1105 @@ def u_wsclient():
     return f"1 MiB echo; 16 refusals; a reader and a sender at once, plain and over TLS; an untrusted certificate and a wrong name refused; parser: 4,000 inputs, {errors} refused, {whole} messages read"
 
 
+def _remote_signer(kid: str = "uc-test-1"):
+    """A relay's signing key for the checks -> (kid, its public x in base64url, sign(claims, **header) -> a JWS)."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from undercover.core import remote
+    key = Ed25519PrivateKey.generate()
+
+    def sign(claims: dict, alg="EdDSA", typ="uc-enrol", kid=kid, with_key=None) -> str:
+        head = remote.b64u(json.dumps({"alg": alg, "kid": kid, "typ": typ}).encode())
+        body = remote.b64u(json.dumps(claims).encode())
+        return f"{head}.{body}." + remote.b64u((with_key or key).sign(f"{head}.{body}".encode()))
+    return kid, remote.b64u(key.public_key().public_bytes_raw()), sign
+
+
+def _remote_proof(sign, pcid: str, device_key: bytes, sub: str, name: str = "Test Owner", **over) -> str:
+    """An enrolment assertion as the relay signs it (remote/worker/door.js): for one PC and one device key, 5 minutes."""
+    import hashlib
+    from undercover.core import remote
+    now = int(time.time())
+    claims = {"sub": sub, "name": name, "aud": pcid, "cnf": remote.b64u(hashlib.sha256(device_key).digest()), "iat": now, "exp": now + 300}
+    claims.update(over.pop("claims", {}))
+    return sign(claims, **over)
+
+
+class _FakeRelay:
+    """UnderCover Remote's relay, stood in for on loopback (plain http and ws, which the PC's side takes only in test
+    mode): POST /relay/ticket and /relay/unregister as remote/worker/door.js answers them, and the PC's WebSocket. The
+    check is the relay and the browsers: it registers the PC, opens sessions, and reads what the PC sends."""
+
+    def __init__(self):
+        import socket
+        import threading
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        self.registered: dict = {}     # pcid -> sha256 hex of its secret
+        self.posts: list = []          # (path, body)
+        self.tickets: set = set()
+        self.refuse = None             # (status, body) to answer every ticket with
+        self.redirect = False          # answer every POST with a redirect to /relay/elsewhere
+        self.followed = False          # ... which was followed
+        self.pc = None                 # the PC's socket, once it has connected
+        self.connects = 0
+        self.notes: list = []          # the PC's notes ({"t": "auth", "s": 1} ...)
+        self.sessions: dict = {}       # session -> sealed messages from the PC, in order
+        self.batches: list = []        # (session, messages in the relay message)
+        self.cv = threading.Condition()
+        self.lock = threading.Lock()
+        self.closed = False
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def profile(self, kid: str, x: str) -> dict:
+        return {"name": "a stand-in", "site": self.base, "relay": self.base + "/relay", "keys": {kid: x}}
+
+    def _accept(self):
+        import threading
+        while not self.closed:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(conn,), daemon=True).start()
+
+    def _client(self, conn):
+        import hashlib
+        from undercover.core import relaywire, wsclient as ws
+        try:
+            conn.settimeout(20)
+            head = b""
+            while b"\r\n\r\n" not in head:
+                more = conn.recv(4096)
+                if not more:
+                    return
+                head += more
+            head, _, rest = head.partition(b"\r\n\r\n")
+            lines = head.decode("latin-1").split("\r\n")
+            method, path = lines[0].split(" ")[:2]
+            hdr = {k.strip().lower(): v.strip() for k, v in (ln.split(":", 1) for ln in lines[1:])}
+            if method == "POST":
+                n = int(hdr.get("content-length", "0"))
+                while len(rest) < n:
+                    rest += conn.recv(65536)
+                body = json.loads(rest[:n])
+                with self.cv:
+                    self.posts.append((path, body))
+                    self.cv.notify_all()
+                if self.redirect and not path.endswith("/elsewhere"):
+                    conn.sendall(f"HTTP/1.1 302 X\r\nLocation: {self.base}/relay/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                    return conn.close()
+                status, out = self._post(path, body, hdr)
+                raw = json.dumps(out).encode()
+                conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
+                return conn.close()
+            offered = [p.strip() for p in hdr.get("sec-websocket-protocol", "").split(",")]
+            ticket = next((p[7:] for p in offered if p.startswith("ticket.")), None)
+            pcid = path.rsplit("/", 1)[-1]
+            if not path.startswith("/relay/pc/") or "undercover.v1" not in offered or ticket not in self.tickets or "origin" in hdr or "cookie" in hdr:
+                conn.sendall(b"HTTP/1.1 403 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return conn.close()
+            conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+                          + ws.accept_key(hdr["sec-websocket-key"]) + "\r\nSec-WebSocket-Protocol: undercover.v1\r\n\r\n").encode())
+            conn.settimeout(None)
+            with self.cv:
+                self.pc, self.pcid = conn, pcid
+                self.connects += 1
+                self.cv.notify_all()
+            self._send(ws.TEXT, b'{"t":"ready"}')
+            parser = ws.Parser(from_client=True)
+            while True:
+                data = conn.recv(1 << 20)
+                if not data:
+                    break
+                for op, payload in parser.feed(data):
+                    if op == ws.PING:
+                        self._send(ws.PONG, payload)
+                    elif op == ws.CLOSE:
+                        raise ConnectionError("closed by the PC")
+                    elif op == ws.TEXT:
+                        with self.cv:
+                            self.notes.append(json.loads(payload))
+                            self.cv.notify_all()
+                    elif op == ws.BINARY:
+                        n, batch = relaywire.split_session(payload)
+                        msgs = relaywire.unpack(batch)
+                        with self.cv:
+                            self.sessions.setdefault(n, []).extend(msgs)
+                            self.batches.append((n, len(msgs)))
+                            self.cv.notify_all()
+        except (OSError, ValueError, ConnectionError):
+            pass
+        finally:
+            with self.cv:
+                if self.pc is conn:
+                    self.pc = None
+                self.cv.notify_all()
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _post(self, path: str, body: dict, hdr: dict):
+        import hashlib
+        if "origin" in hdr or "cookie" in hdr:   # (the PC is no browser: it sends neither)
+            return 400, {"error": "bad"}
+        if self.refuse is not None:
+            return self.refuse
+        if path.endswith("/elsewhere"):
+            self.followed = True
+            return 200, {"ticket": "from-elsewhere"}
+        pcid, known = body.get("pcid"), self.registered.get(body.get("pcid"))
+        if "pass" in body:
+            ok = known is not None and body["pass"] == f"pass-{pcid}-{known[:8]}"
+        else:
+            ok = known is not None and hashlib.sha256(str(body.get("secret")).encode()).hexdigest() == known
+        if not ok:
+            return 403, {"error": "refused"}
+        if path == "/relay/unregister":
+            self.registered.pop(pcid, None)
+            return 200, {"ok": True}
+        ticket = os.urandom(8).hex()
+        self.tickets.add(ticket)
+        return 200, {"ticket": ticket, **({} if "pass" in body else {"pass": f"pass-{pcid}-{known[:8]}"})}
+
+    def _send(self, op: int, payload: bytes):
+        from undercover.core import wsclient as ws
+        with self.lock:
+            self.pc.sendall(ws.frame(op, payload, mask=False))
+
+    # ---- what the check does
+    def wait(self, what, timeout: float = 15.0, say: str = "the stand-in relay"):
+        end = time.time() + timeout
+        with self.cv:
+            while True:
+                got = what()
+                if got:
+                    return got
+                left = end - time.time()
+                if left <= 0:
+                    raise AssertionError(f"{say}: not within {timeout:.0f} s")
+                self.cv.wait(min(left, 0.25))
+
+    def note(self, **note):
+        self._send(1, json.dumps(note, separators=(",", ":")).encode())
+
+    def data(self, n: int, msgs: list):
+        from undercover.core import relaywire
+        self._send(2, relaywire.with_session(n, relaywire.pack(msgs)))
+
+    def msg(self, n: int, timeout: float = 15.0) -> bytes:
+        """The next sealed message the PC sent to session n."""
+        self.wait(lambda: self.sessions.get(n), timeout, f"a message for session {n}")
+        with self.cv:
+            return self.sessions[n].pop(0)
+
+    def saw(self, t: str, n: int, timeout: float = 15.0):
+        return self.wait(lambda: any(x.get("t") == t and x.get("s") == n for x in self.notes), timeout, f'the PC\'s "{t}" for session {n}')
+
+    def hang_up(self, code: int | None = None):
+        """End the PC's connection: with a close code (as the relay does when a share is used up), or just gone."""
+        import struct
+        pc = self.pc
+        if pc is None:
+            return
+        if code is not None:
+            try:
+                self._send(8, struct.pack(">H", code))
+            except OSError:
+                pass
+        try:
+            pc.shutdown(2)
+        except OSError:
+            pass
+        self.wait(lambda: self.pc is None, 10, "the PC's connection ending")
+
+    def close(self):
+        self.closed = True
+        self.hang_up()
+        self.sock.close()
+
+
+class _FakeBrowser:
+    """A browser's end of one session through the stand-in relay: a device key, the handshake, frames in and out."""
+
+    def __init__(self, relay: "_FakeRelay", n: int, pcid: str, pc_public: bytes, key=None):
+        from undercover.core import noise
+        self.relay, self.n, self.pcid, self.pc_public = relay, n, pcid, pc_public
+        self.key = key or noise.private_key()
+        self.public = noise.public_bytes(self.key)
+        self.t = None
+        self.sid = 0
+
+    def open(self, m1_change=None):
+        from undercover.core import noise
+        self.relay.note(t="open", s=self.n)
+        hs = noise.Handshake(True, self.key, noise.prologue(self.pcid), rs=self.pc_public)
+        m1 = hs.write_message(b"")
+        self.relay.data(self.n, [m1_change(m1) if m1_change else m1])
+        if m1_change:
+            return None
+        assert hs.read_message(self.relay.msg(self.n)) == b"", "the PC's handshake message carried something"
+        self.t = noise.Transport(*hs.split())
+        return self.frame()   # HELLO
+
+    def send(self, kind: int, sid: int, payload: bytes = b""):
+        import struct
+        self.relay.data(self.n, [self.t.seal(struct.pack(">BI", kind, sid) + payload)])
+
+    def frame(self, timeout: float = 15.0):
+        """The next frame from the PC -> (kind, stream, payload)."""
+        import struct
+        plain = self.t.open(self.relay.msg(self.n, timeout))
+        kind, sid = struct.unpack(">BI", plain[:5])
+        return kind, sid, plain[5:]
+
+    def request(self, method: str, path: str, body: bytes = b"", headers: dict | None = None) -> int:
+        from undercover.core import remotelink as L
+        self.sid += 1
+        self.send(L.REQ, self.sid, json.dumps({"m": method, "p": path, "h": headers or {}, "n": len(body)}).encode())
+        for i in range(0, len(body), L.MAX_CHUNK):
+            self.send(L.BODY, self.sid, body[i:i + L.MAX_CHUNK])
+        self.send(L.END, self.sid)
+        return self.sid
+
+    def answer(self, sid: int, timeout: float = 20.0, credit: bool = True):
+        """One whole answer -> (status, headers, body). credit: grant the PC more as its bytes arrive, as a page does."""
+        import struct
+        from undercover.core import remotelink as L
+        status, headers, body, unpaid = None, {}, bytearray(), 0
+        while True:
+            kind, s, payload = self.frame(timeout)
+            if s != sid or kind == L.CREDIT:
+                continue
+            if kind == L.RES:
+                got = json.loads(payload)
+                status, headers = got["s"], got["h"]
+            elif kind == L.BODY:
+                body += payload
+                unpaid += len(payload)
+                if credit and unpaid >= 1 << 19:
+                    self.send(L.CREDIT, sid, struct.pack(">I", unpaid))
+                    unpaid = 0
+            elif kind == L.END:
+                return status, headers, bytes(body)
+            elif kind == L.CANCEL:
+                return status, headers, None
+
+    def get(self, path: str, **kw):
+        return self.answer(self.request("GET", path), **kw)
+
+    def post(self, path: str, body=None, **kw):
+        raw = b"" if body is None else json.dumps(body).encode()
+        return self.answer(self.request("POST", path, raw, {"Content-Type": "application/json"}), **kw)
+
+    def enrol(self, code: str, proof: str, name: str = "Test phone"):
+        from undercover.core import remotelink as L
+        self.send(L.ENROL, 0, json.dumps({"code": code, "proof": proof, "name": name}).encode())
+        return self.frame()
+
+
+def _link_parts(url: str) -> dict:
+    """A Link (or Add a device) address, as the shell reads its fragment."""
+    from undercover.core import remote
+    site, _, frag = url.partition("/link#")
+    parts = frag.split(".")
+    assert len(parts) in (3, 4) and "?" not in url, url
+    return {"site": site, "pcid": parts[0], "public": remote.unb64u(parts[1]), "code": parts[2], "secret_hash": parts[3] if len(parts) == 4 else None}
+
+
+@check("Remote on the PC, who may come in (core/remote.py): a Link code makes its first user the owner and nobody else after; an assertion is EdDSA with a pinned kid, for this PC and this device key, five minutes at most, in date; a code works once even when the proof fails; Add a device stays in one account, five devices, three codes an hour, and dies with the device that made it; Remove with everything it added; full rights back on only at the PC; Unlink starts over; the file holds no code in the clear and is never saved over when it can't be read; the vault leaves it out")
+def u_remote_store():
+    import hashlib
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from undercover.core import noise, remote, vault
+    SUB, OTHER = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555"
+    kid, x, sign = _remote_signer()
+
+    def refused(fn, *a, status=None, **kw):
+        try:
+            fn(*a, **kw)
+        except remote.RemoteError as e:
+            return status is None or e.status == status
+        return False
+
+    with isolated_data():
+        remote.forget_cache()
+        try:
+            host = {"name": "a host", "site": "https://remote.example", "relay": "https://remote.example/relay", "keys": {kid: x}}
+            # a host's profile: https only (plain http to this machine in test mode), an origin for the site, real keys
+            for bad in ({**host, "site": "http://remote.example"}, {**host, "relay": "ftp://remote.example/relay"}, {**host, "site": "https://remote.example/x"},
+                        {**host, "site": "https://u:p@remote.example"}, {**host, "keys": {}}, {**host, "keys": {kid: "short"}},
+                        {**host, "keys": {"a b": x}}, {**host, "relay": "http://192.0.2.1/relay"}, "nonsense"):
+                assert refused(remote.clean_profile, bad), bad
+            assert remote.clean_profile({**host, "relay": "http://127.0.0.1:9/relay"})["relay"].startswith("http://127.0.0.1")   # (test mode only)
+            assert not remote.enabled() and not remote.linked() and remote.identity() is None and remote.profile()["site"] == "https://undercover.catcave.gg"
+            first = _link_parts(remote.link_code()["url"])   # (the default host; then another is chosen before anyone links)
+            got = remote.link_code(host)
+            link = _link_parts(got["url"])
+            ident = remote.identity()
+            assert link["pcid"] != first["pcid"] and link["public"] != first["public"] and link["secret_hash"] != first["secret_hash"], "another host was given the first one's identity"
+            assert _link_parts(remote.link_code(host)["url"])["pcid"] == link["pcid"], "the same host again made a new identity"
+            got = remote.link_code(host)
+            link = _link_parts(got["url"])
+            assert link["site"] == "https://remote.example" and link["pcid"] == ident["pcid"] and link["public"] == ident["public"]
+            assert link["secret_hash"] == hashlib.sha256(ident["secret"].encode()).hexdigest() and 590 < got["until"] - time.time() <= 600
+            assert remote.linking() and not remote.linked()
+            raw = remote.state_file().read_text(encoding="utf-8")
+            assert link["code"] not in raw and hashlib.sha256(remote.unb64u(link["code"])).hexdigest() in raw, "the code is stored in the clear"
+            dev = [noise.public_bytes(noise.private_key()) for _ in range(8)]
+            proof = lambda key, sub=SUB, **over: _remote_proof(sign, ident["pcid"], key, sub, **over)
+            # what an assertion must be
+            ok = remote.verify_assertion(proof(dev[0]), dev[0])
+            assert ok == {"sub": SUB, "name": "Test Owner"}, ok
+            stranger = Ed25519PrivateKey.generate()
+            now = int(time.time())
+            bad_proofs = {
+                "another device's": proof(dev[1]), "another PC's": _remote_proof(sign, "ab" * 16, dev[0], SUB),
+                "signed by someone else": proof(dev[0], with_key=stranger), "an unknown kid": proof(dev[0], kid="uc-other"),
+                "a ticket, not an assertion": proof(dev[0], typ="uc-ticket"), "a pass": proof(dev[0], typ="uc-pc"),
+                "alg none": proof(dev[0], alg="none"), "alg HS256": proof(dev[0], alg="HS256"), "alg ES256": proof(dev[0], alg="ES256"),
+                "six minutes long": proof(dev[0], claims={"exp": now + 360}), "out of date": proof(dev[0], claims={"iat": now - 400, "exp": now - 100}),
+                "from the future": proof(dev[0], claims={"iat": now + 600, "exp": now + 900}), "exp before iat": proof(dev[0], claims={"exp": now - 1}),
+                "no exp": proof(dev[0], claims={"exp": None}), "a float exp": proof(dev[0], claims={"exp": now + 10.5}),
+                "no sub": proof(dev[0], claims={"sub": None}), "a sub that isn't one": proof(dev[0], claims={"sub": "../../x"}),
+                "cut": proof(dev[0])[:-4], "padded": proof(dev[0]) + "AA", "two dots more": proof(dev[0]) + ".x", "empty": "", "not a string": None,
+                "huge": "a" * 5000,
+            }
+            for what, p in bad_proofs.items():
+                assert refused(remote.verify_assertion, p, dev[0], status=403), f"accepted an assertion that is {what}"
+            flipped = proof(dev[0])
+            head, body, sig = flipped.split(".")
+            claims = json.loads(remote.unb64u(body))
+            claims["sub"] = OTHER
+            assert refused(remote.verify_assertion, f"{head}.{remote.b64u(json.dumps(claims).encode())}.{sig}", dev[0]), "a changed claim"
+            assert remote.verify_assertion(proof(dev[0], claims={"iat": now - 290, "exp": now + 10}), dev[0])["sub"] == SUB
+            # a Link code: once, and a failed proof uses it up too
+            assert refused(remote.enrol, link["code"], proof(dev[1]), dev[0]) and not remote.linked(), "a wrong proof enrolled"
+            assert refused(remote.enrol, link["code"], proof(dev[0]), dev[0], status=403) and not remote.linking(), "the code survived a failed proof"
+            link = _link_parts(remote.link_code()["url"])
+            assert refused(remote.enrol, "A" * 22, proof(dev[0]), dev[0]) and refused(remote.enrol, "not base64!", proof(dev[0]), dev[0]) and remote.linking()
+            me = remote.enrol(link["code"], proof(dev[0]), dev[0], "My\u202e phone\x00")
+            assert me["owner"] and me["full"] and me["new_owner"] and me["name"] == "My phone" and me["sub"] == SUB and me["label"] == "Test Owner", me
+            assert remote.enabled() is False and refused(remote.set_full_rights, True, at_pc=False)
+            assert remote.linked() and not remote.linking() and refused(remote.enrol, link["code"], proof(dev[1]), dev[1]), "a Link code worked twice"
+            assert remote.lookup(dev[0])["id"] == me["id"] and remote.lookup(dev[1]) is None and remote.lookup(b"\0" * 32) is None
+            assert remote.still_valid(me["id"]) is None, "a device counted while Remote is off"
+            remote.set_enabled(True)
+            assert remote.still_valid(me["id"])["owner"]
+            # linked: another account's Link is refused, the owner's own adds a device; another host needs Unlink first
+            assert refused(remote.link_code, host, status=409)
+            link = _link_parts(remote.link_code()["url"])
+            assert refused(remote.enrol, link["code"], proof(dev[1], OTHER), dev[1], status=403) and remote.lookup(dev[1]) is None, "a second owner"
+            link = _link_parts(remote.link_code()["url"])
+            assert refused(remote.enrol, link["code"], proof(dev[0]), dev[0], status=409), "the same device twice"
+            # Add a device: the same account only, by one's own device, three an hour, five devices
+            assert refused(remote.device_code, OTHER, "pc", status=404) and refused(remote.device_code, SUB, "000000000000", status=403)
+            add = _link_parts(remote.device_code(SUB, me["id"])["url"])
+            assert add["secret_hash"] is None and add["pcid"] == ident["pcid"]
+            assert refused(remote.enrol, add["code"], proof(dev[1], OTHER), dev[1], status=403), "Add a device crossed accounts"
+            add = _link_parts(remote.device_code(SUB, me["id"])["url"])
+            second = remote.enrol(add["code"], proof(dev[1]), dev[1], "Second")
+            assert not second["new_owner"] and second["owner"] and remote.public()["people"][0]["devices"][1]["added_by"] == me["id"]
+            add = _link_parts(remote.device_code(SUB, second["id"])["url"])
+            third = remote.enrol(add["code"], proof(dev[2]), dev[2], "Third")
+            assert refused(remote.device_code, SUB, me["id"], status=429), "a fourth code in the hour"
+            remote._MINTED.clear()
+            # a code dies with the device that made it; Remove with everything it added
+            add = _link_parts(remote.device_code(SUB, third["id"])["url"])
+            assert remote.remove_device(third["id"]) == [third["id"]]
+            assert refused(remote.enrol, add["code"], proof(dev[3]), dev[3]) and remote.lookup(dev[2]) is None, "a removed device's code still worked"
+            remote._MINTED.clear()
+            add = _link_parts(remote.device_code(SUB, second["id"])["url"])
+            fourth = remote.enrol(add["code"], proof(dev[3]), dev[3], "Fourth")
+            gone = remote.remove_device(me["id"], cascade=True)   # the first device, and all that came from it
+            assert set(gone) == {me["id"], second["id"], fourth["id"]} and not remote.public()["people"][0]["devices"], gone
+            assert remote.still_valid(me["id"]) is None and remote.linked(), "removing devices unlinked the PC"
+            assert refused(remote.remove_device, me["id"], status=404) and refused(remote.remove_person, SUB, status=409) and refused(remote.remove_person, OTHER, status=404)
+            # five devices at most
+            remote._MINTED.clear()
+            for i in range(5):
+                link = _link_parts(remote.link_code()["url"])
+                assert not remote.enrol(link["code"], proof(dev[i]), dev[i], f"d{i}")["new_owner"], "the owner's next device called a new owner"
+            link = _link_parts(remote.link_code()["url"])
+            assert refused(remote.enrol, link["code"], proof(dev[5]), dev[5], status=409) and refused(remote.device_code, SUB, "pc", status=409)
+            # full rights: off from anywhere, back on only at the PC
+            remote.set_full_rights(False, at_pc=False)
+            assert remote.lookup(dev[0])["owner"] and not remote.lookup(dev[0])["full"]
+            assert refused(remote.set_full_rights, True, at_pc=False, status=403) and not remote.public()["full_rights"]
+            remote.set_full_rights(True, at_pc=True)
+            assert remote.lookup(dev[0])["full"]
+            # what the card shows says nothing secret; the vault never takes the file
+            card, raw = json.dumps(remote.public()), remote.state_file().read_text(encoding="utf-8")
+            assert ident["secret"] not in card and json.loads(raw)["key"] not in card and all(d.hex() not in card for d in dev)
+            assert "remote.json" in vault.SECRETS   # (the vault's own check plants one and looks for it)
+            # the relay's pass: kept, and let go
+            remote.set_relay_pass("a.b.c")
+            assert remote.relay_pass() == "a.b.c"
+            remote.set_relay_pass("a.b.c", days=0.01)   # (about to run out: the secret is shown again instead)
+            assert remote.relay_pass() is None
+            # a file that can't be read: Remote is off, nobody is in, and it is never saved over
+            f = remote.state_file()
+            time.sleep(0.02)
+            f.write_text(raw[: len(raw) // 2], encoding="utf-8")
+            assert not remote.enabled() and remote.lookup(dev[0]) is None and remote.public()["unreadable"]
+            assert refused(remote.set_enabled, True, status=500) and refused(remote.link_code, status=500), "saved over an unreadable remote.json"
+            assert f.read_text(encoding="utf-8") == raw[: len(raw) // 2] and not remote.enabled(), "switched on in memory with nothing saved"
+            time.sleep(0.02)
+            f.write_text(raw, encoding="utf-8")
+            assert remote.enabled() and remote.lookup(dev[0])["owner"], "the repaired file wasn't read again"
+            # edited by hand: an owner who isn't among the people, a device with a bad key, an unknown group
+            data = json.loads(raw)
+            data["people"][0]["devices"].append({"key": "zz", "name": "x"})
+            data["people"][0]["groups"] = ["make", "root"]
+            data["people"].append({"sub": "not-a-sub", "devices": []})
+            time.sleep(0.02)
+            f.write_text(json.dumps(data), encoding="utf-8")
+            people = remote.public()["people"]
+            assert len(people) == 1 and len(people[0]["devices"]) == 5 and people[0]["groups"] == ["make"], people
+            data["owner"] = OTHER
+            time.sleep(0.02)
+            f.write_text(json.dumps(data), encoding="utf-8")
+            assert not remote.linked() and not remote.lookup(dev[0])["owner"], "an owner who isn't on the list"
+            for wrong in ({"people": 5}, {"people": [{**data["people"][0], "devices": [{**data["people"][0]["devices"][0], "added": "yesterday"}]}]},
+                          {"codes": 7}):
+                time.sleep(0.02)
+                f.write_text(json.dumps({**data, **wrong}), encoding="utf-8")
+                assert not remote.enabled() and remote.lookup(dev[0]) is None and remote.public()["unreadable"], f"read as good: {list(wrong)}"
+                assert refused(remote.set_enabled, True, status=500)
+            time.sleep(0.02)   # a host that can't be read is the default host; a code that can't be read is no code
+            f.write_text(json.dumps({**data, "profile": {**host, "site": "https://[::1"}, "codes": [{"hash": 7}]}), encoding="utf-8")
+            assert remote.profile()["site"] == "https://undercover.catcave.gg" and not remote.public()["codes"] and not remote.public()["unreadable"]
+            time.sleep(0.02)
+            f.write_text(raw, encoding="utf-8")
+            # Unlink: everyone dropped, a new identity next time, the old one handed back for the relay to forget
+            old = remote.unlink()
+            assert old["pcid"] == ident["pcid"] and old["secret"] == ident["secret"] and remote.identity() is None and not remote.linked()
+            assert remote.lookup(dev[0]) is None and remote.enabled() and remote.public()["full_rights"]
+            again = _link_parts(remote.link_code()["url"])
+            assert again["pcid"] != ident["pcid"] and again["public"] != ident["public"] and again["secret_hash"] != link["secret_hash"]
+        finally:
+            remote.forget_cache()
+    return f"{len(bad_proofs) + 1} assertions refused; one Link, one account, five devices; codes used once"
+
+
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes; a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
+def u_remote_link():
+    import hashlib
+    import struct
+    import threading
+    from undercover.core import noise, remote
+    from undercover.core import remotelink as L
+    SUB = "11111111-2222-3333-4444-555555555555"
+    kid, x, sign = _remote_signer()
+    big = bytes(range(256)) * (5 * 4096)   # 5 MiB
+    hold, heard, asked = threading.Event(), [], []
+
+    def serve(req):
+        s = req.stream
+        asked.append((req.method, req.path, dict(req.headers), req.who["id"]))
+        if req.path == "/who":
+            body = json.dumps(req.who).encode()
+        elif req.path == "/echo":
+            body = b""
+            while True:
+                chunk = s.read(1 << 16)
+                if not chunk:
+                    break
+                body += chunk
+        elif req.path == "/big":
+            body = big
+        elif req.path == "/hold":
+            hold.wait(30)
+            body = b"held"
+        else:
+            body = b"?"
+        s.respond(200, {"Content-Type": "application/octet-stream", "Content-Length": str(len(body))})
+        s.write(body)
+
+    saved = (L.POLL_LINKING, L.HANDSHAKE_S)
+    relay = _FakeRelay()
+    with isolated_data():
+        remote.forget_cache()
+        link = L.Link(serve, lambda kind, info: heard.append((kind, info)), "9.9.9")
+        try:
+            L.POLL_LINKING, L.HANDSHAKE_S = (0.3, 0.1, 5.0, 0.3), 1.0
+            # the default host is on the internet: a copy run by the tests never asks it anything
+            from undercover.core import tls
+            asked_out, real_open = [], tls.urlopen_direct
+            tls.urlopen_direct = lambda req, **kw: asked_out.append(req.full_url) or real_open(req, **kw)
+            try:
+                remote.link_code()
+                remote.set_enabled(True)
+                link.start()
+                wait_for(lambda: "test copy" in link.status()["text"], 10, 0.05, "the test copy staying home")
+                L.unregister(remote.unlink())
+                assert not asked_out, f"a test asked a relay on the internet: {asked_out}"
+                remote.set_enabled(False)
+            finally:
+                tls.urlopen_direct = real_open
+            parts = _link_parts(remote.link_code(relay.profile(kid, x))["url"])
+            ident = remote.identity()
+            remote.set_enabled(True)
+            link.start()
+            link.poke()   # (as Link does at the PC)
+            # not registered yet: nothing is asked at once (nobody can have opened the link), then it asks (with its
+            # secret, in a POST body), is refused, and asks again
+            time.sleep(0.15)
+            assert not relay.posts and link.status()["state"] == "linking", "asked the relay the moment the Link code was made"
+            relay.wait(lambda: len(relay.posts) >= 3, 10, "the PC asking whether it is registered")
+            link._polls = 99
+            link.poke()   # (as a new Link code does: asked after quickly again)
+            assert link._polls <= 3, link._polls
+            assert all(p == "/relay/ticket" and set(b) == {"pcid", "secret"} and b["pcid"] == parts["pcid"] for p, b in relay.posts), relay.posts
+            assert link.status()["state"] == "linking" and relay.pc is None
+            relay.registered[parts["pcid"]] = parts["secret_hash"]   # the owner's shell registers the hash from the link
+            relay.wait(lambda: relay.pc is not None, 10, "the PC's connection")
+            wait_for(lambda: link.status()["state"] == "connected", 10, 0.05, "connected")
+            assert remote.relay_pass() == f"pass-{parts['pcid']}-{parts['secret_hash'][:8]}", "the pass wasn't kept"
+            # an unknown device: HELLO says enrol, and nothing else is answered
+            b1 = _FakeBrowser(relay, 1, parts["pcid"], parts["public"])
+            kind, sid, payload = b1.open()
+            assert (kind, sid, json.loads(payload)) == (L.HELLO, 0, {"v": 1, "enrol": True}), payload
+            assert not any(n.get("t") == "auth" for n in relay.notes), "vouched for a device it doesn't know"
+            kind, sid, payload = b1.enrol(parts["code"], _remote_proof(sign, parts["pcid"], b1.public, SUB))
+            hello = json.loads(payload)
+            relay.saw("auth", 1)
+            assert kind == L.HELLO and hello == {"v": 1, "app": "9.9.9", "pc": remote.pc_name(), "person": "Test Owner", "device": "Test phone",
+                                                 "owner": True, "full": True, "groups": []} and 0 < len(hello["pc"]) <= 40, hello
+            assert heard and heard[0][0] == "enrolled" and heard[0][1]["new_owner"] and remote.linked()
+            me = remote.lookup(b1.public)["id"]
+            # requests and answers
+            status, headers, body = b1.get("/who")
+            assert status == 200 and json.loads(body)["id"] == me and json.loads(body)["owner"]
+            sid = b1.request("POST", "/echo", b"hello" * 60000, {"Content-Type": "text/plain", "Host": "127.0.0.1:7860", "Origin": "http://127.0.0.1:7860",
+                                                                 "Cookie": "uc_device=x", "X-Forwarded-For": "127.0.0.1", "Range": "bytes=0-1"})
+            assert b1.answer(sid) == (200, {"Content-Type": "application/octet-stream", "Content-Length": "300000"}, b"hello" * 60000)
+            assert asked[-1][2] == {"Content-Type": "text/plain", "Range": "bytes=0-1"}, f"headers a session may not send got through: {asked[-1][2]}"
+            # an upload past the window: the PC grants more as the route reads
+            up = os.urandom(3 << 19)   # 1.5 MiB
+            b1.sid += 1
+            sid, sent, granted = b1.sid, 0, L.IN_WINDOW
+            b1.send(L.REQ, sid, json.dumps({"m": "POST", "p": "/echo", "n": len(up)}).encode())
+            credits = 0
+            while sent < len(up):
+                if granted <= 0:
+                    kind, s, payload = b1.frame()
+                    assert (kind, s) == (L.CREDIT, sid), (kind, s)
+                    granted += struct.unpack(">I", payload)[0]
+                    credits += 1
+                    continue
+                n = min(L.MAX_CHUNK, granted, len(up) - sent)
+                b1.send(L.BODY, sid, up[sent:sent + n])
+                sent, granted = sent + n, granted - n
+            b1.send(L.END, sid)
+            status, headers, body = b1.answer(sid)
+            assert status == 200 and body == up and credits >= 1, (status, credits)
+            # a download: the PC stops at the window until the browser grants more
+            before = len(relay.batches)
+            sid = b1.request("GET", "/big")
+            got, status = bytearray(), None
+            while len(got) < L.OUT_WINDOW:
+                kind, s, payload = b1.frame()
+                if kind == L.RES:
+                    status = json.loads(payload)["s"]
+                elif kind == L.BODY:
+                    got += payload
+            time.sleep(0.5)
+            assert status == 200 and len(got) == L.OUT_WINDOW and not relay.sessions.get(1), "the PC sent past the window"
+            assert link.status()["until"] is None and link.status()["state"] == "connected"
+            first = len(relay.batches) - before
+            assert first <= 8, f"{first} relay messages for 2 MiB"   # (the budget counts messages: a few large ones, not one a frame)
+            while True:
+                b1.send(L.CREDIT, sid, struct.pack(">I", 1 << 20))
+                done = False
+                while True:
+                    try:
+                        kind, s, payload = b1.frame(0.6)
+                    except AssertionError:
+                        break
+                    if kind == L.BODY:
+                        got += payload
+                    elif kind == L.END:
+                        done = True
+                        break
+                if done:
+                    break
+            assert bytes(got) == big, "the download came through changed"
+            # a second session with the same device: known at once, no enrolling
+            b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
+            kind, sid, payload = b2.open()
+            assert kind == L.HELLO and json.loads(payload)["owner"] and relay.saw("auth", 2)
+            # refused
+            b3 = _FakeBrowser(relay, 3, parts["pcid"], parts["public"])
+            b3.open(m1_change=lambda m: m[:40] + bytes([m[40] ^ 1]) + m[41:])
+            relay.saw("drop", 3)
+            b4 = _FakeBrowser(relay, 4, parts["pcid"], parts["public"])
+            assert b4.open()[0] == L.HELLO
+            b4.request("GET", "/who")   # an unknown device asking for something
+            relay.saw("drop", 4)
+            b5 = _FakeBrowser(relay, 5, parts["pcid"], parts["public"])
+            b5.open()
+            kind, sid, payload = b5.enrol(parts["code"], _remote_proof(sign, parts["pcid"], b5.public, SUB))   # the Link code, again
+            assert kind == L.ERROR and "used" in json.loads(payload)["error"] and relay.saw("drop", 5) and remote.lookup(b5.public) is None
+            assert not any(n == {"t": "auth", "s": 5} for n in relay.notes)
+            b6 = _FakeBrowser(relay, 6, parts["pcid"], parts["public"], key=b1.key)
+            b6.open()
+            b6.sid += 1
+            b6.send(L.REQ, 1, json.dumps({"m": "POST", "p": "/echo", "n": 4}).encode())
+            b6.send(L.BODY, 1, b"12345")   # more than it said
+            assert b6.frame()[0] == L.ERROR and relay.saw("drop", 6)
+            b7 = _FakeBrowser(relay, 7, parts["pcid"], parts["public"], key=b1.key)
+            b7.open()
+            assert b7.get("/who")[0] == 200
+            b7.send(L.REQ, 1, json.dumps({"m": "GET", "p": "/who"}).encode())   # stream 1 again
+            assert b7.frame()[0] == L.ERROR and relay.saw("drop", 7)
+            for i, bad in enumerate(({"m": "PUT", "p": "/who"}, {"m": "GET", "p": "who"}, {"m": "GET", "p": "/a b"}, {"m": "GET", "p": "/x", "n": -1},
+                                     {"m": "GET", "p": "/" + "a" * 3000}, {"m": "GET", "p": "/x", "h": []}, ["GET", "/x"])):
+                n = 20 + i
+                bb = _FakeBrowser(relay, n, parts["pcid"], parts["public"], key=b1.key)
+                bb.open()
+                bb.send(L.REQ, 1, json.dumps(bad).encode())
+                relay.saw("drop", n)
+            sealed = b2.t.seal(struct.pack(">BI", L.REQ, 1) + json.dumps({"m": "GET", "p": "/who"}).encode())
+            relay.data(2, [sealed])
+            assert b2.frame()[0] == L.RES
+            b2.frame(), b2.frame()
+            relay.data(2, [sealed])   # the same sealed message again
+            relay.saw("drop", 2)
+            # sixteen requests at once, and the seventeenth is told to wait
+            b8 = _FakeBrowser(relay, 80, parts["pcid"], parts["public"], key=b1.key)
+            b8.open()
+            for _ in range(L.MAX_STREAMS):
+                b8.request("GET", "/hold")
+            wait_for(lambda: sum(1 for a in asked if a[1] == "/hold") == L.MAX_STREAMS, 10, 0.05, "sixteen held")
+            assert b8.get("/who")[0] == 429
+            hold.set()
+            # a handshake that never finishes
+            relay.note(t="open", s=90)
+            relay.saw("drop", 90, 8)
+            # more waiting sessions than it keeps: the extra one is dropped at once
+            for n in range(91, 91 + L.WAITING + 1):
+                relay.note(t="open", s=n)
+            relay.saw("drop", 91 + L.WAITING, 5)
+            relay.saw("drop", 90 + L.WAITING, 8)   # (and the ones that waited run out)
+            # a removed device: its sessions end now, and its key is unknown from then on
+            assert link.status()["sessions"] and all(s["device"] == me for s in link.status()["sessions"])
+            link.drop_devices(remote.remove_device(me))
+            relay.saw("drop", 1)
+            relay.saw("drop", 80)
+            b9 = _FakeBrowser(relay, 100, parts["pcid"], parts["public"], key=b1.key)
+            assert json.loads(b9.open()[2]) == {"v": 1, "enrol": True}, "a removed device was let back in"
+            # the connection drops: back with its pass, no secret shown
+            posts = len(relay.posts)
+            relay.hang_up()
+            relay.wait(lambda: relay.pc is not None, 15, "the PC reconnecting")
+            again = relay.posts[posts:]
+            assert again and all("secret" not in b and b.get("pass") for _, b in again), "the secret was shown again"
+            # the relay says a share is used up: the PC waits for the day to turn
+            relay.hang_up(4291)
+            wait_for(lambda: link.status()["state"] == "resting", 10, 0.05, "resting")
+            assert link.status()["until"] > time.time() and "00:00 UTC" in link.status()["text"]
+            relay.refuse = (503, {"error": "resting", "until": (time.time() + 3600) * 1000})
+            link.poke()   # (looked at again: it asks, and is told the same in the ticket's answer)
+            wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700, 10, 0.05, "resting, from the ticket")
+            relay.refuse = (503, {"error": "slow", "until": (time.time() + 1800) * 1000})   # too many tries from this address
+            link.poke()
+            wait_for(lambda: "too many tries" in link.status()["text"] and 1500 < link.status()["until"] - time.time() < 1900, 10, 0.05, "slowed, from the ticket")
+            asked_n = len(relay.posts)
+            time.sleep(0.6)
+            assert len(relay.posts) == asked_n, "asked again before the relay's time"
+            # a redirect is not followed (the request carries the pass or the secret, and its answer is trusted)
+            relay.refuse, relay.redirect, posts = None, True, len(relay.posts)
+            link.poke()
+            relay.wait(lambda: len(relay.posts) > posts, 10, "the PC asking again")
+            time.sleep(0.5)
+            assert not relay.followed and relay.pc is None and link.status()["state"] == "connecting", link.status()
+            relay.redirect = False
+            # the relay no longer knows this PC (unlinked from the owner's page): the pass goes, and it says so
+            del relay.registered[parts["pcid"]]
+            link.poke()
+            wait_for(lambda: link.status()["state"] == "unregistered", 10, 0.05, "unregistered")
+            assert remote.relay_pass() is None, "a refused pass was kept"
+            # back, then Remote switched off at the PC: it hangs up
+            relay.registered[parts["pcid"]] = parts["secret_hash"]
+            link.poke()
+            relay.wait(lambda: relay.pc is not None, 15, "the PC connecting again")
+            remote.set_enabled(False)
+            relay.wait(lambda: relay.pc is None, 10, "the PC hanging up")
+            wait_for(lambda: link.status()["state"] == "off", 5, 0.05, "off")
+            # nothing the PC sent a browser, or the relay, in the clear held a secret
+            clear = json.dumps(relay.notes) + json.dumps([b for _, b in relay.posts if "secret" not in b])
+            assert ident["secret"] not in clear and remote.b64u(ident["key"]) not in clear
+            sessions = len({n for n, _ in relay.batches})
+        finally:
+            link.stop()
+            relay.close()
+            L.POLL_LINKING, L.HANDSHAKE_S = saved
+            remote.forget_cache()
+    return f"{sessions} sessions; 1.5 MiB up and 5 MiB down within their windows; 2 MiB in {first} relay messages; reconnects with its pass"
+
+
+class _RemoteAsk:
+    """A request as core/remotelink hands it to the server, for the gate's checks: no session, the answer kept."""
+
+    def __init__(self, who: dict, method: str, path: str, body: bytes = b"", headers: dict | None = None, valid=None):
+        self.who, self.method, self.path, self.headers, self.length = who, method, path, dict(headers or {}), len(body)
+        self._valid = valid if valid is not None else (lambda: who)
+        self._body, self.status, self.out_headers, self.out = body, None, {}, bytearray()
+        self.stream = self
+
+    def still_valid(self):
+        return self._valid()
+
+    def read(self, n: int) -> bytes:
+        got, self._body = self._body[:n], self._body[n:]
+        return got
+
+    def respond(self, status: int, headers: dict):
+        assert self.status is None, "answered twice"
+        self.status, self.out_headers = status, headers
+
+    def write(self, data: bytes):
+        self.out += data
+
+    def json(self):
+        return json.loads(bytes(self.out))
+
+
+@check("Remote on the PC, the gate (app/server.RemoteHandler, app/phone_api.ROUTES' fifth column): every route has a rule; what the PC keeps for itself is refused for the owner too (a folder or file from outside, a window on the PC, a program, a listener, phone pairing, the yt-dlp update, Link, Unlink, Remote on or off); deletes wait for the trash; with full rights off the owner has a phone's routes and Remote's own; anyone but the owner, a removed device and an unlisted route get nothing; the PC's address, Host, Origin or a cookie on a request change nothing, and the PC's own checks refuse if one is ever reached; no answer carries a cookie; the diagnostics file holds no Remote secret")
+def u_remote_gate():
+    import re
+    from undercover.app import phone_api, remote_api, server
+    from undercover.core import remote
+    rules = {r: 0 for r in phone_api.REMOTE_RULES}
+    for m, rx, pol, what, afar in phone_api.ROUTES:
+        assert afar in phone_api.REMOTE_RULES, (m, rx, afar)
+        assert pol != "pc" or afar != "yes", f"a PC-only route open to everyone from afar: {m} {rx}"
+        assert pol != "open" or afar in ("yes", "never"), (m, rx)
+        rules[afar] += 1
+    samples = PHONE_SAMPLES
+    rule_of = lambda m, p: phone_api.remote_policy(m, p)[0]
+    # CI's list, by example: these are the PC's for the owner too
+    for m, p in (("POST", "/api/storage/check"), ("POST", "/api/storage/move"), ("POST", "/api/vault/settings"), ("POST", "/api/vault/check"),
+                 ("GET", "/api/vault/contents"), ("POST", "/api/vault/restore"), ("GET", "/api/phone"), ("POST", "/api/phone"),
+                 ("POST", "/api/phone/pair"), ("POST", "/api/phone/allow"), ("POST", "/api/phone/forget"), ("POST", "/api/phone/claim"),
+                 ("POST", "/api/phone/wait"), ("POST", "/api/phone/move"), ("POST", "/api/phone/move/link"), ("GET", "/pair"), ("GET", "/move"),
+                 ("POST", "/api/doctor/fix/firewall"), ("POST", "/api/doctor/fix/anything"), ("POST", "/api/open-folder"),
+                 ("POST", "/api/doctor/open-logs"), ("POST", "/api/themes/import"), ("POST", "/api/library/tools/ytdlp-update"),
+                 ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"), ("GET", "/sw.js"),
+                 ("GET", "/api/nothing-here"), ("PUT", "/api/status"), ("POST", "/api/status"), ("GET", "/api/remote/link")):
+        assert rule_of(m, p) == "never", f"{m} {p} can be asked from afar ({rule_of(m, p)})"
+    assert rule_of("POST", "/api/vault/run") == "owner" and rule_of("GET", "/api/vault") == "yes"
+    for m, p in samples:   # every delete the PC keeps from phones waits for the trash
+        if m == "DELETE" and phone_api.policy(m, p)[0] == "pc":
+            assert rule_of(m, p) == "trash", f"{m} {p}: a delete from afar with no trash ({rule_of(m, p)})"
+    owner = {"id": "aaaaaaaaaaaa", "name": "Test phone", "sub": "11111111-2222-3333-4444-555555555555", "label": "Test Owner", "owner": True, "full": True, "groups": []}
+    plain = {**owner, "full": False}
+    friend = {**owner, "id": "bbbbbbbbbbbb", "sub": "99999999-2222-3333-4444-555555555555", "label": "A friend", "owner": False, "full": False, "groups": ["make"]}
+    pc_headers = {"Host": "127.0.0.1:7860", "Origin": "http://127.0.0.1:7860", "Cookie": "uc_device=x; __Host-uc=y", "X-Forwarded-For": "127.0.0.1"}
+
+    def gate(who, m, p, **kw):
+        """Only the gate: (let in, the request with its answer)."""
+        ask = _RemoteAsk(who, m, p, headers=pc_headers, **kw)
+        h = server.RemoteHandler(ask)
+        return h._gate(m), ask, h
+
+    with isolated_data():
+        remote.forget_cache()
+        remote_api.NOTICES.clear()
+        try:
+            counts = {"in": 0, "never": 0, "trash": 0, "rights": 0}
+            for m, p in samples:
+                rule = rule_of(m, p)
+                # anyone but the owner: nothing, whatever their groups (sharing arrives later)
+                ok, ask, _ = gate(friend, m, p)
+                assert not ok and ask.status == 403, f"a friend's device got {m} {p}"
+                # a device that was removed: nothing, on every route
+                ok, ask, _ = gate(owner, m, p, valid=lambda: None)
+                assert not ok and ask.status == 401, f"a removed device got {m} {p}"
+                # the owner, full rights on
+                ok, ask, h = gate(owner, m, p)
+                assert ok == (rule in ("yes", "owner", "remote")), f"{m} {p} ({rule}): {ok}"
+                if ok:
+                    counts["in"] += 1
+                    assert h.remote is False and h.device is None and h.afar["owner"] and h.client_address == ("remote", 0)
+                else:
+                    counts[rule] += 1
+                    assert ask.status == 403 and ("the PC" in ask.json()["error"]), ask.json()
+                # the owner, full rights off: a phone's routes and Remote's own
+                ok, ask, h = gate(plain, m, p)
+                assert ok == (rule in ("yes", "remote")), f"full rights off, {m} {p} ({rule}): {ok}"
+                if ok:
+                    assert h.remote is True and h.device["id"] == "remote-aaaaaaaaaaaa"
+                elif rule == "owner":
+                    counts["rights"] += 1
+                    assert "Full rights" in ask.json()["error"]
+                assert "Set-Cookie" not in ask.out_headers
+            for m, p in (("GET", "/api/nothing-here"), ("POST", "/files/output/x.mp3"), ("GET", "/api/status/../phone"), ("GET", "/etc/passwd")):
+                ok, ask, _ = gate(owner, m, p)
+                assert not ok and ask.status == 403, f"an unlisted route was let in: {m} {p}"
+            # what was done from afar is said on the PC: a line in the log's words, a notice
+            said = [n["what"] for n in remote_api.NOTICES]
+            assert any("Restart" in w for w in said) and any("Quit" in w for w in said) and all(n["who"] == "Test Owner" for n in remote_api.NOTICES), said
+            assert not any("status" in w for w in said), "a plain read was announced"
+            # the PC's own checks are never asked, and refuse if one is reached
+            ask = _RemoteAsk(owner, "GET", "/api/remote", headers=pc_headers)
+            h = server.RemoteHandler(ask)
+            for name in ("_gate_away", "_guard_host", "_guard_origin", "_relayed", "_cookie", "_other_method"):
+                try:
+                    getattr(h, name)("x")
+                    raise AssertionError(f"{name} answered a request from afar")
+                except RuntimeError:
+                    pass
+            # whole requests: Remote's own routes from afar
+            def run(who, m, p, body=None):
+                raw = b"" if body is None else json.dumps(body).encode()
+                ask = _RemoteAsk(who, m, p, raw, {**pc_headers, "Content-Type": "application/json"}, valid=lambda: remote.still_valid(who["id"]))
+                server.RemoteHandler(ask).run()
+                return ask.status, (ask.json() if ask.out else None), ask
+
+            kid, x, sign = _remote_signer()
+            from undercover.core import noise
+            keys = [noise.public_bytes(noise.private_key()) for _ in range(3)]
+            link = _link_parts(remote.link_code({"name": "t", "site": "https://remote.example", "relay": "https://remote.example/relay", "keys": {kid: x}})["url"])
+            me = remote.enrol(link["code"], _remote_proof(sign, link["pcid"], keys[0], owner["sub"]), keys[0], "Test phone")
+            assert run(me, "GET", "/api/remote")[0] == 401, "a device was let in while Remote is off"
+            remote.set_enabled(True)
+            status, got, ask = run(me, "GET", "/api/remote")
+            card = json.dumps(got)
+            assert status == 200 and got["linked"] and got["people"][0]["owner"] and ask.out_headers.get("Content-Type") == "application/json"
+            ident = remote.identity()
+            assert ident["secret"] not in card and remote.b64u(ident["key"]) not in card and "Set-Cookie" not in ask.out_headers and "Server" not in ask.out_headers
+            status, got, _ = run(me, "POST", "/api/remote/device-code", {"sub": friend["sub"]})   # whatever it asks, the code is for its own account
+            add = _link_parts(got["url"])
+            two = remote.enrol(add["code"], _remote_proof(sign, link["pcid"], keys[1], owner["sub"]), keys[1], "Second")
+            assert status == 200 and two["sub"] == owner["sub"] and remote.public()["people"][0]["devices"][1]["added_by"] == me["id"]
+            assert got["qr"].startswith("<svg") and any("Add a device" in n["what"] for n in remote_api.NOTICES)
+            assert run(me, "POST", "/api/remote/rights", {"on": False})[0] == 200 and not remote.public()["full_rights"]
+            assert run(me, "POST", "/api/remote/rights", {"on": True})[0] == 403 and not remote.public()["full_rights"], "full rights switched back on from afar"
+            assert run(me, "POST", "/api/restart")[0] == 403, "Restart with full rights off"
+            status, got, _ = run(me, "POST", "/api/remote/remove-device", {"id": two["id"]})
+            assert status == 200 and got["removed"] == [two["id"]] and run(two, "GET", "/api/remote")[0] == 401
+            for p in ("/api/remote", "/api/remote/link", "/api/remote/unlink"):
+                assert run(me, "POST", p, {"on": False})[0] == 403 and remote.linked() and remote.enabled(), p
+            # at the PC the same routes need no device, and full rights come back there
+            class AtPc(server._Replay):
+                afar = None
+            r = AtPc("/api/remote/rights", {"on": True})
+            assert remote_api.handle(r, "POST", "/api/remote/rights") and r.status == 200 and remote.public()["full_rights"]
+            r = AtPc("/api/remote", {})
+            r.command = "GET"
+            assert remote_api.handle(r, "GET", "/api/remote") and r.out["people"] and "notices" in r.out and r.out["link"]["state"] == "off"
+            status, got, _ = run(me, "POST", "/api/ear/forget", {"all": True})   # (full rights on: still the PC's, nothing brings them back)
+            assert status >= 400 and "on the PC" in got["error"], (status, got)
+            # a job feed through Remote: its events pass, its keep-alives don't (the relay counts messages)
+            out = _RemoteAsk(owner, "GET", "/api/jobs/x/events")
+            w = server._RemoteOut(out)
+            w.write(b"HTTP/1.1 200 OK\r\nServer: UnderCover\r\nContent-Type: text/event-stream\r\nSet-Cookie: a=b\r\nX-Accel-Buffering: no\r\n\r\n:" + b" " * 2048 + b"\n\n")
+            w.write(b": keepalive\n\n")
+            w.write(b'data: {"a": 1}\n\n: keepalive\n\ndata: {"b"')
+            w.write(b': 2}\n\n')
+            assert out.status == 200 and out.out_headers == {"Content-Type": "text/event-stream"} and bytes(out.out) == b'data: {"a": 1}\n\ndata: {"b": 2}\n\n', bytes(out.out)
+            # a route that answers nothing: the page still gets an answer
+            quiet = _RemoteAsk(owner, "GET", "/api/remote")
+            hq = server.RemoteHandler(quiet)
+            hq.do_GET = lambda: None
+            hq.run()
+            assert quiet.status == 500, quiet.status
+            body = _RemoteAsk(owner, "POST", "/x", b"0123456789")
+            rin = server._RemoteIn(body, 10)
+            assert rin.read(4) == b"0123" and rin.read(100) == b"456789" and rin.read(1) == b"" and rin.n == 10
+            # the diagnostics file an owner may download from afar: no Remote or phone secret in it
+            src = (ROOT / "undercover" / "core" / "diagnostics.py").read_text(encoding="utf-8")
+            assert "remote.json" not in src and "phone.json" not in src, "the diagnostics file reads a secrets file"
+        finally:
+            remote_api.NOTICES.clear()
+            remote.forget_cache()
+    return (f"{len(phone_api.ROUTES)} rows ({rules['yes']} open to the owner as to a phone, {rules['owner']} with full rights, {rules['remote']} Remote's own, "
+            f"{rules['trash']} waiting for the trash, {rules['never']} the PC's); {len(samples)} examples x 4 askers")
+
+
+@check("api: Remote, end to end on the PC's side: Link at the PC, a stand-in relay on loopback, a browser's handshake and enrolment, then the real routes through the sealed session: status says who is asking, a page file arrives whole, the routes the PC keeps are refused, a delete waits for the trash; removing the device at the PC ends its session; Unlink tells the relay and starts over")
+def a_remote():
+    import hashlib
+    from undercover.app import server
+    from undercover.core import remote
+    from undercover.core import remotelink as L
+    SUB = "11111111-2222-3333-4444-555555555555"
+    kid, x, sign = _remote_signer()
+    relay = _FakeRelay()
+    f = remote.state_file()
+    _isolated_only(f)
+    assert not f.exists() or not json.loads(f.read_text(encoding="utf-8")).get("owner"), "the sandbox was linked already"
+    try:
+        # the sandbox's host is the stand-in (written as a host's profile; the server reads the file when it changes)
+        f.write_text(json.dumps({"version": 1, "on": False, "profile": relay.profile(kid, x)}), encoding="utf-8")
+        st = api("/api/remote")
+        assert st["on"] is False and st["linked"] is False and st["host"]["site"] == relay.base and st["link"]["state"] in ("off", "unlinked"), st
+        got = api("/api/remote/link", {})
+        parts = _link_parts(got["url"])
+        assert got["on"] and got["qr"].startswith("<svg") and parts["site"] == relay.base and got["codes"] == [{"kind": "link", "until": got["until"]}]
+        assert api("/api/remote")["link"]["state"] == "linking" and not relay.posts, "the sandbox asked the relay the moment the Link code was made"
+        relay.registered[parts["pcid"]] = parts["secret_hash"]   # (the owner's shell registers it; the PC first asks 15 s after Link)
+        relay.wait(lambda: relay.pc is not None, 45, "the sandbox's connection")
+        b = _FakeBrowser(relay, 1, parts["pcid"], parts["public"])
+        assert json.loads(b.open()[2]) == {"v": 1, "enrol": True}
+        kind, _, payload = b.enrol(parts["code"], _remote_proof(sign, parts["pcid"], b.public, SUB, "The Owner"))
+        hello = json.loads(payload)
+        assert kind == L.HELLO and hello["owner"] and hello["full"] and hello["person"] == "The Owner" and hello["app"] and hello["pc"], hello
+        relay.saw("auth", 1)
+        # the real routes, through the session
+        status, headers, body = b.get("/api/status")
+        s = json.loads(body)
+        assert status == 200 and s["client"] == "remote" and s["afar"] == {"person": "The Owner", "device": "Test phone", "owner": True, "full": True}, s
+        assert s["app_folder"] is None and s["launcher"] is None and set(headers) <= set(server._RemoteOut.PASS.values()), headers
+        status, headers, body = b.get("/api/voices")
+        assert status == 200 and json.loads(body) is not None
+        status, headers, body = b.get("/static/app.js")
+        local = urllib.request.urlopen(BASE + "/static/app.js", timeout=30).read()
+        assert status == 200 and body == local and "javascript" in headers["Content-Type"], (status, len(body), len(local), headers)
+        status, _, body = b.post("/api/remote/rights", {"on": True})
+        assert status == 403 and "at the PC" in json.loads(body)["error"]
+        for m, p in (("POST", "/api/open-folder"), ("POST", "/api/storage/check"), ("POST", "/api/phone/pair"), ("POST", "/api/remote/unlink"),
+                     ("GET", "/api/vault/contents"), ("POST", "/api/doctor/fix/firewall"), ("GET", "/api/not-a-route")):
+            status, _, body = b.answer(b.request(m, p, b"{}" if m == "POST" else b""))
+            assert status == 403 and "error" in json.loads(body), (m, p, status)
+        status, _, body = b.answer(b.request("DELETE", "/api/library/covers/0123456789"))
+        assert status == 403 and "trash" in json.loads(body)["error"]
+        # said on the PC
+        st = api("/api/remote")
+        assert st["linked"] and st["people"][0]["label"] == "The Owner" and st["link"]["state"] == "connected" and len(st["link"]["sessions"]) == 1, st
+        assert any("owner from afar" in n["what"] for n in st["notices"]), st["notices"]
+        me = st["people"][0]["devices"][0]["id"]
+        # removed at the PC: the session ends at once
+        gone = api("/api/remote/remove-device", {"id": me})
+        assert gone["removed"] == [me] and relay.saw("drop", 1) and not api("/api/remote")["link"]["sessions"]
+        b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b.key)
+        assert json.loads(b2.open()[2]) == {"v": 1, "enrol": True}, "a removed device was let back in"
+        # Unlink: the relay is told (with the secret, in a POST body), the connection goes, the next Link is a new PC
+        api("/api/remote/unlink", {})
+        relay.wait(lambda: any(p == "/relay/unregister" for p, _ in relay.posts) and relay.pc is None, 30, "the unlink reaching the relay")
+        assert parts["pcid"] not in relay.registered
+        st = api("/api/remote")
+        assert not st["linked"] and not st["people"] and st["on"]
+        again = _link_parts(api("/api/remote/link", {})["url"])
+        assert again["pcid"] != parts["pcid"] and again["public"] != parts["public"]
+    finally:
+        try:
+            api("/api/remote", {"on": False})
+            api("/api/remote/unlink", {})
+        except Exception:   # noqa: BLE001 - the check's own failure is what matters
+            pass
+        relay.close()
+        remote.forget_cache()
+    return "Link, enrol, the real routes through a sealed session, refusals, Remove, Unlink"
+
+
+@check("Remote, the WebSocket client keeps to its bounds (core/wsclient.py): a flood of pings to a client whose answers aren't being read queues one pong, not one each, and the latest is the one sent; our own pings stop being queued when the outbox is full; a message in fragments without end is refused, also when they carry nothing; an answer to the upgrade that comes a byte at a time ends at the one deadline")
+def u_wsclient_bounds():
+    import socket
+    import threading
+    from undercover.core import wsclient as ws
+    # the parser
+    for piece in (bytes([ws.CONT, 0]), bytes([ws.CONT, 1]) + b"x"):   # (fragments that carry nothing, and ones that do)
+        p = ws.Parser()
+        p.feed(bytes([ws.BINARY, 1]) + b"x")
+        try:
+            for _ in range(ws.MAX_FRAGMENTS + 1):
+                p.feed(piece)
+            raise AssertionError("a message in fragments without end was taken")
+        except ws.WsError:
+            assert p.buffered() <= ws.MAX_FRAGMENTS + 1
+    p = ws.Parser()   # (a message in a few fragments is still one message)
+    got = p.feed(bytes([ws.BINARY, 2]) + b"ab" + bytes([ws.CONT, 1]) + b"c" + bytes([0x80 | ws.CONT, 2]) + b"de")
+    assert got == [(ws.BINARY, b"abcde")] and p.buffered() == 0, got
+    # pings without end, and nobody reading our answers
+    a, b = socket.socketpair()
+    try:
+        b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        c = ws.WebSocket(a, ws.MAX_MESSAGE)
+        flood = b"".join(ws.frame(ws.PING, b"%08d" % i + b"p" * 100, mask=False) for i in range(3000))
+
+        def pour():
+            try:
+                b.sendall(flood + ws.frame(ws.PING, b"the last one", mask=False))
+            except OSError:
+                pass
+        t = threading.Thread(target=pour, daemon=True)
+        t.start()
+        peak = 0
+        end = time.time() + 20
+        while t.is_alive() and time.time() < end:
+            try:
+                c.recv(timeout=0.05)
+            except TimeoutError:
+                pass
+            peak = max(peak, c._queued + len(c._pong or b""))
+        try:
+            c.recv(timeout=0.3)
+        except TimeoutError:
+            pass
+        peak = max(peak, c._queued + len(c._pong or b""))
+        assert not t.is_alive(), "the client stopped reading"
+        assert peak <= 400, f"{peak} bytes of pongs queued for {len(flood)} bytes of pings"
+        # our own pings: not queued past the outbox's room
+        c._queued += ws.MAX_QUEUED + ws.CONTROL_ROOM + 1   # (as if that much data were waiting)
+        before = len(c._out)
+        c.ping(b"x")
+        assert len(c._out) == before, "a ping was queued behind a full outbox"
+        c._queued -= ws.MAX_QUEUED + ws.CONTROL_ROOM + 1
+        # the other end reads at last: the pong it gets last answers the last ping
+        b.settimeout(5)
+        seen, parser = [], ws.Parser(from_client=True)
+        while not any(pl == b"the last one" for op, pl in seen):
+            try:
+                c.recv(timeout=0.05)   # (the client's turn pushes its outbox along)
+            except TimeoutError:
+                pass
+            b.settimeout(0.2)
+            try:
+                seen += parser.feed(b.recv(65536))
+            except TimeoutError:
+                pass
+            assert time.time() < end + 20, "the last ping was never answered"
+        assert all(op == ws.PONG for op, _ in seen) and len(seen) <= 3001, len(seen)
+    finally:
+        a.close()
+        b.close()
+    # the upgrade's answer, a byte at a time: the one deadline ends it
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def drip():
+        try:
+            conn, _ = srv.accept()
+            conn.recv(4096)
+            for ch in b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" * 20:
+                conn.sendall(bytes([ch]))
+                time.sleep(0.1)
+        except OSError:
+            pass
+    threading.Thread(target=drip, daemon=True).start()
+    t0 = time.time()
+    try:
+        ws.connect(f"ws://127.0.0.1:{srv.getsockname()[1]}/", timeout=1.0)
+        raise AssertionError("a handshake fed a byte at a time went through")
+    except ws.WsError:
+        took = time.time() - t0
+    finally:
+        srv.close()
+    assert 0.8 < took < 3.0, f"{took:.1f} s for a 1 s deadline"
+    return f"3,000 pings: {peak} bytes queued at most, {len(seen)} pongs sent; the slow handshake ended after {took:.1f} s"
+
+
 @check("Remote, the browser's end and the relay (remote/tests): no cookies set or read anywhere in remote/; Noise IK and the framing match the Python end's vectors; the relay's limits hold")
 def u_remote_js():
     # Remote sets and reads no cookies (so the site's own cookies are neither at risk from it nor a risk to it): nothing
@@ -19931,7 +21035,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_remote_js,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
                u_fonts_latin):
         fn()
     if not a.unit_only:
@@ -19950,7 +21054,7 @@ def main():
                 fake_ts = Path(tempfile.mkdtemp(prefix="uc-fake-ts-"))   # smoke's own scratch folder, removed after
                 os.environ["FAKE_TS_STATE"] = str(fake_ts / "state.json")
                 with sandbox_server(port, full=a.full):   # (one GPU-using run at a time)
-                    for fn in (a_status, a_page, a_page_console, a_lists, a_library, a_train, a_work, a_vault, a_voicepack, a_doctor, a_retry, a_stop_separation, a_presep_progress, a_phone, a_link, a_themes, a_firstrun, a_tray):
+                    for fn in (a_status, a_page, a_page_console, a_lists, a_library, a_train, a_work, a_vault, a_voicepack, a_doctor, a_retry, a_stop_separation, a_presep_progress, a_phone, a_link, a_remote, a_themes, a_firstrun, a_tray):
                         fn()
                     if not a.no_cover:
                         a_cover()
