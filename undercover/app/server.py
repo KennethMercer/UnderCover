@@ -1224,6 +1224,10 @@ class _RemoteOut:
     def __init__(self, stream):
         self._s, self._head, self._feed, self._held = stream, bytearray(), False, b""
 
+    @property
+    def answered(self) -> bool:
+        return self._head is None
+
     def write(self, data) -> int:
         data = bytes(data)
         if self._head is None:
@@ -1270,11 +1274,11 @@ class RemoteHandler(Handler):
     and the gates for this PC's own page and for phones are never asked: one that is reached is a fault, and refuses."""
 
     def __init__(self, req):   # noqa: D107 - no socket, so BaseHTTPRequestHandler's own setup is skipped
-        import http.client
+        from email.message import Message
         self.req = req
         self.command, self.path = req.method, req.path
         self.request_version, self.requestline = "HTTP/1.1", f"{req.method} {req.path} HTTP/1.1"
-        self.headers = http.client.HTTPMessage()
+        self.headers = Message()
         for k, v in req.headers.items():
             self.headers[k] = v
         self.headers["Content-Length"] = str(req.length)
@@ -1283,13 +1287,15 @@ class RemoteHandler(Handler):
         self.rfile, self.wfile = _RemoteIn(req.stream, req.length), _RemoteOut(req.stream)
         self.close_connection = True
         self.afar = dict(req.who)
-        self.away = False
+        self.away, self._slow, self._shut = False, None, False
 
     def run(self):
         do = {"GET": self.do_GET, "POST": self.do_POST, "DELETE": self.do_DELETE}.get(self.command)
         if do is None:
             return self._error("Not found", 404)
         do()
+        if not self.wfile.answered:   # (a route that returned without a word)
+            self.req.stream.respond(500, {})
 
     def _no(self, message: str, status: int = 403) -> bool:
         self._json({"error": message}, status)
@@ -1317,7 +1323,7 @@ class RemoteHandler(Handler):
         self.remote = not who["full"]
         if self.remote:   # (a phone's rules: audio files only, its own cap on jobs)
             self.device = {"id": "remote-" + who["id"], "name": who["name"], "hash": None}
-        if rule == "owner" and (method != "GET" or re.search(r"/(bundle|bundle\.zip|export|pack)$", p)):
+        if rule == "owner" and (method != "GET" or re.search(r"/(bundle|bundle\.zip|export)$", p)):
             remote_api.announce(who, what)
         from ..core import remote as remote_core
         remote_core.touch(who["id"])

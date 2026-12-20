@@ -66,7 +66,7 @@ def unregister(old: dict):
         req = urllib.request.Request(old["profile"]["relay"] + "/unregister",
                                      data=json.dumps({"pcid": old["pcid"], "secret": old["secret"]}).encode("ascii"),
                                      headers={"Content-Type": "application/json"}, method="POST")
-        with tls.urlopen(req, timeout=20) as r:
+        with tls.urlopen_direct(req, timeout=20) as r:
             r.read(1024)
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -450,6 +450,8 @@ class Link:
     def _set(self, state: str, text: str = "", until: float | None = None):
         if self._status["state"] != state or self._status["text"] != text:
             self._status = {"state": state, "text": text, "until": until, "since": time.time()}
+        elif self._status["until"] != until:
+            self._status = {**self._status, "until": until}
 
     def _wanted(self):
         """(identity, profile) when this PC should be connected: Remote on, and linked or being linked."""
@@ -500,7 +502,7 @@ class Link:
             req = urllib.request.Request(prof["relay"] + "/ticket", data=json.dumps(body).encode("ascii"),
                                          headers={"Content-Type": "application/json"}, method="POST")
             try:
-                with tls.urlopen(req, timeout=20) as r:
+                with tls.urlopen_direct(req, timeout=20) as r:   # (never redirected: the body holds this PC's secret or pass)
                     got = json.loads(r.read(8192))
             except urllib.error.HTTPError as e:
                 try:
@@ -529,7 +531,8 @@ class Link:
 
     def _connect(self, ident: dict, prof: dict):
         from . import noise   # (ImportError here: cryptography isn't installed)
-        self._set("connecting")
+        if self._status["state"] not in ("linking", "resting", "unregistered"):   # (asking again says what it said, until answered)
+            self._set("connecting")
         ticket = self._ticket(ident, prof)
         url = ("wss:" if prof["relay"].startswith("https://") else "ws:") + prof["relay"].split(":", 1)[1] + "/pc/" + ident["pcid"]
         ws = wsclient.connect(url, protocols=["undercover.v1", "ticket." + ticket], context=tls.context())

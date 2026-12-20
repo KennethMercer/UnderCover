@@ -29,6 +29,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from . import tls
+
 MAX_HANDSHAKE = 8192
 MAX_MESSAGE = (1 << 20) + 64   # a relay message (1 MiB) and its few bytes of framing
 IO_TIMEOUT = 60.0     # queued bytes that make no progress for this long end the connection
@@ -39,9 +41,6 @@ _WOULD_BLOCK = (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)
 _GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 CONT, TEXT, BINARY, CLOSE, PING, PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
-
-
-from . import tls
 
 
 class WsError(Exception):

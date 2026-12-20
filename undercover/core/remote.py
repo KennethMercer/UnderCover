@@ -219,13 +219,26 @@ def _load() -> dict:
     return _STATE
 
 
-def _save():
+def _may_save():
     from . import storage
     f = state_file()
     if storage.ALLOWED_ROOTS is not None and not any(storage._inside(f, r) for r in storage.ALLOWED_ROOTS):
         raise RemoteError(f"Test mode: {f} is outside the test's folders.", 500)
     if _UNREADABLE[0] is not None and _file_key(f) == _UNREADABLE[0]:
         raise RemoteError(f"Remote's settings file can't be read ({f}). Fix it or delete it, then try again.", 500)
+
+
+def _edit() -> dict:
+    """The state, to change it: refused before anything changes when it couldn't be saved (a file that can't be read is
+    never saved over; a test never writes outside its folders)."""
+    st = _load()
+    _may_save()
+    return st
+
+
+def _save():
+    _may_save()
+    f = state_file()
     fsutil.write_text(f, json.dumps(_STATE, indent=1))
     _FILE[0] = _file_key(f)
 
@@ -246,7 +259,7 @@ def enabled() -> bool:
 
 def set_enabled(on: bool):
     with _LOCK:
-        st = _load()
+        st = _edit()
         if st["on"] != bool(on):
             st["on"] = bool(on)
             _save()
@@ -294,7 +307,7 @@ def link_code(host: dict | None = None) -> dict:
     fragment to a server. host: another host's profile, only while no one is linked."""
     from . import noise
     with _LOCK:
-        st = _load()
+        st = _edit()
         if host is not None:
             if st["owner"] is not None:
                 raise RemoteError("This PC is linked already. Unlink it first to link it to another host.", 409)
@@ -316,7 +329,7 @@ def device_code(sub: str, by: str) -> dict:
     nothing more -> {url, until}. by: the device that asked ("pc" at the PC). Three an hour per person; five devices."""
     from . import noise
     with _LOCK:
-        st = _load()
+        st = _edit()
         p = _person(st, sub)
         if p is None or st["pcid"] is None:
             raise RemoteError("That person isn't on this PC.", 404)
@@ -342,7 +355,7 @@ def unlink() -> dict | None:
     """Unlink, at the PC only: everyone is dropped and this PC's identity is thrown away (the next Link makes a new
     pcid, secret and key). -> what the relay needs to forget the old one ({pcid, secret, profile}), or None."""
     with _LOCK:
-        st = _load()
+        st = _edit()
         old = {"pcid": st["pcid"], "secret": st["secret"], "profile": st["profile"]} if st["pcid"] else None
         keep = {"on": st["on"], "full_rights": True, "profile": st["profile"]}
         st.clear()
@@ -362,7 +375,7 @@ def relay_pass() -> str | None:
 
 def set_relay_pass(jws: str | None, days: float = 30):
     with _LOCK:
-        st = _load()
+        st = _edit()
         st["pass"] = {"jws": jws, "until": time.time() + days * 86400} if isinstance(jws, str) and 0 < len(jws) <= MAX_JWS else None
         _save()
 
@@ -419,7 +432,7 @@ def touch(dev_id: str):
         if now - _USED_AT.get(dev_id, 0) < USED_EVERY:
             return
         got = _device(_load(), dev_id)
-        if got is None:
+        if got is None or _UNREADABLE[0] is not None:
             return
         _USED_AT[dev_id] = now
         got[1]["used"] = now
@@ -446,7 +459,7 @@ def remove_device(dev_id: str, cascade: bool = False) -> list[str]:
     """Remove a device; cascade: and every device, and every person, it added (directly or through those). The codes a
     removed device minted go with it. -> the ids removed (their sessions close)."""
     with _LOCK:
-        st = _load()
+        st = _edit()
         if _device(st, dev_id) is None:
             raise RemoteError("That device isn't on this PC.", 404)
         gone = _added_by(st, {dev_id}) if cascade else {dev_id}
@@ -465,7 +478,7 @@ def remove_device(dev_id: str, cascade: bool = False) -> list[str]:
 def remove_person(sub: str) -> list[str]:
     """Remove a person and all their devices (never the owner: Unlink does that)."""
     with _LOCK:
-        st = _load()
+        st = _edit()
         p = _person(st, sub)
         if p is None:
             raise RemoteError("That person isn't on this PC.", 404)
@@ -480,7 +493,7 @@ def remove_person(sub: str) -> list[str]:
 
 def set_may_add(sub: str, on: bool):
     with _LOCK:
-        st = _load()
+        st = _edit()
         p = _person(st, sub)
         if p is None:
             raise RemoteError("That person isn't on this PC.", 404)
@@ -493,7 +506,7 @@ def set_may_add(sub: str, on: bool):
 def set_full_rights(on: bool, at_pc: bool):
     """Owner's full rights from afar. It can be switched off from anywhere, and on only at the PC."""
     with _LOCK:
-        st = _load()
+        st = _edit()
         if on and not at_pc:
             raise RemoteError("Full rights from afar can only be switched back on at the PC.", 403)
         st["full_rights"] = bool(on)
@@ -561,7 +574,7 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
     except RemoteError:
         want = None
     with _LOCK:
-        st = _load()
+        st = _edit()
         hit = None
         for c in st["codes"]:   # every code is compared, in constant time each
             if want is not None and hmac.compare_digest(c["hash"], want) and c["until"] > time.time():
@@ -572,11 +585,11 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
         _save()
     who = verify_assertion(proof, device_key, now)
     with _LOCK:
-        st = _load()
+        st = _edit()
         key = device_key.hex()
         if any(d["key"] == key for p in st["people"] for d in p["devices"]):
             raise RemoteError("This device is on this PC already.", 409)
-        t = time.time()
+        t, first = time.time(), st["owner"] is None
         if hit["kind"] == "link":
             if st["owner"] is not None and st["owner"] != who["sub"]:
                 raise RemoteError("This PC is linked to another account. Unlink it at the PC first.", 403)
@@ -599,4 +612,4 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
         d = {"id": device_id(device_key), "key": key, "name": clean_name(name, "a device"), "added": t, "added_by": hit["by"], "used": t}
         p["devices"].append(d)
         _save()
-        return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], "new_owner": hit["kind"] == "link", **grant(p, st)}
+        return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], "new_owner": first, **grant(p, st)}
