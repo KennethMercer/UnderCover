@@ -549,11 +549,11 @@ class Link:
                 if e.code == 503:
                     until = why.get("until")
                     secs = (until / 1000 - time.time()) if isinstance(until, (int, float)) else 600.0
-                    secs = min(max(secs, 60.0), 86400.0)
-                    if why.get("error") == "slow":   # too many tries from this address: nothing is asked until then
-                        at = time.strftime("%H:%M", time.localtime(time.time() + secs))
+                    secs = min(max(secs, 60.0), 86400.0)   # (nothing is asked until then)
+                    at = time.strftime("%H:%M", time.localtime(time.time() + secs))
+                    if why.get("error") == "slow":   # too many tries from this address
                         raise _Later(secs, "resting", f"The relay has had too many tries from this network. Trying again after {at}.") from None
-                    raise _Later(secs, "resting", "The relay is resting until 00:00 UTC.") from None
+                    raise _Later(secs, "resting", f"The relay is resting until {at}; trying again then.") from None
                 if e.code == 429:
                     raise _Later(30.0, "connecting", "The relay asked this PC to slow down.") from None
                 raise OSError(f"the relay answered {e.code}") from None
@@ -634,8 +634,11 @@ class Link:
         """The relay closed the connection, and said why."""
         if code in (4290, 4291):
             tomorrow = 86400 - time.time() % 86400
-            text = ("The relay is resting until 00:00 UTC." if code == 4290 else "This account's PCs have used today's share of the relay. Back at 00:00 UTC.")
-            raise _Later(min(tomorrow + 5, 86400.0), "resting", text)
+            wait = min(tomorrow + 5, 86400.0)
+            at = time.strftime("%H:%M", time.localtime(time.time() + wait))
+            text = (f"The relay is resting until {at}; trying again then." if code == 4290
+                    else f"This account's PCs have used today's share of the relay. Trying again at {at}.")
+            raise _Later(wait, "resting", text)
         if code == 4004:
             remote.set_relay_pass(None)
             raise self._unknown()

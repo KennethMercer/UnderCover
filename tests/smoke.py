@@ -20576,10 +20576,13 @@ def u_remote_link():
             # the relay says a share is used up: the PC waits for the day to turn
             relay.hang_up(4291)
             wait_for(lambda: link.status()["state"] == "resting", 10, 0.05, "resting")
-            assert link.status()["until"] > time.time() and "00:00 UTC" in link.status()["text"]
+            at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
+            assert link.status()["until"] > time.time() and link.status()["text"].endswith(f"today's share of the relay. Trying again at {at}."), link.status()["text"]
             relay.refuse = (503, {"error": "resting", "until": (time.time() + 3600) * 1000})
             link.poke()   # (looked at again: it asks, and is told the same in the ticket's answer)
             wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700, 10, 0.05, "resting, from the ticket")
+            at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
+            assert link.status()["text"] == f"The relay is resting until {at}; trying again then.", link.status()["text"]
             relay.refuse = (503, {"error": "slow", "until": (time.time() + 1800) * 1000})   # too many tries from this address
             link.poke()
             wait_for(lambda: "too many tries" in link.status()["text"] and 1500 < link.status()["until"] - time.time() < 1900, 10, 0.05, "slowed, from the ticket")
