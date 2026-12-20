@@ -863,7 +863,7 @@ first `files.MAX_AUDIO_S`, read in blocks, never the whole file in memory; a ste
 (`pipeline.backing_quiet`), not read again on every estimate. A configured proxy is reached at its own address, and links behind it are checked by name. A voice zip unpacks under a running size
 cap (`max_download_gb`) with a member limit, links in it skipped. Windows PowerShell is started by its full path.
 
-### Remote (being built; off until a person links their PC, and no page for it yet)
+### Remote (being built; hidden until a release offers it, off until a person links their PC)
 
 UnderCover Remote will let a person reach their own PC, or a friend's shared one, from a web page, signed in with
 Discord, through a relay that can't read what passes. What exists so far is the tunnel's parts and the PC's side; the
@@ -942,6 +942,13 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   address's fragment carries the PC's name, public key, the code and the hash of its secret, and a browser never sends
   a fragment to a server), `/api/remote/unlink`, `/api/remote/rights`, `/api/remote/device-code`,
   `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`.
+- **The card** (`web/index.html` `#set-remote-row` and `#remote-box`, `web/rooms.js` `loadRemote`/`renderRemote`; PC
+  only, in Settings under Your phone): Link to Discord shows the link's QR and address once, with its ten minutes;
+  after that the devices with Remove, Add a device, the owner's full rights from afar, the last things done from afar,
+  Turn Remote off and Unlink this PC. It is hidden, and Link refused, until `core/remote.OFFERED` is flipped by the
+  release that opens Remote (a PC that is linked keeps its card; a test copy always has it).
+- **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a
+  phone, and so are a phone's own (`[data-phone]`).
 
 ### System tray
 

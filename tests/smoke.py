@@ -20847,6 +20847,95 @@ def a_remote():
     return "Link, enrol, the real routes through a sealed session, refusals, Remove, Unlink"
 
 
+@check("Remote's card on the PC's page (web/index.html, rooms.js; app/remote_api): hidden until a release offers it (core/remote.OFFERED, "
+       "off in the tree; a linked PC keeps its card, a test copy always has it) and Link is refused then; in headless Chrome (skipped "
+       "without it): Link to Discord shows the QR and the address once, with its time; after a reload only the time and a new link; a "
+       "linked PC lists its devices with Remove, Add a device, full rights and what was done from afar, with every name shown as text; "
+       "off says so and offers Turn on; an unreadable record offers nothing; a page opened from afar hides the PC's controls")
+def u_remote_card():
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import remote
+    web = ROOT / "undercover" / "web"
+    page, rooms, css = ((web / n).read_text(encoding="utf-8") for n in ("index.html", "rooms.js", "app.css"))
+    for i in ("set-remote-row", "set-remote-say", "remote-link", "remote-on", "remote-box", "remote-status", "remote-linking", "remote-qr",
+              "remote-how", "remote-open", "remote-left", "remote-out", "remote-again", "remote-people", "remote-add", "remote-rights",
+              "remote-notices", "remote-off", "remote-unlink"):
+        assert page.count(f'id="{i}"') == 1, i
+    assert re.search(r'<div class="setting" id="set-remote-row" hidden data-pc ', page) and re.search(r'id="remote-box" hidden data-pc ', page)
+    assert 'id="remote-open" target="_blank" rel="noopener noreferrer"' in page, "the link opens with its opener or referrer"
+    assert 'body[data-client="remote"] [data-pc] { display: none !important; }' in css
+    assert 'if (room === "settings") { loadPhone(); loadRemote(); }' in rooms
+    # the flag
+    src = (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8")
+    assert re.search(r"^OFFERED = False\b", src, re.M), "Remote is offered in the tree: only the release that opens it flips this (and this check)"
+    said = []
+    h = SimpleNamespace(afar=None, _body=lambda: {"on": True}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
+    with isolated_data():
+        remote.forget_cache()
+        was_mode, was_flag = remote._test_mode, remote.OFFERED
+        try:
+            assert remote.offered() and remote_api.state()["offered"], "a test copy has no card"
+            remote._test_mode = lambda: False
+            assert not remote.offered() and not remote_api.state()["offered"], "offered outside a test copy with the flag off"
+            for path in ("/api/remote/link", "/api/remote"):
+                assert remote_api.handle(h, "POST", path) and said.pop() == (409, remote.NOT_OFFERED_WHY), path
+            assert not remote.enabled() and not remote.linking() and not remote.state_file().exists(), "something was made anyway"
+            remote.OFFERED = True
+            assert remote.offered()
+        finally:
+            remote._test_mode, remote.OFFERED = was_mode, was_flag
+            remote.forget_cache()
+    # the page
+    body = r"""
+    const gone = el => el.hidden || getComputedStyle(el).display === "none" || el.closest("[hidden]") !== null;
+    const now = Date.now() / 1000, evil = '<img src=x onerror="document.title=1">';
+    const base = { on: false, linked: false, full_rights: true, offered: true, unreadable: false, name: "DESK", host: { name: "catcave", site: "https://undercover.example" },
+                   people: [], codes: [], notices: [], link: { state: "off", text: "", until: null, sessions: [] } };
+    const show = (st, url) => { RM.st = { ...base, ...st }; RM.url = url || null; renderRemote(); };
+    document.body.dataset.client = "pc";
+    showTab("safehouse"); showRoom("settings");
+    ok("no card before the server says so", gone($("#set-remote-row")) && gone($("#remote-box")));
+    show({ offered: false });
+    ok("not offered: no row", gone($("#set-remote-row")) && gone($("#remote-box")));
+    show({});
+    ok("offered: the row with Link to Discord, nothing else", !gone($("#set-remote-row")) && !gone($("#remote-link")) && gone($("#remote-on")) && gone($("#remote-box"))
+       && $("#set-remote-say").textContent.includes("undercover.example"));
+    const link = "https://undercover.example/link#pc.key.code.hash";
+    const out = { on: true, codes: [{ kind: "link", until: now + 600 }], link: { state: "linking", text: "Waiting for the link to be opened.", until: null, sessions: [] } };
+    show(out, { url: link, qr: "<svg id='t-qr'></svg>", until: now + 600 });
+    ok("a link: the QR, the address and its time", !gone($("#remote-linking")) && !!$("#remote-qr #t-qr") && $("#remote-open").href === link
+       && /Works once, for another (9:5\d|10:00)/.test($("#remote-left").textContent) && gone($("#remote-link")) && gone($("#remote-out"))
+       && $("#remote-status").textContent === "Waiting for the link to be opened." && gone($("#remote-add-row")) && gone($("#remote-rights-row")));
+    show(out);
+    ok("after a reload: only its time and a new link", gone($("#remote-linking")) && !gone($("#remote-out")) && /A link is out for another/.test($("#remote-out-left").textContent));
+    show({ ...out, codes: [] }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("a used link leaves the page", gone($("#remote-box")) && RM.url === null);
+    const dev = { id: "d1", name: evil, added: now - 86400 * 3, added_by: "link", used: now - 3600 };
+    const linked = { on: true, linked: true, people: [{ sub: "s", label: evil, owner: true, groups: [], may_add: true, devices: [dev, { ...dev, id: "d2", name: "Laptop" }] }],
+                     notices: [1, 2, 3, 4, 5, 6, 7].map(i => ({ at: now - 100 + i, who: evil, device: "Laptop", what: "did thing " + i })),
+                     link: { state: "connected", text: "", until: null, sessions: [{ device: "d1", person: "x", name: "y" }] } };
+    show(linked);
+    ok("linked: the devices with Remove, Add a device, full rights on", $$("#remote-people [data-remove]").length === 2 && !gone($("#remote-add-row"))
+       && !gone($("#remote-rights-row")) && $("#remote-rights").getAttribute("aria-checked") === "true" && gone($("#remote-link")) && gone($("#remote-on"))
+       && !gone($("#remote-unlink")) && !gone($("#remote-off")) && $("#remote-status").textContent === "1 device is in right now.");
+    ok("names are text", !$("#remote-box img") && document.title !== "1" && $("#remote-people").textContent.includes("<img src=x") && $("#remote-notices").textContent.includes("<img src=x"));
+    ok("the last five things done from afar, newest first", $$("#remote-notices .sys").length === 5 && $$("#remote-notices .sys")[0].textContent.includes("did thing 7"));
+    show({ ...linked, full_rights: false, link: { ...linked.link, sessions: [] } });
+    ok("full rights off shows off; nobody in", $("#remote-rights").getAttribute("aria-checked") === "false" && $("#remote-status").textContent === "Ready. Nobody is in right now.");
+    show({ ...linked, on: false, link: base.link });
+    ok("off: says so and offers Turn on", !gone($("#remote-on")) && gone($("#remote-off")) && /Remote is off/.test($("#remote-status").textContent) && !gone($("#remote-unlink")));
+    show({ ...linked, unreadable: true });
+    ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
+    show(linked);
+    document.body.dataset.client = "remote";
+    ok("opened from afar: the PC's controls are hidden", gone($("#set-remote-row")) && gone($("#remote-box")) && gone($("#set-phone-row")));
+    clearInterval(RM.tick); clearInterval(RM.poll);
+"""
+    got = _page_selftest(body)
+    return got or "the flag and the refusals; no Chrome here: the page walk was skipped"
+
+
 @check("Remote, the WebSocket client keeps to its bounds (core/wsclient.py): a flood of pings to a client whose answers aren't being read queues one pong, not one each, and the latest is the one sent; our own pings stop being queued when the outbox is full; a message in fragments without end is refused, also when they carry nothing; an answer to the upgrade that comes a byte at a time ends at the one deadline")
 def u_wsclient_bounds():
     import socket
@@ -21035,7 +21124,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

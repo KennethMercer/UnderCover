@@ -1184,6 +1184,8 @@ body.deep [data-basic] { display: none !important; }
 /* Your phone (phase 11): on a connected phone (body[data-client="phone"], from /api/status) the PC-only controls (data-pc:
    Restart, Quit, installs, storage moves, the Doctor's Fixes, Your phone itself) are hidden; data-phone shows only there */
 body[data-client="phone"] [data-pc] { display: none !important; }
+body[data-client="remote"] [data-pc] { display: none !important; }   /* opened from afar (UnderCover Remote): the PC's own controls stay at the PC */
+#remote-people:empty, #remote-notices:empty { display: none; }
 body:not([data-client="phone"]) [data-phone] { display: none !important; }
 .phone-qr svg { width: 220px; height: 220px; display: block; }
 #phone-asks .sys b.mono { display: inline; }   /* the two-digit match sits in its sentence (.sys b is a block for the name) */

@@ -57,7 +57,8 @@ def state() -> dict:
     link = LINK[0]
     with _LOCK:
         notices = list(NOTICES)
-    return {**remote.public(), "link": link.status() if link is not None else {"state": "off", "text": "", "until": None, "sessions": []},
+    return {**remote.public(), "offered": remote.offered(),
+            "link": link.status() if link is not None else {"state": "off", "text": "", "until": None, "sessions": []},
             "notices": notices}
 
 
@@ -91,6 +92,8 @@ def _route(h, method: str, p: str):
     if p == "/api/remote":
         if afar is not None:
             raise RemoteError("Remote is switched on and off at the PC.", 403)
+        if b.get("on") and not remote.offered():
+            raise RemoteError(remote.NOT_OFFERED_WHY, 409)
         remote.set_enabled(bool(b.get("on")))
         doctor_log("Remote: switched " + ("on." if b.get("on") else "off (nothing connects out to the relay)."))
         if not b.get("on") and link is not None:
@@ -100,6 +103,8 @@ def _route(h, method: str, p: str):
     if p == "/api/remote/link":
         if afar is not None:
             raise RemoteError("Linking is done at the PC.", 403)
+        if not remote.offered():
+            raise RemoteError(remote.NOT_OFFERED_WHY, 409)
         got = remote.link_code()
         if not remote.enabled():
             remote.set_enabled(True)
