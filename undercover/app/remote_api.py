@@ -1,0 +1,154 @@
+"""Remote, on the server (the maintainers' notes, Remote): the connector's life, the routes of Remote's card, and what
+is said on the PC about things done from afar. core/remote.py is the record, core/remotelink.py the connection.
+
+    GET  /api/remote                 its state: on, linked, the host, the people and their devices, the connection,
+                                     what was done from afar lately (PC; the owner from afar)
+    POST /api/remote                 {on}: Remote on or off (PC only: off, nothing connects out to the relay)
+    POST /api/remote/link            Link to Discord: a link (and its QR) that makes whoever opens it and signs in the
+                                     owner, for 10 minutes, once (PC only)
+    POST /api/remote/unlink          Unlink: everyone dropped, a new identity next time (PC only)
+    POST /api/remote/rights          {on}: the owner's full rights from afar (off from anywhere; on at the PC only)
+    POST /api/remote/device-code     Add a device: a link for one more device of the SAME account. At the PC: {sub}
+                                     (default the owner). From afar: one's own account only.
+    POST /api/remote/remove-device   {id, cascade}: cascade also removes every device and person it added
+    POST /api/remote/remove-person   {sub}
+    POST /api/remote/may-add         {sub, on}: may this person add their own devices
+
+Nothing done from afar can take the PC's own control away: at the PC every route here works with no device key.
+"""
+import threading
+import time
+from collections import deque
+
+from ..core import qr, remote, remotelink
+from ..core.doctor import log as doctor_log
+from ..core.remote import RemoteError
+
+LINK: list = [None]            # the connector (core/remotelink.Link), once setup() has run
+NOTICES: deque = deque(maxlen=30)   # what was done from afar, newest last: {at, who, device, what}
+_LOCK = threading.Lock()
+
+
+def setup(answer, version: str = ""):
+    """answer(request): run one request that came through a session (server.RemoteHandler). The connector starts now
+    if Remote is on, and whenever it is switched on."""
+    with _LOCK:
+        if LINK[0] is None:
+            LINK[0] = remotelink.Link(answer, _heard, version)
+    if remote.enabled():
+        LINK[0].start()
+
+
+def _heard(kind: str, info: dict):
+    if kind == "enrolled":
+        what = "became this PC's owner from afar (Link to Discord)" if info.get("new_owner") else "was added as a device"
+        announce(info, what)
+
+
+def announce(who: dict, what: str):
+    """Something done from afar: one line in the Doctor's log, and a notice the PC's page shows."""
+    label, device = who.get("label") or "someone", who.get("name") or "a device"
+    doctor_log(f"From afar: {label}'s {device}: {what}.")
+    NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what})
+
+
+def state() -> dict:
+    link = LINK[0]
+    return {**remote.public(), "link": link.status() if link is not None else {"state": "off", "text": "", "until": None, "sessions": []},
+            "notices": list(NOTICES)}
+
+
+def _poke(start: bool = False):
+    link = LINK[0]
+    if link is None:
+        return
+    if start:
+        link.start()
+    link.poke()
+
+
+def handle(h, method: str, p: str) -> bool:
+    if p != "/api/remote" and not p.startswith("/api/remote/"):
+        return False
+    try:
+        _route(h, method, p)
+    except RemoteError as e:
+        h._error(str(e), e.status)
+    return True
+
+
+def _route(h, method: str, p: str):
+    afar = getattr(h, "afar", None)   # None: asked at the PC
+    if p == "/api/remote" and method == "GET":
+        return h._json(state())
+    if method != "POST":
+        raise LookupError("Not found")
+    b = h._body()
+    link = LINK[0]
+    if p == "/api/remote":
+        if afar is not None:
+            raise RemoteError("Remote is switched on and off at the PC.", 403)
+        remote.set_enabled(bool(b.get("on")))
+        doctor_log("Remote: switched " + ("on." if b.get("on") else "off (nothing connects out to the relay)."))
+        if not b.get("on") and link is not None:
+            link.drop_all()
+        _poke(start=bool(b.get("on")))
+        return h._json(state())
+    if p == "/api/remote/link":
+        if afar is not None:
+            raise RemoteError("Linking is done at the PC.", 403)
+        got = remote.link_code()
+        if not remote.enabled():
+            remote.set_enabled(True)
+        doctor_log("Remote: a link was made at the PC (10 minutes, one use).")
+        _poke(start=True)
+        return h._json({**state(), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+    if p == "/api/remote/unlink":
+        if afar is not None:
+            raise RemoteError("Unlinking is done at the PC.", 403)
+        if link is not None:
+            link.drop_all()
+        old = remote.unlink()
+        doctor_log("Remote: unlinked at the PC. Everyone was dropped; the next link starts fresh.")
+        if old is not None:   # tell the relay to forget the old name (best effort: it is useless without the key anyway)
+            threading.Thread(target=remotelink.unregister, args=(old,), daemon=True, name="remote-unlink").start()
+        _poke()
+        return h._json(state())
+    if p == "/api/remote/rights":
+        remote.set_full_rights(bool(b.get("on")), at_pc=afar is None)
+        doctor_log("Remote: the owner's full rights from afar are " + ("on." if b.get("on") else "off."))
+        if afar is not None:
+            announce(afar, "switched off full rights from afar")
+        return h._json(state())
+    if p == "/api/remote/device-code":
+        if afar is not None:
+            got = remote.device_code(afar["sub"], afar["id"])
+            announce(afar, "made an Add a device link")
+        else:
+            owner = next((x["sub"] for x in remote.public()["people"] if x["owner"]), None)
+            got = remote.device_code(str(b.get("sub") or owner or ""), "pc")
+        return h._json({**state(), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+    if p == "/api/remote/remove-device":
+        gone = remote.remove_device(str(b.get("id") or ""), cascade=bool(b.get("cascade")))
+        if link is not None:
+            link.drop_devices(gone)
+        if afar is not None:
+            announce(afar, f"removed {len(gone)} device{'s' if len(gone) != 1 else ''}")
+        else:
+            doctor_log(f"Remote: {len(gone)} device{'s' if len(gone) != 1 else ''} removed at the PC.")
+        return h._json({**state(), "removed": gone})
+    if p == "/api/remote/remove-person":
+        gone = remote.remove_person(str(b.get("sub") or ""))
+        if link is not None:
+            link.drop_devices(gone)
+        if afar is not None:
+            announce(afar, "removed a person")
+        else:
+            doctor_log("Remote: a person was removed at the PC.")
+        return h._json({**state(), "removed": gone})
+    if p == "/api/remote/may-add":
+        remote.set_may_add(str(b.get("sub") or ""), bool(b.get("on")))
+        if afar is not None:
+            announce(afar, "changed who may add their own devices")
+        return h._json(state())
+    raise LookupError("Not found")

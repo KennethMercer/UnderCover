@@ -10,6 +10,18 @@ tests/smoke.py checks that every route the code answers is in it):
              the Deep Cover actions that change a voice's files
 A route a phone asks for that isn't in the table is refused too (a new route is PC-only until it's listed).
 
+The fifth column is Remote's (core/remote.py; server.RemoteHandler's gate reads nothing else): what may be done through
+a sealed session from afar.
+    "yes"     the owner's devices (and, when sharing arrives, the people the owner invited, by their groups)
+    "owner"   the owner's devices only, while "Owner's full rights from afar" is on; said in the Doctor's log and
+              announced on the PC when it changes something
+    "trash"   a delete: the owner's, once deletes from afar go to a trash they can be recovered from; refused until then
+    "remote"  Remote's own routes that the owner may use from afar with or without full rights (never Link, Unlink,
+              Remote on or off, or switching full rights back on: those are the PC's)
+    "never"   the PC's, for the owner too: anything that takes a folder or a file from outside UnderCover, opens a window
+              on the PC, runs a program, opens a listener or pairs a phone, or updates a program from the internet
+A route that isn't in the table is "never".
+
 Two listeners besides the PC's own (127.0.0.1): the link's, on loopback, the one target of Tailscale Funnel (or Serve,
 in Private mode), where every request comes from outside and passes server._gate_away; and, only while a phone paired on
 the home Wi-Fi before the link still holds its LAN token, the home-network one (server._gate). Nothing the network can
@@ -44,111 +56,131 @@ from ..core.phone import PhoneError
 _ID = r"[^/]+"
 ROUTES = [
     # the shell
-    ("GET", r"/|/index\.html", "phone", "the page (a token everywhere since 1.2.1)"),
-    ("GET", r"/sw\.js", "open", "the phone app's service worker (no data; answered at the link only)"),
-    ("GET", r"/static/(manifest\.webmanifest|icon-192\.png|icon-512\.png)", "open", "home-screen manifest and icons"),
-    ("GET", r"/static/.+", "phone", "the page's scripts, styles, fonts"),
-    ("GET", r"/files/.+", "phone", "playing and downloading results (audio files only for a phone)"),
-    ("GET", r"/pair", "open", "the pairing page"),
-    ("POST", r"/api/phone/claim", "open", "pair at the link with the code the PC shows (a nonce; the token comes on Allow)"),
-    ("GET", r"/api/status|/api/voices|/api/search|/api/jobs|/api/work", "phone", "status, voices, jobs, the queue"),
-    ("GET", rf"/api/jobs/{_ID}/events", "phone", "a job's live progress"),
-    ("POST", rf"/api/jobs/{_ID}/(cancel|retry)", "phone", "Cancel / Retry"),
-    ("POST", r"/api/work/(pause|resume|forget|add|remove|order|start|settings|dismiss|to-queue|estimate)", "phone", "Pause / Resume and the queue"),
-    ("POST", r"/api/voices/(install|upload)", "phone", "get a voice"),
-    ("DELETE", rf"/api/voices/{_ID}", "phone", "remove a voice (set aside; Bring it back undoes it)"),
-    ("POST", r"/api/open-folder", "pc", "opens Explorer on the PC"),
-    ("POST", r"/api/restart", "pc", "Restart"),
-    ("POST", r"/api/quit", "pc", "Quit"),
+    ("GET", r"/|/index\.html", "phone", "the page (a token everywhere since 1.2.1)", "yes"),
+    ("GET", r"/sw\.js", "open", "the phone app's service worker (no data; answered at the link only)", "never"),
+    ("GET", r"/static/(manifest\.webmanifest|icon-192\.png|icon-512\.png)", "open", "home-screen manifest and icons", "yes"),
+    ("GET", r"/static/.+", "phone", "the page's scripts, styles, fonts", "yes"),
+    ("GET", r"/files/.+", "phone", "playing and downloading results (audio files only for a phone)", "yes"),
+    ("GET", r"/pair", "open", "the pairing page", "never"),
+    ("POST", r"/api/phone/claim", "open", "pair at the link with the code the PC shows (a nonce; the token comes on Allow)", "never"),
+    ("GET", r"/api/status|/api/voices|/api/search|/api/jobs|/api/work", "phone", "status, voices, jobs, the queue", "yes"),
+    ("GET", rf"/api/jobs/{_ID}/events", "phone", "a job's live progress", "yes"),
+    ("POST", rf"/api/jobs/{_ID}/(cancel|retry)", "phone", "Cancel / Retry", "yes"),
+    ("POST", r"/api/work/(pause|resume|forget|add|remove|order|start|settings|dismiss|to-queue|estimate)", "phone", "Pause / Resume and the queue", "yes"),
+    ("POST", r"/api/voices/(install|upload)", "phone", "get a voice", "yes"),
+    ("DELETE", rf"/api/voices/{_ID}", "phone", "remove a voice (set aside; Bring it back undoes it)", "yes"),
+    ("POST", r"/api/open-folder", "pc", "opens Explorer on the PC", "never"),
+    ("POST", r"/api/restart", "pc", "Restart", "owner"),
+    ("POST", r"/api/quit", "pc", "Quit", "owner"),
     # the ear (thumbs on covers and speech)
-    ("GET", r"/api/ear", "phone", "your thumbs"),
-    ("POST", r"/api/ear/(rate|forget)", "phone", "a thumb, or forgetting thumbs"),
+    ("GET", r"/api/ear", "phone", "your thumbs", "yes"),
+    ("POST", r"/api/ear/(rate|forget)", "phone", "a thumb, or forgetting thumbs", "yes"),
     # FrontMan
-    ("GET", r"/api/config|/api/history|/api/songs/search|/api/auto/plan", "phone", "covers page data, song search, one-shot plan"),
-    ("GET", rf"/api/songs/{_ID}(/key)?", "phone", "a song"),
-    ("POST", r"/api/upload|/api/estimate|/api/covers|/api/preview|/api/songs/youtube|/api/auto", "phone", "make covers"),
-    ("POST", rf"/api/history/{_ID}/again", "phone", "make a cover again (the ear's fix)"),
-    ("POST", rf"/api/history/{_ID}/octaves", "phone", "two octaves of a cover, for a quick blind pick"),
-    ("GET|POST", rf"/api/history/{_ID}/edits(/(open|undo|redo|keep|price))?", "pc", "a cover's edit list: the words editor is the PC's"),
-    ("POST", rf"/api/songs/{_ID}/presep", "phone", "prepare a song"),
+    ("GET", r"/api/config|/api/history|/api/songs/search|/api/auto/plan", "phone", "covers page data, song search, one-shot plan", "yes"),
+    ("GET", rf"/api/songs/{_ID}(/key)?", "phone", "a song", "yes"),
+    ("POST", r"/api/upload|/api/estimate|/api/covers|/api/preview|/api/songs/youtube|/api/auto", "phone", "make covers", "yes"),
+    ("POST", rf"/api/history/{_ID}/again", "phone", "make a cover again (the ear's fix)", "yes"),
+    ("POST", rf"/api/history/{_ID}/octaves", "phone", "two octaves of a cover, for a quick blind pick", "yes"),
+    ("GET|POST", rf"/api/history/{_ID}/edits(/(open|undo|redo|keep|price))?", "pc", "a cover's edit list: the words editor is the PC's", "owner"),
+    ("POST", rf"/api/songs/{_ID}/presep", "phone", "prepare a song", "yes"),
     # DoubleAgent
-    ("GET", r"/api/work/candidates|/api/work/lookup", "phone", "voices to improve tonight"),
-    ("GET|POST", r"/api/train/projects", "phone", "training projects"),
-    ("GET", rf"/api/train/projects/{_ID}", "phone", "a project"),
-    ("DELETE", rf"/api/train/projects/{_ID}", "pc", "delete a training project (the PC's: nothing brings it back)"),
+    ("GET", r"/api/work/candidates|/api/work/lookup", "phone", "voices to improve tonight", "yes"),
+    ("GET|POST", r"/api/train/projects", "phone", "training projects", "yes"),
+    ("GET", rf"/api/train/projects/{_ID}", "phone", "a project", "yes"),
+    ("DELETE", rf"/api/train/projects/{_ID}", "pc", "delete a training project (the PC's: nothing brings it back)", "trash"),
     ("POST", rf"/api/train/projects/{_ID}/(search|sources|upload|prepare|reference|phrases|train|pause|stop|export|auto|transcribe)",
-     "phone", "the training steps"),
-    ("GET", rf"/api/train/voices/{_ID}/cadence(/sample/(current|pending))?", "phone", "Keep this one: the two readings"),
-    ("POST", rf"/api/train/voices/{_ID}/cadence/(ab|verdict)", "phone", "Keep this one: listen and choose"),
-    ("GET", rf"/api/train/voices/{_ID}/improved", "phone", "an improved voice waiting: the two readings"),
-    ("POST", rf"/api/train/voices/{_ID}/improved/(ab|keep|undo)", "phone", "an improved voice: listen, keep, undo"),
+     "phone", "the training steps", "yes"),
+    ("GET", rf"/api/train/voices/{_ID}/cadence(/sample/(current|pending))?", "phone", "Keep this one: the two readings", "yes"),
+    ("POST", rf"/api/train/voices/{_ID}/cadence/(ab|verdict)", "phone", "Keep this one: listen and choose", "yes"),
+    ("GET", rf"/api/train/voices/{_ID}/improved", "phone", "an improved voice waiting: the two readings", "yes"),
+    ("POST", rf"/api/train/voices/{_ID}/improved/(ab|keep|undo)", "phone", "an improved voice: listen, keep, undo", "yes"),
     # SpeakEasy
-    ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)", "phone", "speech page data"),
-    ("POST", r"/api/speak/estimate", "phone", "how long a speech would take"),
-    ("POST", r"/api/speak/warm", "phone", "SpeakEasy opened: its speech engine warmed while idle"),
-    ("POST", r"/api/speak|/api/speak/(cadence|newvoice)", "phone", "make speech"),
-    ("POST", rf"/api/speak/{_ID}/(rename|keep|unkeep)", "phone", "rename / keep speech"),
-    ("DELETE", rf"/api/speak/{_ID}", "pc", "remove speech (the PC's: nothing brings it back)"),
+    ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)", "phone", "speech page data", "yes"),
+    ("POST", r"/api/speak/estimate", "phone", "how long a speech would take", "yes"),
+    ("POST", r"/api/speak/warm", "phone", "SpeakEasy opened: its speech engine warmed while idle", "yes"),
+    ("POST", r"/api/speak|/api/speak/(cadence|newvoice)", "phone", "make speech", "yes"),
+    ("POST", rf"/api/speak/{_ID}/(rename|keep|unkeep)", "phone", "rename / keep speech", "yes"),
+    ("DELETE", rf"/api/speak/{_ID}", "pc", "remove speech (the PC's: nothing brings it back)", "trash"),
     # SafeHouse
-    ("GET", r"/api/library/(summary|covers|speech|songs|voices|training)", "phone", "the library"),
-    ("GET", r"/api/library/covers/zip", "phone", "download covers"),
-    ("POST", rf"/api/library/(covers|speech)/{_ID}/(rename|keep|unkeep)", "phone", "rename / keep"),
-    ("DELETE", rf"/api/library/(covers|speech|songs)/{_ID}", "pc", "delete a cover, a speech or a song (the PC's: nothing brings it back)"),
-    ("POST", rf"/api/library/voices/{_ID}/display", "phone", "a voice's display name"),
-    ("POST", rf"/api/library/voices/{_ID}/rename", "pc", "Rename folder (Deep Cover)"),
-    ("GET", rf"/api/library/voices/{_ID}/export", "pc", "Export .zip (Deep Cover)"),
-    ("GET", rf"/api/library/voices/{_ID}/pack", "pc", "a voice pack's export form"),
-    ("POST", rf"/api/library/voices/{_ID}/pack", "pc", "Export as a voice pack (.ucvoice)"),
-    ("DELETE", rf"/api/library/voices/{_ID}/cadence", "pc", "Delete cadence (Deep Cover)"),
-    ("GET|POST", r"/api/library/cleanup", "pc", "Storage: Clean up"),
-    ("GET", r"/api/library/aside", "pc", "Storage: voices set aside"),
-    ("DELETE", r"/api/library/aside/[a-z0-9-]+", "pc", "delete a set-aside voice (the page asks twice)"),
-    ("POST", r"/api/library/aside/[a-z0-9-]+/restore", "phone", "bring a removed voice back"),
-    ("GET", r"/api/library/smaller", "pc", "Make smaller: what each voice and project would save"),
-    ("POST", r"/api/library/smaller/(start|keep|undo)", "pc", "Make smaller, Keep, Undo"),
-    ("POST", rf"/api/library/voices/{_ID}/full-index", "pc", "a new voice's full index back (Deep Cover)"),
-    ("POST", r"/api/library/tools/ytdlp-(update|auto)", "pc", "the YouTube downloader's update and its switch"),
-    ("GET", r"/api/addons|/api/storage", "phone", "the Add-ons and Storage rooms (reading)"),
-    ("POST", rf"/api/addons/{_ID}/(install|remove|use)", "pc", "add-on installs"),
-    ("POST", r"/api/storage/(check|move)", "pc", "storage moves"),
+    ("GET", r"/api/library/(summary|covers|speech|songs|voices|training)", "phone", "the library", "yes"),
+    ("GET", r"/api/library/covers/zip", "phone", "download covers", "yes"),
+    ("POST", rf"/api/library/(covers|speech)/{_ID}/(rename|keep|unkeep)", "phone", "rename / keep", "yes"),
+    ("DELETE", rf"/api/library/(covers|speech|songs)/{_ID}", "pc", "delete a cover, a speech or a song (the PC's: nothing brings it back)", "trash"),
+    ("POST", rf"/api/library/voices/{_ID}/display", "phone", "a voice's display name", "yes"),
+    ("POST", rf"/api/library/voices/{_ID}/rename", "pc", "Rename folder (Deep Cover)", "owner"),
+    ("GET", rf"/api/library/voices/{_ID}/export", "pc", "Export .zip (Deep Cover)", "owner"),
+    ("GET", rf"/api/library/voices/{_ID}/pack", "pc", "a voice pack's export form", "owner"),
+    ("POST", rf"/api/library/voices/{_ID}/pack", "pc", "Export as a voice pack (.ucvoice)", "owner"),
+    ("DELETE", rf"/api/library/voices/{_ID}/cadence", "pc", "Delete cadence (Deep Cover)", "trash"),
+    ("GET", r"/api/library/cleanup", "pc", "Storage: what Clean up would remove", "owner"),
+    ("POST", r"/api/library/cleanup", "pc", "Storage: Clean up", "trash"),
+    ("GET", r"/api/library/aside", "pc", "Storage: voices set aside", "owner"),
+    ("DELETE", r"/api/library/aside/[a-z0-9-]+", "pc", "delete a set-aside voice (the page asks twice)", "trash"),
+    ("POST", r"/api/library/aside/[a-z0-9-]+/restore", "phone", "bring a removed voice back", "yes"),
+    ("GET", r"/api/library/smaller", "pc", "Make smaller: what each voice and project would save", "owner"),
+    ("POST", r"/api/library/smaller/(start|keep|undo)", "pc", "Make smaller, Keep, Undo", "trash"),
+    ("POST", rf"/api/library/voices/{_ID}/full-index", "pc", "a new voice's full index back (Deep Cover)", "owner"),
+    ("POST", r"/api/library/tools/ytdlp-(update|auto)", "pc", "the YouTube downloader's update and its switch", "never"),
+    ("GET", r"/api/addons|/api/storage", "phone", "the Add-ons and Storage rooms (reading)", "yes"),
+    ("POST", rf"/api/addons/{_ID}/(install|remove|use)", "pc", "add-on installs", "owner"),
+    ("POST", r"/api/storage/(check|move)", "pc", "storage moves", "never"),
     # the Doctor
-    ("GET", r"/api/doctor", "phone", "the System room's checks"),
-    ("POST", r"/api/doctor/full", "phone", "Check everything"),
-    ("POST", r"/api/doctor/fix/.+", "pc", "the Doctor's Fixes"),
-    ("GET", r"/api/doctor/bundle|/api/doctor/bundle\.zip", "pc", "the diagnostics file"),
-    ("POST", r"/api/doctor/open-logs", "pc", "opens the logs folder on the PC"),
-    ("GET", r"/api/vault", "phone", "the vault's state"),
-    ("GET", r"/api/gamepause", "phone", "the game pause's question"),
-    ("POST", r"/api/gamepause", "phone", "answer the game pause from the sofa"),
-    ("POST", r"/api/gamepause/settings", "pc", "the game pause's settings"),
-    ("POST", r"/api/lowprofile", "phone", "Low profile from the sofa: half the card, in bursts"),
-    ("POST", r"/api/firstrun", "phone", "the First assignment's tour: its step, skip, done, replay"),
-    ("POST", r"/api/vault/check", "pc", "the vault's folder check"),
-    ("GET", r"/api/vault/contents", "pc", "what the vault holds"),
-    ("POST", r"/api/vault/settings|/api/vault/run|/api/vault/restore", "pc", "the vault: its folder, a run, a restore"),
+    ("GET", r"/api/doctor", "phone", "the System room's checks", "yes"),
+    ("POST", r"/api/doctor/full", "phone", "Check everything", "yes"),
+    ("POST", r"/api/doctor/fix/.+", "pc", "the Doctor's Fixes", "never"),
+    ("GET", r"/api/doctor/bundle|/api/doctor/bundle\.zip", "pc", "the diagnostics file", "owner"),
+    ("POST", r"/api/doctor/open-logs", "pc", "opens the logs folder on the PC", "never"),
+    ("GET", r"/api/vault", "phone", "the vault's state", "yes"),
+    ("GET", r"/api/gamepause", "phone", "the game pause's question", "yes"),
+    ("POST", r"/api/gamepause", "phone", "answer the game pause from the sofa", "yes"),
+    ("POST", r"/api/gamepause/settings", "pc", "the game pause's settings", "owner"),
+    ("POST", r"/api/lowprofile", "phone", "Low profile from the sofa: half the card, in bursts", "yes"),
+    ("POST", r"/api/firstrun", "phone", "the First assignment's tour: its step, skip, done, replay", "yes"),
+    ("POST", r"/api/vault/check", "pc", "the vault's folder check", "never"),
+    ("GET", r"/api/vault/contents", "pc", "what the vault holds", "never"),
+    ("POST", r"/api/vault/settings|/api/vault/restore", "pc", "the vault: its folder, a restore", "never"),
+    ("POST", r"/api/vault/run", "pc", "the vault: a run to the folder already set", "owner"),
     # Themes (phase 14): a phone may read and use them; making, importing and deleting are done on the PC
-    ("GET", r"/api/themes", "phone", "the theme list"),
-    ("GET", rf"/api/themes/{_ID}/(export|theme\.css|preview\.png|fonts/[^/]+)", "phone", "a theme's css, fonts, preview, file"),
-    ("POST", r"/api/themes|/api/themes/import", "pc", "saving or importing a theme"),
-    ("DELETE", rf"/api/themes/{_ID}", "pc", "deleting a theme"),
+    ("GET", r"/api/themes", "phone", "the theme list", "yes"),
+    ("GET", rf"/api/themes/{_ID}/(export|theme\.css|preview\.png|fonts/[^/]+)", "phone", "a theme's css, fonts, preview, file", "yes"),
+    ("POST", r"/api/themes", "pc", "saving a theme", "owner"),
+    ("POST", r"/api/themes/import", "pc", "importing a theme (a file)", "never"),
+    ("DELETE", rf"/api/themes/{_ID}", "pc", "deleting a theme", "trash"),
     # Your phone itself
-    ("GET|POST", r"/api/phone", "pc", "Your phone: its state, the setup's step and sign-in links; the link on or off; Private"),
-    ("POST", r"/api/phone/(pair|pair/cancel|pair/short|allow|refuse|revoke|revoke-all)", "pc", "pairing, Allow / No, Remove"),
-    ("POST", r"/api/phone/forget", "pc", "sign this PC out of Tailscale"),
-    ("POST", r"/api/phone/wait", "open", "the phone that claimed asks for its token with its nonce (at the link only)"),
-    ("POST", r"/api/phone/(move|away)/link", "phone", "a phone paired on the home Wi-Fi before asks for its move to the link"),
-    ("POST", r"/api/phone/(move|away)", "open", "redeem the move code at the link (the code is the credential)"),
-    ("GET", r"/move|/away", "open", "the page that redeems the move code"),
+    ("GET|POST", r"/api/phone", "pc", "Your phone: its state, the setup's step and sign-in links; the link on or off; Private", "never"),
+    ("POST", r"/api/phone/(pair|pair/cancel|pair/short|allow|refuse|revoke|revoke-all)", "pc", "pairing, Allow / No, Remove", "never"),
+    ("POST", r"/api/phone/forget", "pc", "sign this PC out of Tailscale", "never"),
+    ("POST", r"/api/phone/wait", "open", "the phone that claimed asks for its token with its nonce (at the link only)", "never"),
+    ("POST", r"/api/phone/(move|away)/link", "phone", "a phone paired on the home Wi-Fi before asks for its move to the link", "never"),
+    ("POST", r"/api/phone/(move|away)", "open", "redeem the move code at the link (the code is the credential)", "never"),
+    ("GET", r"/move|/away", "open", "the page that redeems the move code", "never"),
+    # Remote itself (the fifth column says what may be done through Remote; these are the PC's for a phone)
+    ("GET", r"/api/remote", "pc", "Remote: its state, the people and their devices", "remote"),
+    ("POST", r"/api/remote", "pc", "Remote on or off", "never"),
+    ("POST", r"/api/remote/(link|unlink)", "pc", "Link to Discord, Unlink", "never"),
+    ("POST", r"/api/remote/rights", "pc", "the owner's full rights from afar (off from anywhere, on at the PC)", "remote"),
+    ("POST", r"/api/remote/device-code", "pc", "Add a device", "remote"),
+    ("POST", r"/api/remote/(remove-device|remove-person|may-add)", "pc", "Remove a device or a person; may add own devices", "remote"),
 ]
-_COMPILED = [(set(m.split("|")), re.compile(rx), pol, what) for m, rx, pol, what in ROUTES]
+REMOTE_RULES = ("yes", "owner", "trash", "remote", "never")
+_COMPILED = [(set(m.split("|")), re.compile(rx), pol, what, afar) for m, rx, pol, what, afar in ROUTES]
 
 
 def policy(method: str, p: str) -> tuple[str, str]:
     """(policy, what) for a request from the network; ("pc", ...) for a route the table doesn't list."""
-    for methods, rx, pol, what in _COMPILED:
+    for methods, rx, pol, what, _ in _COMPILED:
         if method in methods and rx.fullmatch(p):
             return pol, what
     return "pc", "not in the phone's list"
+
+
+def remote_policy(method: str, p: str) -> tuple[str, str, str]:
+    """(remote rule, phone policy, what) for a request through Remote; ("never", "pc", ...) for a route the table
+    doesn't list."""
+    for methods, rx, pol, what, afar in _COMPILED:
+        if method in methods and rx.fullmatch(p):
+            return afar, pol, what
+    return "never", "pc", "not in Remote's list"
 
 
 # ---------------------------------------------------------------- the second listener

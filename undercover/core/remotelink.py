@@ -59,6 +59,19 @@ def frame(kind: int, stream: int, payload: bytes = b"") -> bytes:
     return struct.pack(">BI", kind, stream) + payload
 
 
+def unregister(old: dict):
+    """Unlink: ask the relay to forget this PC's old name ({pcid, secret, profile} from core/remote.unlink). Best
+    effort: the old name is useless without the key that went with it."""
+    try:
+        req = urllib.request.Request(old["profile"]["relay"] + "/unregister",
+                                     data=json.dumps({"pcid": old["pcid"], "secret": old["secret"]}).encode("ascii"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with tls.urlopen(req, timeout=20) as r:
+            r.read(1024)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
 class _Later(Exception):
     """Not now: try again in `seconds`, and say `state` meanwhile."""
     def __init__(self, seconds: float, state: str, text: str = ""):
