@@ -14426,6 +14426,32 @@ def _chrome():
         (c for c in (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe") if Path(c).is_file()), None)
 
 
+@check("the public landing page (remote/web): a strict CSP and no inline script or style, every local file it names is there, fonts with "
+       "their licences, and its one script reaches only api.github.com and writes text, never markup")
+def u_landing_page():
+    web = ROOT / "remote" / "web"
+    html = (web / "index.html").read_text(encoding="utf-8")
+    js = (web / "site.js").read_text(encoding="utf-8")
+    css = (web / "site.css").read_text(encoding="utf-8")
+    csp = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html)
+    assert csp, "no CSP meta"
+    rules = dict(r.strip().split(" ", 1) for r in csp.group(1).split(";") if r.strip())
+    assert rules.get("default-src") == "'none'" and rules.get("script-src") == "'self'" and rules.get("style-src") == "'self'", rules
+    assert rules.get("connect-src") == "https://api.github.com" and rules.get("base-uri") == "'none'", rules
+    assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
+        "inline script, style or handler"
+    local = [u for u in re.findall(r'(?:src|href)="([^"#:]+)"', html)] + re.findall(r'url\("([^":]+)"\)', css)
+    missing = [u for u in local if not (web / u).is_file()]
+    assert local and not missing, missing
+    for face in re.findall(r'url\("fonts/([A-Za-z]+)-', css):
+        assert (web / "fonts" / f"OFL-{face}.txt").is_file(), f"no licence text for {face}"
+    hosts = set(re.findall(r"https://([a-z0-9.-]+)/", js))
+    assert hosts <= {"api.github.com", "github.com"}, hosts   # (github.com: the release links it checks against, never fetched)
+    assert js.count("fetch(") == 1 and "fetch(`https://api.github.com/repos/" in js and "innerHTML" not in js and "insertAdjacentHTML" not in js
+    assert "url !== `${RELEASES}download/${tag}/${asset.name}`" in js   # only the release's own file
+    return f"CSP {len(rules)} rules, {len(local)} local files, {len(set(re.findall(r'fonts/([A-Za-z]+)-', css)))} font families with licences"
+
+
 @check("page scripts all parse and load (headless Chrome on the static page; skipped when there is no Chrome)")
 def u_page_syntax():
     """A script that fails to parse or redeclares a name takes its whole feature with it (P8-1: tutorial.js, two days; a bad regex in app.js
@@ -19379,7 +19405,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac):
         fn()
     if not a.unit_only:
