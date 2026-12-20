@@ -29,10 +29,14 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from . import tls
+
 MAX_HANDSHAKE = 8192
 MAX_MESSAGE = (1 << 20) + 64   # a relay message (1 MiB) and its few bytes of framing
 IO_TIMEOUT = 60.0     # queued bytes that make no progress for this long end the connection
 MAX_QUEUED = 4 << 20  # bytes waiting to go out before send() makes its caller wait
+CONTROL_ROOM = 1024   # past that, this much more for our own pings and close; one that doesn't fit isn't sent
+MAX_FRAGMENTS = 4096  # frames in one message
 _PIECE = 16384        # one write to the socket (a TLS record's worth)
 _TICK = 0.05          # how often a waiting recv() looks at the outbox
 _WOULD_BLOCK = (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)
@@ -61,12 +65,12 @@ class Parser:
     def __init__(self, max_message: int = MAX_MESSAGE, from_client: bool = False):
         self.max, self.from_client = max_message, from_client
         self._buf = bytearray()
-        self._parts: list[bytes] = []
+        self._data = bytearray()   # the message being assembled
         self._kind: int | None = None
-        self._size = 0
+        self._frames = 0
 
     def buffered(self) -> int:
-        return len(self._buf) + self._size
+        return len(self._buf) + len(self._data)
 
     def feed(self, data: bytes) -> list[tuple[int, bytes]]:
         self._buf += data
@@ -86,13 +90,15 @@ class Parser:
                 if self._kind is not None:
                     raise WsError("a new message inside an unfinished one")
                 self._kind = op
-            self._size += len(payload)
-            if self._size > self.max:
+            self._frames += 1
+            if self._frames > MAX_FRAGMENTS:   # (frames that carry nothing, without end)
+                raise WsError("a message in too many fragments")
+            if len(self._data) + len(payload) > self.max:
                 raise WsError("message too large")
-            self._parts.append(payload)
+            self._data += payload
             if fin:
-                out.append((self._kind, b"".join(self._parts)))
-                self._parts, self._kind, self._size = [], None, 0
+                out.append((self._kind, bytes(self._data)))
+                self._data, self._kind, self._frames = bytearray(), None, 0
 
     def _frame(self) -> tuple[bool, int, bytes] | None:
         b = self._buf
@@ -122,7 +128,7 @@ class Parser:
         if op >= 0x8:
             if n > 125 or not fin:
                 raise WsError("a control frame that is too long or fragmented")
-        elif self._size + n > self.max:   # refused on the declared length, before any of it is buffered
+        elif len(self._data) + n > self.max:   # refused on the declared length, before any of it is buffered
             raise WsError("message too large")
         if masked:
             head += 4
@@ -167,12 +173,22 @@ def _loopback(host: str) -> bool:
         return host == "localhost"
 
 
-def _read_handshake(sock) -> tuple[bytes, bytes]:
-    """The answer's head (up to the blank line) and whatever followed it; refused over MAX_HANDSHAKE."""
+def _left(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise WsError("the handshake took too long")
+    return left
+
+
+def _read_handshake(sock, deadline: float | None = None) -> tuple[bytes, bytes]:
+    """The answer's head (up to the blank line) and whatever followed it; refused over MAX_HANDSHAKE, and when the
+    deadline passes however the bytes are spaced."""
     buf = b""
     while b"\r\n\r\n" not in buf:
         if len(buf) > MAX_HANDSHAKE:
             raise WsError("the handshake answer is too long")
+        if deadline is not None:
+            sock.settimeout(_left(deadline))
         chunk = sock.recv(2048)
         if not chunk:
             raise WsError("the connection closed during the handshake")
@@ -222,6 +238,8 @@ class WebSocket:
         self._out: collections.deque[bytes] = collections.deque()   # pieces still to write, in order
         self._queued = 0
         self._moved = time.monotonic()   # when bytes last went out, or the outbox was last empty
+        self._pong: bytes | None = None  # the one pong owed: the answer to the latest ping, sent between whole frames
+        self.heard = time.monotonic()    # when anything last arrived (a pong counts): a caller's dead-connection check
         self.closed = False
         sock.settimeout(0)
         if leftover:
@@ -242,8 +260,13 @@ class WebSocket:
             pass
 
     def _flush(self):
-        """Write what the socket takes now (the lock is held). A piece that wasn't taken is offered again unchanged."""
-        while self._out:
+        """Write what the socket takes now (the lock is held). A piece that wasn't taken is offered again unchanged.
+        The pong owed goes out when the outbox is empty, so it never lands inside another frame."""
+        while self._out or self._pong is not None:
+            if not self._out:
+                self._out.append(self._pong)
+                self._queued += len(self._pong)
+                self._pong = None
             piece = self._out[0]
             try:
                 n = self._sock.send(piece)
@@ -268,12 +291,14 @@ class WebSocket:
                 raise WsError("the connection is closed")
             try:
                 with self._io:
-                    if self._queued <= MAX_QUEUED or op >= 0x8:   # (control frames are small and never wait)
+                    if self._queued <= MAX_QUEUED + (CONTROL_ROOM if op >= 0x8 else 0):
                         self._out.extend(data[i:i + _PIECE] for i in range(0, len(data), _PIECE))
                         self._queued += len(data)
                         self._flush()
                         return
                     self._flush()
+                    if op >= 0x8:   # (a control frame never waits: with the outbox this full it isn't sent, and the
+                        return      # stall guard above ends the connection if nothing moves)
             except (OSError, ValueError) as e:   # (ValueError: the socket was closed under us)
                 self._drop()
                 raise WsError(f"send failed: {e}") from e
@@ -328,8 +353,14 @@ class WebSocket:
                     except UnicodeDecodeError as e:
                         self._drop()
                         raise WsError("text that isn't UTF-8") from e
-                if op == PING:
-                    self._send(PONG, payload)
+                if op == PING:   # only the latest ping is owed an answer: a flood of them queues one frame
+                    try:
+                        with self._io:
+                            self._pong = frame(PONG, payload)
+                            self._flush()
+                    except (OSError, ValueError) as e:
+                        self._drop()
+                        raise WsError(f"send failed: {e}") from e
                 elif op == CLOSE:
                     code = struct.unpack(">H", payload[:2])[0] if len(payload) >= 2 else 1005
                     reason = payload[2:].decode("utf-8", "replace")
@@ -359,7 +390,10 @@ class WebSocket:
                     self._flush()
                     waiting = bool(self._out)
                     try:
-                        return self._sock.recv(65536)
+                        data = self._sock.recv(65536)
+                        if data:
+                            self.heard = time.monotonic()
+                        return data
                     except _WOULD_BLOCK:
                         pass
                 left = None if deadline is None else deadline - time.monotonic()
@@ -398,6 +432,7 @@ def connect(url: str, protocols: list[str] | None = None, headers: dict[str, str
     for name, value in list((headers or {}).items()) + [("Sec-WebSocket-Protocol", p) for p in protocols]:
         if any(c in name + value for c in "\r\n\x00"):
             raise WsError("a header with a line break")
+    deadline = time.monotonic() + timeout   # one deadline for the whole opening: connecting, TLS, the upgrade's answer
     try:
         raw = socket.create_connection((host, port), timeout=timeout)
     except OSError as e:
@@ -405,7 +440,8 @@ def connect(url: str, protocols: list[str] | None = None, headers: dict[str, str
     sock = raw
     try:
         if u.scheme == "wss":
-            ctx = context or ssl.create_default_context()
+            ctx = context or tls.context()   # the system's roots plus certifi's, verified, as every fetch of the app's
+            raw.settimeout(_left(deadline))   # (the TLS handshake as a whole has what is left)
             sock = ctx.wrap_socket(raw, server_hostname=host)
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
@@ -415,8 +451,9 @@ def connect(url: str, protocols: list[str] | None = None, headers: dict[str, str
         if protocols:
             lines.append("Sec-WebSocket-Protocol: " + ", ".join(protocols))
         lines += [f"{k}: {v}" for k, v in (headers or {}).items()]
+        sock.settimeout(_left(deadline))
         sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("iso-8859-1"))
-        head, rest = _read_handshake(sock)
+        head, rest = _read_handshake(sock, deadline)
         proto = check_handshake(head, key, protocols)
         return WebSocket(sock, max_message, rest, proto)
     except (OSError, ssl.SSLError) as e:

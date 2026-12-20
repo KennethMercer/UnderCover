@@ -43,7 +43,8 @@ STORED = {".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".zip", ".npz", ".pn
           ".xz", ".7z"}
 CODEC = {}             # extension -> "lzma" / "zlib" (measured: set from the trial); anything else not STORED: "lzma"
 LZMA_PRESET = 6
-SECRETS = {"phone.json"}   # device tokens: never in the vault (after a restore, phones pair again)
+SECRETS = {"phone.json", "remote.json"}   # device tokens, and Remote's key and relay secret: never in the vault (after a
+#                                            restore, phones pair again and the PC is linked again)
 CHUNK = 1 << 20
 FLAC_MAX = 64 << 20     # bigger WAVs (raw sources in "Everything") stream through lzma instead of FLAC in memory
 _RUN_LOCK = threading.Lock()   # one run at a time: a run's prune must never see another run's fresh, unnamed objects
