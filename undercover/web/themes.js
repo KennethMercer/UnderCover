@@ -340,7 +340,14 @@ async function saveMaker(share) {
     await loadThemes();
     applyThemeEntry(TH.list.find(x => x.id === t.id) || t);
     renderThemes();
-    if (share) location.href = `/api/themes/${encodeURIComponent(t.id)}/export`;   // the browser saves Name.uctheme
+    if (share) {   // the browser saves Name.uctheme; a download link, not a navigation, so Remote's sealed frame can catch it
+      const a = document.createElement("a");
+      a.href = `/api/themes/${encodeURIComponent(t.id)}/export`;
+      a.download = "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
     else showError(`${t.name} is saved and in use. Export it any time to send it to a friend.`, "Theme saved", null, true);
   } catch (err) { btn.disabled = false; showError(err.message, "Couldn't save the theme"); }
 }
