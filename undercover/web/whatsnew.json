@@ -2,6 +2,16 @@
   "about": "What's new: newest first. Whoever merges a change the user will notice adds one entry at the top: a new id, the date, a short title, 1 to 4 plain lines. The page shows the entries newer than the last one this browser saw (whatsnew.js); SafeHouse's System room lists them all.",
   "entries": [
     {
+      "id": "2026-12-20-v122",
+      "date": "2026-12-20",
+      "title": "UnderCover 1.2.2",
+      "lines": [
+        "Case File's headings, text and numbers are drawn in the fonts it was designed with. They had quietly fallen back to Windows' own fonts.",
+        "The WinAmp skin's display uses its real pixel font, a little larger so it stays easy to read.",
+        "Downloads from GitHub work again on PCs whose Windows doesn't yet trust GitHub's new certificate."
+      ]
+    },
+    {
       "id": "2026-12-20-v121",
       "date": "2026-12-20",
       "title": "UnderCover 1.2.1",
