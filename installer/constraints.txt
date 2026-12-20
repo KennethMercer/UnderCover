@@ -58,3 +58,7 @@ annotated-doc==0.0.5
 # certifi's roots back the system's for the app's own HTTPS fetches (undercover/core/tls.py): held to the bundle the
 # requirements pin, so an install by hand can't move it
 certifi==2026.7.22
+
+# UnderCover Remote (2026-12-20): X25519, AES-GCM, HMAC and Ed25519 for the PC's end of the tunnel (core/noise.py).
+# Wheels only (cp311-abi3, win_amd64 and manylinux_2_28_x86_64); its one dependency, cffi, is pinned in common.txt.
+cryptography==51.0.1
