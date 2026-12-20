@@ -5682,17 +5682,31 @@ def u_tls_roots():
     finally:
         sys.modules["certifi"] = real
         tls.context.cache_clear()
-    # every urllib fetch: through tls, or a plain http:// call to this PC's own server
-    local = {"undercover/core/doctor.py", "undercover/core/trayicon.py", "undercover/ytdlp.py", "undercover/core/tls.py"}
-    for f in sorted([*(ROOT / "undercover").rglob("*.py"), *(ROOT / "installer").glob("*.py")]):
+    # every urllib fetch: through tls, or a plain http:// call to this PC's own server (or a sandbox's). Any way of
+    # opening one counts: urllib.request.urlopen, urlopen imported by name, an opener, http.client's connections (CI's
+    # review of tlsroots)
+    local = {"undercover/core/doctor.py", "undercover/core/trayicon.py", "undercover/ytdlp.py", "undercover/core/tls.py",
+             "scripts/make_demo_voice.py"}   # (make_demo_voice: its uploads to its own sandbox server)
+    opens = re.compile(r"urllib\.request\.urlopen\(|(?<![\w.])(?<!def )urlopen\(|import[^\n]*\burlopen\b|HTTPS?Connection\(|"
+                       r"\bhttp\.client\b|\bbuild_opener\(")
+    for probe, hit in (("urllib.request.urlopen(u)", True), ("from urllib.request import urlopen", True), ("urlopen(u)", True),
+                       ("http.client.HTTPSConnection(h)", True), ("urllib.request.build_opener()", True), ("tls.urlopen(u)", False),
+                       ("def urlopen(self, req):", False), ("super().urlopen(req)", False), ("TLS.urlopen(u)", False)):
+        assert bool(opens.search(probe)) is hit, probe
+    known = ("urllib.request.build_opener(urllib.request.ProxyHandler({}))",)   # (server.py: to 127.0.0.1, never a proxy)
+    for f in sorted([*(ROOT / "undercover").rglob("*.py"), *(ROOT / "installer").glob("*.py"), *(ROOT / "scripts").glob("*.py")]):
         rel = f.relative_to(ROOT).as_posix()
         src = f.read_text(encoding="utf-8")
-        if "urllib.request.urlopen(" in src and rel not in local:
-            raise AssertionError(f"{rel} opens a URL without the app's TLS context")
+        if rel not in local:
+            for line in src.splitlines():
+                m = opens.search(line)
+                if m and not any(k in line for k in known):
+                    raise AssertionError(f"{rel} opens a URL without the app's TLS context: {line.strip()}")
         if rel in local and rel != "undercover/core/tls.py":
             for line in src.splitlines():
                 if "urllib.request.urlopen(" in line or "urllib.request.Request(" in line:
                     assert "https://" not in line, (rel, line)
+    assert "tls.urlopen(GUTENBERG" in (ROOT / "scripts" / "make_demo_voice.py").read_text(encoding="utf-8"), "the demo voice's book, fetched without the app's TLS"
     for name in ("downloads", "pin_hashes"):   # the build scripts: the same file, by its path
         spec = importlib.util.spec_from_file_location(f"uc_inst_{name}", ROOT / "installer" / f"{name}.py")
         mod = importlib.util.module_from_spec(spec)
