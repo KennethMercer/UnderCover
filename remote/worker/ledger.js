@@ -133,6 +133,7 @@ export class Ledger {
     const row = await this.storage.get("pc:" + pcid);
     if (!row || !(sub ? row.sub === sub : same(row.hash, hash))) return sub ? { ok: false, why: "unknown" } : this.wrong(d);
     await this.storage.delete("pc:" + pcid);
+    d.total++;   // the door tells that PC's Relay to close: one more request
     const mine = ((await this.storage.get("sub:" + row.sub)) || []).filter(p => p !== pcid);
     if (mine.length) await this.storage.put("sub:" + row.sub, mine); else await this.storage.delete("sub:" + row.sub);
     return { ok: true };

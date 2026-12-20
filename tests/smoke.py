@@ -19394,8 +19394,21 @@ def u_noise():
     assert refused(tb.open, ta.seal(b"one")[:10]) and refused(ta.seal, b"x" * (noise.MAX_MSG - noise.TAG + 1))   # cut; too large
     ta, tb = session()
     assert refused(ta.open, ta.seal(b"mine"))   # a direction's key doesn't open its own messages
+    # threads sharing one session: every message gets a nonce of its own (the same words never seal to the same bytes)
+    import threading
+    ta, tb = session()
+    sealed: list[bytes] = []
+    def many():
+        for _ in range(300):
+            sealed.append(ta.seal(b"the same words" * 400))
+    threads = [threading.Thread(target=many) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(set(sealed)) == 2400 and ta._send.n == 2400, (len(set(sealed)), ta._send.n)
     assert noise.hkdf(b"\x00" * 32, b"", 3)[2] != noise.hkdf(b"\x00" * 32, b"", 2)[1] and noise.prologue("ab") == b"undercover-remote/1ab"
-    return "cacophony IK vector, 6 messages; cross-vectors match; 12 refusals"
+    return "cacophony IK vector, 6 messages; cross-vectors match; 12 refusals; 8 threads, 2,400 messages, no nonce twice"
 
 
 @check("Remote, the relay's framing (core/relaywire.py): batches of length-prefixed Noise messages pack and unpack; a batch never exceeds one 1 MiB relay message; cut-off, empty, zero-length and oversized input is refused; the session number in front of the PC's messages")
@@ -19436,10 +19449,10 @@ def u_relaywire():
 class _FakeWsServer:
     """A stand-in relay for the client's tests: one loopback socket, one connection, a script of what to do with it."""
 
-    def __init__(self, script, answer=None):
+    def __init__(self, script, answer=None, tls=None):
         import socket
         import threading
-        self.script, self.answer = script, answer
+        self.script, self.answer, self.tls = script, answer, tls   # tls: a server-side SSLContext (the stand-in speaks wss)
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(1)
@@ -19454,9 +19467,14 @@ class _FakeWsServer:
         try:
             conn, _ = self.sock.accept()
             conn.settimeout(10)
+            if self.tls is not None:
+                conn = self.tls.wrap_socket(conn, server_side=True)
             head = b""
             while b"\r\n\r\n" not in head:
-                head += conn.recv(4096)
+                more = conn.recv(4096)
+                if not more:
+                    raise ConnectionError("the client left during the handshake")
+                head += more
             lines = head.decode().split("\r\n")
             hdr = {k.lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:] if ln)}
             self.seen.update(request=lines[0], headers=hdr)
@@ -19474,8 +19492,35 @@ class _FakeWsServer:
         finally:
             self.sock.close()
 
-    def url(self, path="/relay/pc/abc"):
-        return f"ws://127.0.0.1:{self.port}{path}"
+    def url(self, path="/relay/pc/abc", host="127.0.0.1"):
+        return f"{'wss' if self.tls is not None else 'ws'}://{host}:{self.port}{path}"
+
+
+def _test_tls(tmp: Path):
+    """A one-hour certificate for 127.0.0.1 in smoke's own scratch folder -> (the stand-in's context, a client context
+    that trusts that certificate and nothing else)."""
+    import datetime
+    import ipaddress
+    import ssl
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "undercover smoke stand-in")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5)).not_valid_after(now + datetime.timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .sign(key, hashes.SHA256()))
+    (tmp / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (tmp / "key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(str(tmp / "cert.pem"), str(tmp / "key.pem"))
+    return server, ssl.create_default_context(cafile=str(tmp / "cert.pem"))
 
 
 @check("Remote, the WebSocket client (core/wsclient.py): a 1 MiB message there and back through a stand-in server on loopback, text, pings answered, the server's close; refused: a wrong accept value, a subprotocol not offered, no 101, a long handshake answer, a masked frame, reserved bits, a message over the cap (on its declared length), ws:// to anything but this machine; the frame parser fed 4,000 random and mutated inputs only ever says WsError and never buffers past the cap")
@@ -19566,6 +19611,58 @@ def u_wsclient():
         pass
     conn.close()
     s.thread.join(10)
+    # One thread waiting in recv with a short timeout while another sends big messages: neither holds the other up, and
+    # every echo comes back whole and in order. Plain, then over TLS (the real relay's way) with a certificate made here.
+    import tempfile
+    import threading
+
+    def both_ways(s, **kw):
+        conn = ws.connect(s.url(), **kw)
+        back, stop = [], threading.Event()
+
+        def reader():
+            while not stop.is_set():
+                try:
+                    back.append(conn.recv(timeout=0.01))
+                except TimeoutError:
+                    continue
+                except ws.WsError:
+                    return
+        rt = threading.Thread(target=reader, daemon=True)
+        rt.start()
+        sent = [rng.randbytes(1 << 19) for _ in range(6)]
+        for blob in sent:
+            conn.send(blob)
+        t_end = time.time() + 30
+        while len(back) < len(sent) and time.time() < t_end:
+            time.sleep(0.02)
+        stop.set()
+        rt.join(5)
+        assert back == sent, (len(back), [len(x) for x in back])
+        assert conn._queued == 0 and not conn._out
+        conn.close()
+        s.thread.join(10)
+        assert s.error is None, s.error
+
+    both_ways(_FakeWsServer(echo))
+    with tempfile.TemporaryDirectory(prefix="uc-smoke-tls-") as tmp:   # smoke's own scratch folder
+        server_ctx, client_ctx = _test_tls(Path(tmp))
+        both_ways(_FakeWsServer(echo, tls=server_ctx), context=client_ctx)
+        s = _FakeWsServer(echo, tls=server_ctx)   # one thread, a 1 MiB message there and back, the close
+        conn = ws.connect(s.url(), protocols=["undercover.v1"], context=client_ctx)
+        conn.send(big)
+        assert conn.recv(timeout=20) == big
+        conn.close()
+        s.thread.join(10)
+        assert s.error is None and s.seen["got"][-1][0] == ws.CLOSE, (s.error, s.seen.get("got"))
+        for kw, host in (({}, "127.0.0.1"), ({"context": client_ctx}, "localhost")):   # a certificate nobody vouches for; one for another name
+            s = _FakeWsServer(echo, tls=server_ctx)
+            try:
+                ws.connect(s.url(host=host), timeout=10, **kw)
+                raise AssertionError(f"TLS accepted: {kw or 'the default trust store'} / {host}")
+            except ws.WsError as e:
+                assert "handshake failed" in str(e) and "CERTIFICATE_VERIFY_FAILED" in str(e), e
+            s.thread.join(10)
     for bad in ("ws://192.0.2.1/x", "ws://example.com/x", "http://127.0.0.1/x", "wss://user:pw@example.com/x", "wss:///x"):
         try:
             ws.connect(bad, timeout=1)
@@ -19602,7 +19699,7 @@ def u_wsclient():
         except ws.WsError:
             errors += 1
     assert errors > 500 and whole > 500, (errors, whole)
-    return f"1 MiB echo; 16 refusals; parser: 4,000 inputs, {errors} refused, {whole} messages read"
+    return f"1 MiB echo; 16 refusals; a reader and a sender at once, plain and over TLS; an untrusted certificate and a wrong name refused; parser: 4,000 inputs, {errors} refused, {whole} messages read"
 
 
 @check("Remote, the browser's end and the relay (remote/tests): Noise IK and the framing match the Python end's vectors; the relay's limits hold")

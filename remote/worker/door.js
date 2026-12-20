@@ -145,7 +145,12 @@ async function post(request, env, path, ip, now) {
       const pass = await sign(key, "uc-pc", { pcid: b.pcid, sub: got.sub, h: hash, exp: Math.floor(now / 1000) + PASS_DAYS * 86400 });
       return reply(200, { ticket: await pcTicket(got.sub, hash), pass });
     }
-    if (path === "/relay/unregister") { const got = await ledger(env, { op: "unregister", pcid: b.pcid, hash }); return got.ok ? reply(200, { ok: true }) : refusal(got); }
+    if (path === "/relay/unregister") {
+      const got = await ledger(env, { op: "unregister", pcid: b.pcid, hash });
+      if (!got.ok) return refusal(got);
+      await kick(env, b.pcid);
+      return reply(200, { ok: true });
+    }
     return reply(404, BAD);
   }
 
@@ -167,7 +172,14 @@ async function post(request, env, path, ip, now) {
   const no = closed(now, "resting", "sub:" + who.sub);
   if (no) return refusal(no);
   const got = await ledger(env, ask, who.sub);
-  return got.ok ? reply(200, { ok: true }) : refusal(got);
+  if (!got.ok) return refusal(got);
+  if (ask.op === "unregister") await kick(env, b.pcid);
+  return reply(200, { ok: true });
+}
+
+// A PC that was just unlinked: its Relay closes its connection and its sessions (the Ledger counted this request).
+async function kick(env, pcid) {
+  try { await env.RELAY.get(env.RELAY.idFromName(pcid)).fetch("https://relay/", { method: "POST", headers: { "X-UC-Role": "kick" } }); } catch { /* its next connection is refused anyway */ }
 }
 
 async function connect(request, env, path, ip, now) {

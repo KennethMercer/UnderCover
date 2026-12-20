@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import threading
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -218,30 +219,36 @@ class Handshake:
 
 class Transport:
     """The session after the handshake: AES-256-GCM, a counter per direction, empty associated data. Any failure ends it
-    (a dropped, replayed or reordered message can't be read, and the caller closes the session)."""
+    (a dropped, replayed or reordered message can't be read, and the caller closes the session).
+
+    Threads may share one Transport: each direction takes its counter under a lock, so no two messages are ever sealed
+    under one nonce. The order messages go on the wire is still the caller's to keep (seal and send as one step)."""
 
     def __init__(self, send: CipherState, recv: CipherState):
         self._send, self._recv, self.dead = send, recv, False
+        self._out, self._in = threading.Lock(), threading.Lock()
 
     def seal(self, plaintext: bytes) -> bytes:
         if self.dead:
             raise NoiseError("the session has ended")
         if len(plaintext) > MAX_MSG - TAG:
             raise NoiseError("message too large")
-        return self._send.encrypt(b"", plaintext)
+        with self._out:
+            return self._send.encrypt(b"", plaintext)
 
     def open(self, ciphertext: bytes) -> bytes:
-        if self.dead:
-            raise NoiseError("the session has ended")
-        try:
-            if len(ciphertext) > MAX_MSG or len(ciphertext) < TAG:
-                raise NoiseError("a message of the wrong size")
-            return self._recv.decrypt(b"", ciphertext)
-        except NoiseError:
-            self.dead = True
-            raise
+        with self._in:
+            if self.dead:
+                raise NoiseError("the session has ended")
+            try:
+                if len(ciphertext) > MAX_MSG or len(ciphertext) < TAG:
+                    raise NoiseError("a message of the wrong size")
+                return self._recv.decrypt(b"", ciphertext)
+            except NoiseError:
+                self.dead = True
+                raise
 
 
 def prologue(pcid: str) -> bytes:
-    """R7: the version and the PC, bound into every handshake."""
+    """The version and the PC, bound into every handshake (the maintainers' notes, Remote)."""
     return b"undercover-remote/1" + pcid.encode("ascii")

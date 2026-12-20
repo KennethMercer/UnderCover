@@ -866,18 +866,21 @@ Discord, through a relay that can't read what passes. What exists so far is the 
 - **The sealed channel** is Noise_IK_25519_AESGCM_SHA256, written from the specification on both ends:
   `core/noise.py` (the PC, on `cryptography`'s X25519, AES-GCM and HMAC) and `remote/web/noise.js` (the browser, on
   WebCrypto, with a device key that can't be exported). The prologue binds a session to one PC. A session ends on any
-  message that fails to open; nothing is retried. Both ends are checked against a published vector and against each
-  other's bytes (`tests/noise_cross.json`).
+  message that fails to open; nothing is retried. A session may be used by several callers at once (threads on the PC,
+  calls in flight in the browser): each message takes its nonce before anything else happens, so none is used twice.
+  Both ends are checked against a published vector and against each other's bytes (`tests/noise_cross.json`).
 - **The relay's framing** (`core/relaywire.py`, `remote/web/wire.js`): a WebSocket message of at most 1 MiB holds a
   batch of length-prefixed Noise messages; on the PC's connection a session number comes first.
 - **The PC's WebSocket client** (`core/wsclient.py`) is standard-library only: `wss://` with certificate checks
   (`ws://` to loopback only, for the tests), bounded handshake and message sizes, refusal on the declared length.
+  After the handshake its socket never blocks: any thread may send (what the socket won't take yet waits in an outbox),
+  one thread reads, and the reader pushes the outbox along.
 - **The relay** (`remote/worker/`) is a Cloudflare Worker with two Durable Object classes. `Relay` (one per PC) holds
   the PC's connection and its visitors' and passes sealed bytes by session number; what it must remember lives on the
-  sockets, so it sleeps between messages. `Ledger` (one for the whole relay) keeps the day's budget and the registered
+  sockets, so it sleeps between messages (what a PC paid for and didn't use is kept for its next connection). `Ledger` (one for the whole relay) keeps the day's budget and the registered
   PCs. `door.js` checks every request first: a Discord login (a Supabase token, verified against the project's public
   keys), a PC's secret or its signed pass, then a one-minute ticket for the WebSocket. Logins, secrets and passes
-  travel only in POST bodies.
+  travel only in POST bodies. Unlinking a PC closes its connection at once.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
   account (as a visitor, or as the owner of a PC) or to one of two small ceilings (connections no PC has vouched for
   yet; wrong tries at a PC's secret). A connection is paid for as it opens; after a PC vouches for a session its

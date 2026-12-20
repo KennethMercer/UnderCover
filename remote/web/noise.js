@@ -57,9 +57,9 @@ export class CipherState {
   async encrypt(ad, p) {
     if (this.k === null) return p;
     if (this.n >= MAX_NONCE) throw new NoiseError("nonce exhausted");
-    const c = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonce(this.n), additionalData: ad, tagLength: 128 }, await this._aes(), p));
-    this.n += 1n;
-    return c;
+    const iv = nonce(this.n);
+    this.n += 1n;   // taken before the first await: two calls in flight never share a nonce
+    return new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv, additionalData: ad, tagLength: 128 }, await this._aes(), p));
   }
   async decrypt(ad, c) {
     if (this.k === null) return c;
@@ -107,7 +107,7 @@ export async function importKey(privRaw, pubRaw) {
   return { priv, pub: new Uint8Array(pubRaw) };
 }
 
-// R7: the version and the PC, bound into every handshake.
+// The version and the PC, bound into every handshake (the maintainers' notes, Remote).
 export function prologue(pcid) { return cat(enc.encode("undercover-remote/1"), enc.encode(pcid)); }
 
 export class Handshake {
@@ -182,14 +182,26 @@ export class Handshake {
 }
 
 // The session after the handshake. Any failure ends it: a dropped, replayed or reordered message can't be read.
+// seal() and open() may be called without waiting for the one before: each direction runs its calls one at a time, in
+// the order they were made, so ciphertexts come out in nonce order and messages are opened in the order given.
 export class Transport {
-  constructor(send, recv) { this.send = send; this.recv = recv; this.dead = false; }
-  async seal(p) {
+  constructor(send, recv) { this.send = send; this.recv = recv; this.dead = false; this._out = Promise.resolve(); this._in = Promise.resolve(); }
+  seal(p) {
+    const run = this._out.then(() => this._seal(p));
+    this._out = run.catch(() => {});
+    return run;
+  }
+  open(c) {
+    const run = this._in.then(() => this._open(c));
+    this._in = run.catch(() => {});
+    return run;
+  }
+  async _seal(p) {
     if (this.dead) throw new NoiseError("the session has ended");
     if (p.length > MAX_MSG - TAG) throw new NoiseError("message too large");
     return this.send.encrypt(new Uint8Array(0), p);
   }
-  async open(c) {
+  async _open(c) {
     if (this.dead) throw new NoiseError("the session has ended");
     try {
       if (c.length > MAX_MSG || c.length < TAG) throw new NoiseError("a message of the wrong size");

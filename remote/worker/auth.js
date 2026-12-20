@@ -2,9 +2,10 @@
 //
 //   - a Supabase access token (ES256), checked against the pinned project's public keys. It arrives only in a POST
 //     body, never in a URL or a header, so no request log holds it; this file never prints one.
-//   - the relay's own short notes, signed with its one key (ENROL_SIGNING_KEY, Ed25519): a ticket (60 seconds, to open
-//     one WebSocket) and an enrolment assertion (5 minutes, for one PC and one device key). Each says which it is
-//     (typ), and one is never accepted as the other.
+//   - the relay's own notes, signed with its one key (ENROL_SIGNING_KEY, Ed25519): a ticket (uc-ticket: 60 seconds,
+//     to connect to one PC from one address), a PC's pass (uc-pc: 30 days, to get tickets without showing its secret
+//     again) and an enrolment assertion (uc-enrol: 5 minutes, for one PC and one device key). Each says which it is
+//     (typ), and one is never accepted as another.
 
 import { ISSUER } from "./config.js";
 
@@ -20,7 +21,8 @@ export function b64u(bytes) {
 
 export function unb64u(text) {
   if (typeof text !== "string" || !/^[A-Za-z0-9_-]*$/.test(text)) throw new AuthError("not base64url");
-  const s = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+  let s;
+  try { s = atob(text.replace(/-/g, "+").replace(/_/g, "/")); } catch { throw new AuthError("not base64url"); }   // (a length atob won't take)
   const out = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
@@ -43,24 +45,28 @@ function parts(jws, maxLength) {
 
 // The project's public keys, kept for an hour; an unknown key id fetches them again, at most once a minute.
 export class Jwks {
-  constructor(load) { this.load = load; this.keys = new Map(); this.at = 0; this.tried = 0; }
+  constructor(load) { this.load = load; this.keys = new Map(); this.at = 0; this.tried = 0; this.loading = null; }
   async key(kid, now) {
     const fresh = () => now - this.at < 3600e3;
     if (fresh() && this.keys.has(kid)) return this.keys.get(kid);
-    if (now - this.tried >= 60e3) {
+    if (!this.loading && now - this.tried >= 60e3) {
       this.tried = now;
-      let doc = null;
-      try { doc = await this.load(); } catch { /* the project can't be reached: the keys we hold stay until their hour is up */ }
-      const keys = new Map();
-      for (const k of (doc && Array.isArray(doc.keys) ? doc.keys : [])) {
-        if (!k || k.kty !== "EC" || k.crv !== "P-256" || typeof k.kid !== "string" || (k.alg && k.alg !== "ES256") || (k.use && k.use !== "sig")) continue;
-        try {
-          keys.set(k.kid, await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: k.x, y: k.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]));
-        } catch { /* a key that doesn't load is a key we don't have */ }
-      }
-      if (keys.size) { this.keys = keys; this.at = now; }
+      this.loading = this.refresh(now).finally(() => { this.loading = null; });
     }
+    if (this.loading) await this.loading;   // one fetch at a time, and whoever arrives meanwhile waits for it
     return fresh() ? this.keys.get(kid) || null : null;
+  }
+  async refresh(now) {
+    let doc = null;
+    try { doc = await this.load(); } catch { /* the project can't be reached: the keys we hold stay until their hour is up */ }
+    const keys = new Map();
+    for (const k of (doc && Array.isArray(doc.keys) ? doc.keys : [])) {
+      if (!k || k.kty !== "EC" || k.crv !== "P-256" || typeof k.kid !== "string" || (k.alg && k.alg !== "ES256") || (k.use && k.use !== "sig")) continue;
+      try {
+        keys.set(k.kid, await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: k.x, y: k.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]));
+      } catch { /* a key that doesn't load is a key we don't have */ }
+    }
+    if (keys.size) { this.keys = keys; this.at = now; }
   }
 }
 

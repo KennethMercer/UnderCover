@@ -1,18 +1,19 @@
 {
-  // UnderCover Remote relay (Ken's project). Must match the worker's name in the Cloudflare dashboard exactly.
+  // UnderCover Remote's relay. Must match the worker's name in the Cloudflare dashboard exactly.
   "name": "undercover-relay",
   "main": "worker.js",
   "compatibility_date": "2026-12-20",
   // Leave plain dashboard variables alone on deploy. One secret, ENROL_SIGNING_KEY (Ed25519 JWK), set in the
-  // dashboard by chendeezy; deploys keep it. Never put keys in this file.
+  // dashboard by the host; deploys keep it. Never put keys in this file.
   "keep_vars": true,
   // Served on the site's subdomain only: undercover.catcave.gg/relay/*. The rest of
   // undercover.catcave.gg is the "undercover" Pages project (catcave-gg/undercover/).
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "undercover.catcave.gg/relay/*", "zone_name": "catcave.gg" }],
-  // Logins and secrets reach this Worker only in POST bodies, which request logs don't record; the code prints
-  // nothing. A ticket in a WebSocket's Sec-WebSocket-Protocol header lasts a minute and opens one connection.
+  // Logins, secrets and passes reach this Worker only in POST bodies, which request logs don't record; the code
+  // prints nothing. A ticket in a WebSocket's Sec-WebSocket-Protocol header lasts a minute, works from one address
+  // for one PC, and every connection it opens is charged.
   "observability": { "enabled": true },
   // Two SQLite-backed Durable Object classes (the Workers Free plan allows only SQLite-backed ones):
   // Relay, one per PC (passes sealed messages), and Ledger, one for the whole relay (the day's budget, the PCs).
@@ -27,7 +28,7 @@
     { "tag": "v1", "new_sqlite_classes": ["Relay"] },
     { "tag": "v2", "new_sqlite_classes": ["Ledger"] }
   ]
-  // Optional, chendeezy's call: a rate-limit binding named CONNECT_LIMIT (keyed by address) is used when present,
+  // Optional, the host's call: a rate-limit binding named CONNECT_LIMIT (keyed by address) is used when present,
   // on top of the Worker's own per-address limit:
   //   "ratelimits": [{ "name": "CONNECT_LIMIT", "namespace_id": "1220", "simple": { "limit": 60, "period": 60 } }]
 }

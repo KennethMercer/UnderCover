@@ -125,7 +125,17 @@ async function noiseRefusals() {
   ok(await refused(async () => tb.open((await ta.seal(enc.encode("one"))).slice(0, 10)), N), "cut");
   ok(await refused(() => ta.seal(new Uint8Array(noise.MAX_MSG - noise.TAG + 1)), N), "too large");
   ok(await refused(async () => ta.open(await ta.seal(enc.encode("mine"))), N), "its own message");
-  return "13 refusals; device keys are non-extractable";
+  // calls made without waiting for the one before: no two share a nonce, and each direction keeps its order
+  [ta, tb] = await session();
+  const same = enc.encode("the same words"), burst = await Promise.all([ta.seal(same), ta.seal(same), ta.seal(same), ta.seal(new Uint8Array(60000)), ta.seal(same)]);
+  eq(new Set(burst.map(hex)).size, 5, "ciphertexts under one nonce");
+  eq((await Promise.all(burst.map(x => tb.open(x)))).map(x => x.length), [14, 14, 14, 60000, 14]);
+  const cs = new noise.CipherState(rand(32)), two = await Promise.all([cs.encrypt(new Uint8Array(0), same), cs.encrypt(new Uint8Array(0), same)]);
+  ok(hex(two[0]) !== hex(two[1]) && cs.n === 2n, "two encryptions in flight shared a nonce");
+  [ta, tb] = await session();
+  const late = ta.seal(new Uint8Array(noise.MAX_MSG)), after = await ta.seal(same);   // a refused call doesn't hold up the next
+  ok(await refused(() => late, N) && (await tb.open(after)).length === 14);
+  return "13 refusals; device keys are non-extractable; calls in flight keep their nonces and their order";
 }
 
 // ---------------------------------------------------------------------------------------------- the relay's framing
@@ -188,6 +198,7 @@ async function loginChecks() {
     "expired": await token({ exp: Math.floor(Date.now() / 1000) - 5 }), "no exp": await token({ exp: undefined }), "anonymous": await token({ is_anonymous: true }),
     "is_anonymous missing": await token({ is_anonymous: undefined }), "an email login": await token({ app_metadata: { provider: "email", providers: ["email"] } }),
     "no sub": await token({ sub: undefined }), "a strange sub": await token({ sub: "../../x" }), "not a token": "abc", "too long": "a".repeat(9000), "a number": 5,
+    "a signature that isn't base64": (await token()).split(".").slice(0, 2).join(".") + ".x",
     "a changed claim": (t => { const p = t.split("."); p[1] = b64uJson({ ...JSON.parse(atob(p[1].replace(/-/g, "+").replace(/_/g, "/"))), sub: "99999999-2222-3333-4444-555555555555" }); return p.join("."); })(await token()),
   };
   for (const [what, t] of Object.entries(bad)) ok(await refused(() => auth.verifyLogin(t, jwks), A), "accepted: " + what);
@@ -195,6 +206,12 @@ async function loginChecks() {
   // the name is a label: control and direction characters go, 40 characters at most, nothing but text
   eq(auth.label({ custom_claims: { global_name: "Ch\u202Een\u0000" }, full_name: "x" }), "Chen");
   eq(auth.label({ full_name: "a".repeat(60) }).length, 40); eq(auth.label({ full_name: 5 }), ""); eq(auth.label(null), "");
+  ok(await refused(() => auth.unb64u("x"), A) && await refused(() => auth.unb64u("a+b"), A) && auth.unb64u("YQ")[0] === 97);
+  // two logins at once while the keys are still being fetched: both wait for the one fetch
+  const slow = await loginKit(), quick = slow.jwks.load;
+  slow.jwks.load = async () => { await new Promise(r => setTimeout(r, 20)); return quick(); };
+  const both = await Promise.all([auth.verifyLogin(await slow.token(), slow.jwks), auth.verifyLogin(await slow.token({ sub: "22222222-2222-3333-4444-555555555555" }), slow.jwks)]);
+  eq([both[0].sub.slice(0, 8), both[1].sub.slice(0, 8), slow.loads()], ["11111111", "22222222", 1]);
   // a project that can't be reached: the keys held stay good for their hour, and no longer
   const kit = await loginKit();
   await auth.verifyLogin(await kit.token(), kit.jwks, Date.now());
@@ -311,7 +328,7 @@ async function ledgerChecks() {
   const bad = [{ op: "connect", role: "c", sub: "x", pcid: PC(1) }, { op: "connect", role: "c", sub: SUB(1), pcid: "x" }, { op: "connect", role: "x", sub: SUB(1), pcid: PC(1) },
     { op: "register", sub: SUB(1), pcid: PC(1), hash: "x" }, { op: "grant", pcid: "../x", owner: SUB(1) }, { op: "grant", pcid: PC(1), owner: "x" }, { op: "unregister", pcid: PC(1) }, { op: "nope" }, {}];
   for (const b of bad) eq((await w.ask(b)).why, "bad");
-  eq(w.day().total, w.calls.length + cfg.PC_COST - 1, "every call is counted, refused or not");
+  eq(w.day().total, w.calls.length + cfg.PC_COST - 1 + 2, "every call is counted, refused or not");   // (+2: each unlinking also has a Relay told)
   eq(w.day().anon, 3);
   // a visitor's connection pays for everything it can cost before the PC vouches for it, and not from the PC's share
   let before = w.day();
@@ -385,14 +402,14 @@ async function relayKit() {
     w, state, n: 0,
     get relay() { return relay; },
     sleep() { relay = new Relay(state, w.env, w.tick); },   // hibernation: a new object, the same sockets
-    async pc() { const who = { role: "pc", pcid: PC(1), sub: SUB(1) }, ws = new Socket("pc"); eq(await relay.admit(who), null); relay.attach(ws, who); return ws; },
+    async pc() { const who = { role: "pc", pcid: PC(1), sub: SUB(1) }, ws = new Socket("pc"); eq(await relay.admit(who), null); await relay.attach(ws, who); return ws; },
     async visitor(sub = SUB(5), ip = "ip1") {   // as the door does it: the Ledger charges the connection, then the Relay is asked
       const who = { role: "c", pcid: PC(1), sub, ip };
       eq((await w.ask({ op: "connect", role: "c", sub, pcid: PC(1) })).ok, true);
       const no = await relay.admit(who);
       if (no) return no;
       const ws = new Socket("c" + (++kit.n));
-      relay.attach(ws, who);
+      await relay.attach(ws, who);
       return ws;
     },
     async vouched(pc, sub = SUB(5), ip = "ip" + Math.random()) {
@@ -525,6 +542,36 @@ async function relayChecks() {
   await k.relay.webSocketMessage(vv, Uint8Array.of(1).buffer);
   eq(vv.closed.code, cfg.CLOSE.resting);   // no answer from the Ledger is a no
 
+  // messages that arrive while the Ledger is being asked wait for that one answer, and keep their order
+  k = await relayKit();
+  pp = await k.pc(); vv = await k.vouched(pp);
+  const answer = k.w.env.LEDGER.get;
+  k.w.env.LEDGER.get = () => ({ fetch: async (u, i) => { await new Promise(r => setTimeout(r, 10)); return answer().fetch(u, i); } });
+  await Promise.all([1, 2, 3, 4, 5].map(n => k.relay.webSocketMessage(vv, Uint8Array.of(n).buffer)));
+  eq([k.grants(), pp.data().map(d => d[4]), pp.a.allow], [1, [1, 2, 3, 4, 5], cfg.BLOCK - 1 - 5]);
+  k.w.env.LEDGER.get = () => ({ fetch: async () => new Response(JSON.stringify({ ok: true, block: "lots" })) });   // an answer that makes no sense is a no
+  const kk = await relayKit(), qp = await kk.pc(), qv = await kk.vouched(qp);
+  kk.w.env.LEDGER.get = k.w.env.LEDGER.get;
+  await kk.relay.webSocketMessage(qv, Uint8Array.of(1).buffer);
+  eq(qv.closed.code, cfg.CLOSE.resting);
+  // what a PC paid for and didn't use, and the vouches it hadn't reported, outlive its connection
+  k = await relayKit();
+  pp = await k.pc(); vv = await k.vouched(pp);
+  await k.relay.webSocketMessage(vv, Uint8Array.of(1).buffer);   // one block bought, one message of it used
+  await k.vouched(pp, SUB(6));   // vouched for, not yet reported
+  eq([pp.a.allow, pp.a.vouched], [cfg.BLOCK - 2, 1]);
+  await k.relay.webSocketClose(pp, 1006);   // the PC drops...
+  eq(k.state.storage.m.get("left"), { allow: cfg.BLOCK - 2, vouched: 1 });
+  k.sleep();
+  const back = await k.pc();   // ...and is back
+  eq([back.a.allow, back.a.vouched, k.state.storage.m.has("left")], [cfg.BLOCK - 2, 1, false]);
+  const again = await k.pc();   // or connects again while the old connection is still up
+  eq([again.a.allow, again.a.vouched, back.closed.code, k.grants()], [cfg.BLOCK - 2, 1, cfg.CLOSE.replaced, 1]);
+  // unlinked: the PC's connection and its sessions end at once, and nothing is kept
+  const guest = await k.vouched(again);
+  const gone = await k.relay.fetch({ headers: new Head({ "X-UC-Role": "kick" }) });
+  eq([gone.status, again.closed.code, guest.closed.code, k.state.storage.m.has("left")], [204, cfg.CLOSE.unknown, cfg.CLOSE.unknown, false]);
+
   // through fetch, as the door calls it: a refusal is a WebSocket answered and closed with a code
   k = await relayKit();
   const from = (role, sub) => ({ headers: new Head({ "X-UC-Role": role, "X-UC-Pcid": PC(1), "X-UC-Sub": sub, "X-UC-IP": "ipZ" }) });
@@ -551,7 +598,7 @@ async function doorChecks() {
   door.forget();
   door.jwks.load = kit.jwks.load; door.jwks.keys = new Map(); door.jwks.at = 0; door.jwks.tried = 0;
   const relayCalls = [];
-  const env = { ...w.env, ENROL_SIGNING_KEY: await signingKit(), RELAY: { idFromName: n => n, get: id => ({ fetch: async (url, init) => { relayCalls.push({ id, url, headers: new Head(Object.fromEntries(init.headers)) }); return new Response("relayed"); } }) } };
+  const env = { ...w.env, ENROL_SIGNING_KEY: await signingKit(), RELAY: { idFromName: n => n, get: id => ({ fetch: async (url, init) => { relayCalls.push({ id, url, headers: new Head(init.headers instanceof Headers ? Object.fromEntries(init.headers) : init.headers) }); return new Response("relayed"); } }) } };
   const key = await auth.signer(env.ENROL_SIGNING_KEY);
   // -> [status, body]; for a WebSocket answered and closed at once: [101, { code, reason }]
   const go = async (r, e = env) => {
@@ -630,6 +677,7 @@ async function doorChecks() {
   eq(await go(ws("/relay/c/" + PC(1), assertion, shell)), no403);
   eq(await go(ws("/relay/pc/" + PC(1), pass)), no403);   // a pass is not a ticket
   eq(await go(req("GET", "/relay/c/" + PC(1), { headers: { ...shell, Upgrade: "websocket", "Sec-WebSocket-Protocol": "undercover.v1" } })), no403);   // no ticket
+  eq(await go(ws("/relay/c/" + PC(1), ticket.split(".").slice(0, 2).join(".") + ".x", shell)), no403);   // a signature that isn't base64
   eq(await go(ws("/relay/pc/" + PC(1), pcTicket, shell)), no403);   // a browser as the PC
   eq([relayCalls.length, w.calls.length], [0, asked]);   // none of that reached a Durable Object
   // ...then the Ledger charges the connection and the Relay is told who it is
@@ -657,7 +705,12 @@ async function doorChecks() {
   // unlinking: the owner's login, or the PC's own secret
   eq(await go(post("/relay/unregister", { token: await kit.token({ sub: SUB(5) }), pcid: PC(1) })), no403);
   eq(await go(post("/relay/unregister", { pcid: PC(1), secret }, null)), no403);   // the old secret
+  eq(relayCalls.length, calls);   // a refused unlinking tells nobody
   eq((await go(post("/relay/unregister", { pcid: PC(1), secret: secret2 }, null)))[0], 200);
+  eq([relayCalls.length, relayCalls.at(-1).id, relayCalls.at(-1).headers.get("X-UC-Role")], [calls + 1, PC(1), "kick"]);   // its Relay closes its connection
+  eq((await go(post("/relay/register", { token, pcid: PC(1), secret_hash: hash })))[0], 200);
+  eq((await go(post("/relay/unregister", { token, pcid: PC(1) })))[0], 200);   // and by the owner's login, the same
+  eq([relayCalls.length, relayCalls.at(-1).headers.get("X-UC-Role")], [calls + 2, "kick"]);
   eq(await go(post("/relay/ticket", { pcid: PC(1), secret: secret2 }, null)), no403);
 
   // addresses: an IPv6 address counts as its /64, for the limits and for the ticket

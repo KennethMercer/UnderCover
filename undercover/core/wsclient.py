@@ -8,21 +8,34 @@ What it refuses, on purpose:
   - a message over the caller's max_message (the declared length is checked before a byte of it is kept);
   - masked frames from the server, reserved bits, unknown opcodes, broken fragmenting, oversized control frames.
 Every refusal is a WsError, and the connection is closed.
+
+Threads: any thread may send(); one thread at a time calls recv(). After the handshake the socket never blocks: a
+send writes what the socket takes at once and leaves the rest in an outbox, which the thread in recv() (or flush())
+pushes out as the socket allows. So a reader is never kept from reading by a send that can't finish yet, a recv()
+timeout changes nothing for senders, and only one thread at a time touches the socket (and its TLS state).
 """
 from __future__ import annotations
 
 import base64
+import collections
 import hashlib
 import ipaddress
 import os
+import select
 import socket
 import ssl
 import struct
 import threading
+import time
 from urllib.parse import urlsplit
 
 MAX_HANDSHAKE = 8192
 MAX_MESSAGE = (1 << 20) + 64   # a relay message (1 MiB) and its few bytes of framing
+IO_TIMEOUT = 60.0     # queued bytes that make no progress for this long end the connection
+MAX_QUEUED = 4 << 20  # bytes waiting to go out before send() makes its caller wait
+_PIECE = 16384        # one write to the socket (a TLS record's worth)
+_TICK = 0.05          # how often a waiting recv() looks at the outbox
+_WOULD_BLOCK = (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)
 _GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 CONT, TEXT, BINARY, CLOSE, PING, PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
@@ -205,8 +218,12 @@ class WebSocket:
         self._sock, self.protocol = sock, protocol
         self._parser = Parser(max_message)
         self._ready: list[tuple[int, bytes]] = []
-        self._send_lock = threading.Lock()
+        self._io = threading.Lock()   # the socket and the outbox; never held across a wait
+        self._out: collections.deque[bytes] = collections.deque()   # pieces still to write, in order
+        self._queued = 0
+        self._moved = time.monotonic()   # when bytes last went out, or the outbox was last empty
         self.closed = False
+        sock.settimeout(0)
         if leftover:
             self._ready = self._take(leftover)
 
@@ -224,18 +241,50 @@ class WebSocket:
         except OSError:
             pass
 
+    def _flush(self):
+        """Write what the socket takes now (the lock is held). A piece that wasn't taken is offered again unchanged."""
+        while self._out:
+            piece = self._out[0]
+            try:
+                n = self._sock.send(piece)
+            except _WOULD_BLOCK:
+                break
+            self._moved = time.monotonic()
+            self._queued -= n
+            if n >= len(piece):
+                self._out.popleft()
+            else:
+                self._out[0] = piece[n:]
+        if not self._out:
+            self._moved = time.monotonic()
+        elif time.monotonic() - self._moved > IO_TIMEOUT:
+            raise OSError("the other end stopped taking data")
+
     def _send(self, op: int, payload: bytes):
-        if self.closed:
-            raise WsError("the connection is closed")
-        try:
-            with self._send_lock:
-                self._sock.sendall(frame(op, payload))
-        except OSError as e:
-            self._drop()
-            raise WsError(f"send failed: {e}") from e
+        data = frame(op, payload)
+        deadline = time.monotonic() + IO_TIMEOUT
+        while True:
+            if self.closed:
+                raise WsError("the connection is closed")
+            try:
+                with self._io:
+                    if self._queued <= MAX_QUEUED or op >= 0x8:   # (control frames are small and never wait)
+                        self._out.extend(data[i:i + _PIECE] for i in range(0, len(data), _PIECE))
+                        self._queued += len(data)
+                        self._flush()
+                        return
+                    self._flush()
+            except (OSError, ValueError) as e:   # (ValueError: the socket was closed under us)
+                self._drop()
+                raise WsError(f"send failed: {e}") from e
+            if time.monotonic() > deadline:
+                self._drop()
+                raise WsError("send failed: the other end stopped taking data")
+            time.sleep(0.005)   # the outbox is full: the caller waits while it drains
 
     def send(self, data: bytes | str):
-        """One message: bytes go as binary, str as text."""
+        """One message: bytes go as binary, str as text. Returns once it is written or queued in order; what's queued
+        goes out from recv() or flush()."""
         if isinstance(data, str):
             self._send(TEXT, data.encode("utf-8"))
         else:
@@ -244,9 +293,30 @@ class WebSocket:
     def ping(self, payload: bytes = b""):
         self._send(PING, payload[:125])
 
+    def flush(self, timeout: float = IO_TIMEOUT) -> bool:
+        """Push out everything queued. True when nothing is left; False when `timeout` passed first."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.closed:
+                raise WsError("the connection is closed")
+            try:
+                with self._io:
+                    self._flush()
+                    if not self._out:
+                        return True
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                select.select([], [self._sock], [], min(left, _TICK))
+            except (OSError, ValueError) as e:
+                self._drop()
+                raise WsError(f"send failed: {e}") from e
+
     def recv(self, timeout: float | None = None) -> bytes | str:
         """The next data message (bytes for binary, str for text). Pings are answered and pongs skipped. Raises
-        WsClosed when the other end closes, TimeoutError after `timeout` seconds of nothing, WsError otherwise."""
+        WsClosed when the other end closes, TimeoutError when no whole message came within `timeout` seconds (what
+        did arrive is kept for the next call), WsError otherwise."""
+        deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             while self._ready:
                 op, payload = self._ready.pop(0)
@@ -265,30 +335,47 @@ class WebSocket:
                     reason = payload[2:].decode("utf-8", "replace")
                     try:
                         self._send(CLOSE, payload[:2])
+                        self.flush(1.0)
                     except WsError:
                         pass
                     self._drop()
                     raise WsClosed(code, reason)
             if self.closed:
                 raise WsError("the connection is closed")
-            try:
-                self._sock.settimeout(timeout)
-                data = self._sock.recv(65536)
-            except (TimeoutError, socket.timeout):
-                raise TimeoutError("nothing arrived in time") from None
-            except OSError as e:
-                self._drop()
-                raise WsError(f"receive failed: {e}") from e
+            data = self._read(deadline)
+            if data is None:
+                raise TimeoutError("nothing arrived in time")
             if not data:
                 self._drop()
                 raise WsError("the connection closed without a close frame")
             self._ready = self._take(data)
+
+    def _read(self, deadline: float | None) -> bytes | None:
+        """Bytes from the socket (b"" at its end), or None when the deadline passes first. Each turn pushes the outbox
+        along, tries a read, then waits outside the lock for the socket (or a moment, for what other threads queue)."""
+        while True:
+            try:
+                with self._io:
+                    self._flush()
+                    waiting = bool(self._out)
+                    try:
+                        return self._sock.recv(65536)
+                    except _WOULD_BLOCK:
+                        pass
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    return None
+                select.select([self._sock], [self._sock] if waiting else [], [], _TICK if left is None else min(left, _TICK))
+            except (OSError, ValueError) as e:
+                self._drop()
+                raise WsError(f"receive failed: {e}") from e
 
     def close(self, code: int = 1000, reason: str = ""):
         if self.closed:
             return
         try:
             self._send(CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:123])
+            self.flush(1.0)
         except WsError:
             pass
         self._drop()
