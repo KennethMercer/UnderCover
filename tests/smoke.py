@@ -5710,11 +5710,12 @@ def u_layout():
     if not files:
         return "not a git checkout: skipped"
     top = sorted({f.split("/")[0] for f in files})
-    assert top == [".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "docs", "installer", "scripts", "tests",
-                   "undercover"], top
+    assert top == [".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "docs", "installer", "remote", "scripts", "tests",
+                   "undercover"], top   # (remote/: UnderCover Remote's browser and relay code, 2026-12)
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
-    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/smoke.py"]   # (installer_e2e: the installer's release check)
+    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
+                                                                  "tests/smoke.py"]   # (installer_e2e: the installer's release check; noise_*: Remote's test vectors)
     assert sorted(f for f in files if f.startswith("scripts/")) == ["scripts/UnderCover.bat", "scripts/check_env.py", "scripts/cover.bat",
                                                                     "scripts/make_demo_voice.py", "scripts/reader_prints.py"]
     for f in ("installer/constraints.txt", "undercover/config.default.toml"):
