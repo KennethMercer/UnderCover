@@ -900,7 +900,8 @@ Node 20+ or Deno is installed.
 
 **The PC's side.** Nothing listens: while Remote is on and the PC is linked (or a Link code is out), the PC keeps one
 outgoing WebSocket to its relay (`core/remotelink.py`), asked for with a one-minute ticket it gets for its secret, then
-for a signed pass so the secret is rarely sent. That request is never redirected. The connection backs off from 1 s to
+for a signed pass so the secret is rarely sent. That request is never redirected. While a first Link code is out the
+PC asks whether it is registered yet: after 15 s, every 10 s to two minutes, then every 30 s. The connection backs off from 1 s to
 60 s, waits until 00:00 UTC when the relay says a share is used up, and hangs up within a second of Remote being
 switched off. A copy run by the tests or a sandbox connects only to a relay on its own machine.
 
@@ -915,7 +916,8 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
   and so does choosing another host before anyone has linked.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
-  is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is, or that it must enrol;
+  is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
+  called, or that it must enrol;
   REQ / BODY / END carry a request (`{m, p, h, n}`: method, path, a few allowed headers, the body's length), RES / BODY /
   END its answer, CANCEL ends either early, and CREDIT grants more body bytes: a stream may send 2 MiB of answer and
   take 1 MiB of upload before the other end grants more, so a slow reader holds memory to that. Sixteen requests at

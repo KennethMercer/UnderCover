@@ -102,6 +102,15 @@ def clean_name(name, fallback: str = "") -> str:
 
 
 # ------------------------------------------------------------------------------------------------ the file
+def pc_name() -> str:
+    """What this PC is called on a visitor's screen: said only to a device that is let in (HELLO)."""
+    import socket
+    try:
+        return clean_name(socket.gethostname(), "UnderCover PC")
+    except OSError:
+        return "UnderCover PC"
+
+
 def state_file() -> Path:
     return Path(config.CONFIG_FILE).with_name("remote.json")
 
@@ -526,7 +535,7 @@ def public() -> dict:
         st = _load()
         now = time.time()
         return {"on": st["on"], "linked": st["owner"] is not None, "full_rights": st["full_rights"],
-                "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]},
+                "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(),
                 "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
                             "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}
                                         for d in p["devices"]]} for p in st["people"]],

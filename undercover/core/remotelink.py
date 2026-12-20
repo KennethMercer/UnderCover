@@ -49,8 +49,10 @@ SESSIONS = 8                   # vouched sessions (the relay's own number)
 FAST_S, FEED_S = 0.02, 0.1     # how long a frame waits for company
 CREDIT_STALL_S = 120.0         # a response the browser stopped taking
 PING_S, QUIET_S = 45.0, 150.0  # keep-alive; nothing heard this long means the connection is dead
-POLL_LINKING = (5.0, 12, 15.0)  # while a Link code is out, the relay is asked whether this PC is registered yet:
-                                # every 5 s for the first 12 tries, then every 15 s (each try counts at the relay)
+POLL_LINKING = (15.0, 10.0, 120.0, 30.0)  # while a Link code is out and nobody is linked, the relay is asked whether this
+#                                           PC is registered yet: first after 15 s (the link has to be opened and
+#                                           signed in to), every 10 s until two minutes, then every 30 s. Each try
+#                                           counts at the relay, per address: about 27 for a code's ten minutes.
 HEADERS_IN = {"content-type": "Content-Type", "range": "Range", "if-none-match": "If-None-Match", "x-filename": "X-Filename", "x-name": "X-Name"}
 METHODS = ("GET", "POST", "DELETE")
 
@@ -298,8 +300,8 @@ class Session:
         self.state = "open"
         d = self.device
         remote.touch(d["id"])
-        self.send(HELLO, 0, json.dumps({"v": 1, "app": self.link.version, "person": d["label"], "device": d["name"], "owner": d["owner"],
-                                        "full": d["full"], "groups": d["groups"]}).encode("utf-8"))
+        self.send(HELLO, 0, json.dumps({"v": 1, "app": self.link.version, "pc": remote.pc_name(), "person": d["label"], "device": d["name"],
+                                        "owner": d["owner"], "full": d["full"], "groups": d["groups"]}).encode("utf-8"))
 
     def _enrol(self, body: bytes):
         try:
@@ -384,6 +386,7 @@ class Link:
         self._due: float | None = None
         self._queued = 0
         self._polls = 0                    # tries since a Link code went out
+        self._poll_t0 = time.monotonic()   # ... and when it did
         self._status = {"state": "off", "text": "", "until": None, "since": time.time()}
 
     # ---- for the app
@@ -403,7 +406,7 @@ class Link:
     def poke(self):
         """Something changed (Remote on or off, a Link code, Unlink): look again now, and a Link code is asked after
         quickly again."""
-        self._polls = 0
+        self._polls, self._poll_t0 = 0, time.monotonic()
         self._wake.set()
 
     def status(self) -> dict:
@@ -528,7 +531,11 @@ class Link:
                 if e.code == 503:
                     until = why.get("until")
                     secs = (until / 1000 - time.time()) if isinstance(until, (int, float)) else 600.0
-                    raise _Later(min(max(secs, 60.0), 86400.0), "resting", "The relay is resting until 00:00 UTC.") from None
+                    secs = min(max(secs, 60.0), 86400.0)
+                    if why.get("error") == "slow":   # too many tries from this address: nothing is asked until then
+                        at = time.strftime("%H:%M", time.localtime(time.time() + secs))
+                        raise _Later(secs, "resting", f"The relay has had too many tries from this network. Trying again after {at}.") from None
+                    raise _Later(secs, "resting", "The relay is resting until 00:00 UTC.") from None
                 if e.code == 429:
                     raise _Later(30.0, "connecting", "The relay asked this PC to slow down.") from None
                 raise OSError(f"the relay answered {e.code}") from None
@@ -543,6 +550,9 @@ class Link:
         from . import noise   # (ImportError here: cryptography isn't installed)
         if not _reachable(prof):
             raise _Later(600.0, "off", "A test copy connects only to a relay on this machine.")
+        if self._polls == 0 and remote.linking() and not remote.linked():   # a first Link: nobody can have opened it yet
+            self._polls = 1
+            raise _Later(POLL_LINKING[0], "linking", "Waiting for the link to be opened.")
         if self._status["state"] not in ("linking", "resting", "unregistered"):   # (asking again says what it said, until answered)
             self._set("connecting")
         ticket = self._ticket(ident, prof)
@@ -618,8 +628,8 @@ class Link:
         """The relay doesn't know this PC. With a Link code out that's expected: the owner hasn't opened the link yet."""
         if remote.linking():
             self._polls += 1
-            fast, tries, slow = POLL_LINKING
-            return _Later(fast if self._polls <= tries else slow, "linking", "Waiting for the link to be opened.")
+            _, fast, until, slow = POLL_LINKING
+            return _Later(fast if time.monotonic() - self._poll_t0 < until else slow, "linking", "Waiting for the link to be opened.")
         return _Later(600.0, "unregistered", "The relay doesn't know this PC any more. Link it again at the PC.")
 
     def _relay_note(self, text: str, key, prologue: bytes):

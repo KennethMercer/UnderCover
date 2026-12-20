@@ -20374,7 +20374,7 @@ def u_remote_link():
         remote.forget_cache()
         link = L.Link(serve, lambda kind, info: heard.append((kind, info)), "9.9.9")
         try:
-            L.POLL_LINKING, L.HANDSHAKE_S = (0.1, 12, 0.3), 1.0
+            L.POLL_LINKING, L.HANDSHAKE_S = (0.3, 0.1, 5.0, 0.3), 1.0
             # the default host is on the internet: a copy run by the tests never asks it anything
             from undercover.core import tls
             asked_out, real_open = [], tls.urlopen_direct
@@ -20394,7 +20394,10 @@ def u_remote_link():
             remote.set_enabled(True)
             link.start()
             link.poke()   # (as Link does at the PC)
-            # not registered yet: it asks (with its secret, in a POST body), is refused, and asks again
+            # not registered yet: nothing is asked at once (nobody can have opened the link), then it asks (with its
+            # secret, in a POST body), is refused, and asks again
+            time.sleep(0.15)
+            assert not relay.posts and link.status()["state"] == "linking", "asked the relay the moment the Link code was made"
             relay.wait(lambda: len(relay.posts) >= 3, 10, "the PC asking whether it is registered")
             link._polls = 99
             link.poke()   # (as a new Link code does: asked after quickly again)
@@ -20413,7 +20416,8 @@ def u_remote_link():
             kind, sid, payload = b1.enrol(parts["code"], _remote_proof(sign, parts["pcid"], b1.public, SUB))
             hello = json.loads(payload)
             relay.saw("auth", 1)
-            assert kind == L.HELLO and hello == {"v": 1, "app": "9.9.9", "person": "Test Owner", "device": "Test phone", "owner": True, "full": True, "groups": []}, hello
+            assert kind == L.HELLO and hello == {"v": 1, "app": "9.9.9", "pc": remote.pc_name(), "person": "Test Owner", "device": "Test phone",
+                                                 "owner": True, "full": True, "groups": []} and 0 < len(hello["pc"]) <= 40, hello
             assert heard and heard[0][0] == "enrolled" and heard[0][1]["new_owner"] and remote.linked()
             me = remote.lookup(b1.public)["id"]
             # requests and answers
@@ -20550,6 +20554,12 @@ def u_remote_link():
             relay.refuse = (503, {"error": "resting", "until": (time.time() + 3600) * 1000})
             link.poke()   # (looked at again: it asks, and is told the same in the ticket's answer)
             wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700, 10, 0.05, "resting, from the ticket")
+            relay.refuse = (503, {"error": "slow", "until": (time.time() + 1800) * 1000})   # too many tries from this address
+            link.poke()
+            wait_for(lambda: "too many tries" in link.status()["text"] and 1500 < link.status()["until"] - time.time() < 1900, 10, 0.05, "slowed, from the ticket")
+            asked_n = len(relay.posts)
+            time.sleep(0.6)
+            assert len(relay.posts) == asked_n, "asked again before the relay's time"
             # a redirect is not followed (the request carries the pass or the secret, and its answer is trusted)
             relay.refuse, relay.redirect, posts = None, True, len(relay.posts)
             link.poke()
@@ -20781,14 +20791,14 @@ def a_remote():
         got = api("/api/remote/link", {})
         parts = _link_parts(got["url"])
         assert got["on"] and got["qr"].startswith("<svg") and parts["site"] == relay.base and got["codes"] == [{"kind": "link", "until": got["until"]}]
-        relay.wait(lambda: relay.posts, 20, "the sandbox asking the relay")
-        relay.registered[parts["pcid"]] = parts["secret_hash"]
-        relay.wait(lambda: relay.pc is not None, 30, "the sandbox's connection")
+        assert api("/api/remote")["link"]["state"] == "linking" and not relay.posts, "the sandbox asked the relay the moment the Link code was made"
+        relay.registered[parts["pcid"]] = parts["secret_hash"]   # (the owner's shell registers it; the PC first asks 15 s after Link)
+        relay.wait(lambda: relay.pc is not None, 45, "the sandbox's connection")
         b = _FakeBrowser(relay, 1, parts["pcid"], parts["public"])
         assert json.loads(b.open()[2]) == {"v": 1, "enrol": True}
         kind, _, payload = b.enrol(parts["code"], _remote_proof(sign, parts["pcid"], b.public, SUB, "The Owner"))
         hello = json.loads(payload)
-        assert kind == L.HELLO and hello["owner"] and hello["full"] and hello["person"] == "The Owner" and hello["app"], hello
+        assert kind == L.HELLO and hello["owner"] and hello["full"] and hello["person"] == "The Owner" and hello["app"] and hello["pc"], hello
         relay.saw("auth", 1)
         # the real routes, through the session
         status, headers, body = b.get("/api/status")
