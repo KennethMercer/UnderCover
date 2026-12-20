@@ -25,7 +25,8 @@
       `style-src ${origin}${dir} 'unsafe-inline'`, `img-src ${origin}${dir} blob: data:`, `media-src blob:`, `font-src data:`,
       `connect-src 'none'`, `frame-src 'none'`, `form-action 'none'`, `base-uri ${origin}${dir}`].join("; ");
     const attr = s => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const seed = JSON.stringify({ store: SEED, client: "remote", person: "Tester", owner: true, version: "0.0.0" });
+    const seed = JSON.stringify({ store: SEED, client: "remote", person: "Tester", owner: true, version: "0.0.0",
+      polls: { jobs_busy: 150, jobs_idle: 600, status: 600 } });
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-forms allow-downloads");
     frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">` +
@@ -51,10 +52,12 @@
     });
     document.body.appendChild(frame);
     const pushState = () => { if (!over) pc.postMessage({ t: "state", status: { client: "remote", pushed: true }, jobs: [{ id: "j1" }] }); };
-    const pusher = setInterval(pushState, 2000);
+    let clearAt = 0, statusN = 0, jobsN = 0;
 
     window.addEventListener("message", e => {
-      if (e.source !== frame.contentWindow || !e.data || e.data.t !== "page-done") return;
+      if (e.source !== frame.contentWindow || !e.data) return;
+      if (e.data.t === "clear-state") { clearAt = Date.now(); pc.postMessage({ t: "state" }); return; }   // a state with nothing in it: the polls go by their rules
+      if (e.data.t !== "page-done") return;
       pageResult = e.data;
       setTimeout(judge, 700);   // past the storage debounce
     });
@@ -98,6 +101,9 @@
         case "/api/stream": return send(id, 200, { "content-type": "text/plain" }, ["one ", "two ", "three ", "four"].map(s => te.encode(s)), { gap: 15 });
         case "/api/missing": return send(id, 404, { "content-type": "application/json" }, [json({ error: "no" })]);
         case "/api/broken": return pc.postMessage({ t: "err", id, msg: "tunnel down" });
+        case "/api/status": return send(id, 200, { "content-type": "application/json" }, [json({ n: ++statusN })]);
+        case "/api/jobs": jobsN++; return send(id, 200, { "content-type": "application/json" }, [json([{ id: "j1", state: jobsN === 1 ? "running" : "done", n: jobsN }])]);
+        case "/api/jobs/j1/cancel": return send(id, 200, { "content-type": "application/json" }, [json({ ok: true })]);
         case "/api/status?x=1": return send(id, 200, { "content-type": "application/json" }, [json({ from: "pc" })]);
         case "/api/slow": return send(id, 200, { "content-type": "text/plain" }, [te.encode("first")], { open: true });
         case "/api/hang": return;
@@ -126,7 +132,7 @@
         if (!(d.id > lastId)) idRule = false;
         if (lastId === 0 && d.id !== 1) idRule = false;
         lastId = d.id;
-        const r = { kind: d.t, p: d.p, m: d.m, h: d.h, n: d.n, recv: 0, granted: 0, at: Date.now(), ended: false };
+        const r = { id: d.id, kind: d.t, p: d.p, m: d.m, h: d.h, n: d.n, recv: 0, granted: 0, at: Date.now(), ended: false };
         reqs.set(d.id, r); order.push(r);
         return answer(d.id, r);
       }
@@ -176,7 +182,11 @@
       ok(bodyRule, "a body message over 64 KB");
       ok(strayGot === 0, "the shim answered on a second handover's port");
       const by = p => order.filter(r => r.p === p);
-      ok(!by("/api/status").length && !by("/api/jobs").length, "a status or jobs poll went to the PC despite a fresh pushed state");
+      const polled = by("/api/status").concat(by("/api/jobs"));
+      ok(clearAt && polled.every(r => r.at >= clearAt), "a status or jobs poll went to the PC despite a fresh pushed state");
+      ok(statusN === 3 && jobsN === 4, `polls that reached the PC: status ${statusN} (want 3), jobs ${jobsN} (want 4)`);
+      const s1 = by("/api/status")[0], j1 = by("/api/jobs")[0];
+      ok(s1 && j1 && Math.abs(s1.id - j1.id) === 1 && Math.abs(s1.at - j1.at) < 20, "the two due polls didn't go in the same tick");
       ok(by("/api/status?x=1").length === 1, "a status poll with a query didn't go to the PC");
       const up = by("/api/upload")[0];
       ok(up && up.m === "POST" && up.n === UPLOAD && up.recv === UPLOAD && up.ended && !up.bad, "the upload's bytes: " + JSON.stringify(up && { n: up.n, recv: up.recv, bad: up.bad }));
@@ -204,7 +214,7 @@
     function end() {
       if (over) return;
       over = true;
-      clearTimeout(deadline); clearInterval(pusher);
+      clearTimeout(deadline);
       document.title = fails.length ? "FAIL " + fails.join(" | ") : "PASS " + passes;
       out.textContent = document.title;
       fetch("/done").catch(() => {});
@@ -270,6 +280,31 @@
       await new Promise(res => { xj.onload = res; xj.onerror = res; xj.send(); });
       ok(xj.status === 200 && Array.isArray(xj.response) && xj.response[0].id === "j1", "/api/jobs (XHR) from the pushed state");
       ok((await (await fetch("/api/status?x=1")).json()).from === "pc", "a status with a query");
+
+      // polls without a pushed state: kept, throttled (seeded: jobs 150 ms busy / 600 ms idle, status 600 ms), hidden, cleared by a write
+      window.parent.postMessage({ t: "clear-state" }, "*");
+      await sleep(100);
+      const getj = async p => (await fetch(p)).json();
+      const xjobs = () => new Promise(res => {
+        const x = new XMLHttpRequest();
+        x.open("GET", "/api/jobs"); x.responseType = "json";
+        x.onload = () => res(x.response && x.response[0]); x.onerror = () => res(null); x.send();
+      });
+      let st1 = await getj("/api/status"), st2 = await getj("/api/status"), jb = await xjobs();
+      ok(st1.n === 1 && st2.n === 1 && jb && jb.n === 1 && jb.state === "running", `a second poll within the interval: status ${st1.n},${st2.n}, jobs ${jb && jb.n}`);
+      await sleep(200);   // past the busy interval
+      const jb2 = (await getj("/api/jobs"))[0], jb3 = await xjobs();
+      ok(jb2.n === 2 && jb3.n === 2 && (await getj("/api/status")).n === 1, `busy jobs polled again, then kept: ${jb2.n},${jb3.n}`);
+      await sleep(200);   // inside the idle interval now
+      ok((await getj("/api/jobs"))[0].n === 2, "idle jobs polled too soon");
+      const cr = await fetch("/api/jobs/j1/cancel", { method: "POST" });
+      ok(cr.ok && (await getj("/api/jobs"))[0].n === 3 && (await getj("/api/status")).n === 2 && (await getj("/api/jobs"))[0].n === 3, "a POST didn't let the next polls through");
+      let hid = true;
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hid });
+      await sleep(700);   // past every interval
+      ok((await getj("/api/jobs"))[0].n === 3 && (await getj("/api/status")).n === 2, "a hidden page polled the PC");
+      hid = false;
+      ok((await getj("/api/status")).n === 3 && (await getj("/api/jobs"))[0].n === 4, "a visible page didn't poll again when due");
 
       // cancel: during the body, and before the answer
       const ctl = new AbortController();

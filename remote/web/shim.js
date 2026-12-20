@@ -30,6 +30,12 @@
 // - Cancel, either way: {t:"cancel", id}.
 // - Pushed status, shell to frame: {t:"state", status, jobs}. For 10 s after one, a GET of exactly /api/status or
 //   /api/jobs is answered from it with no traffic.
+// - Polls: without a fresh pushed state, those two GETs still reach the PC only now and then (every relay message
+//   counts against the account's day): /api/jobs every POLL_JOBS_BUSY while the last answer shows a job running or
+//   queued and every POLL_JOBS_IDLE otherwise, /api/status every POLL_STATUS, and never while the page is hidden
+//   (unless nothing is kept yet). In between, the last answer is given again at once. Both go in the same tick when
+//   both are due. A request that changes something (POST, PUT, DELETE, PATCH) lets the next of each through at once.
+//   The seed may set the intervals: "polls": {"jobs_busy": ms, "jobs_idle": ms, "status": ms}.
 // - Storage, frame to shell: {t:"store", data:{all localStorage keys: values}}, 500 ms after the last change.
 // - Leaving, frame to shell: {t:"open", url} for a link or a new window the page would have opened. The shell
 //   decides; the frame itself never navigates.
@@ -39,6 +45,9 @@
   const CHUNK = 65536, FIRST_GRANT = 1 << 20, STORE_CAP = 256 * 1024, BLOB_CAP = 200 * 1024 * 1024;
   const BODY_CAP = 2 * 1024 * 1024 * 1024, XHR_CAP = 256 * 1024 * 1024, ES_CAP = 4 * 1024 * 1024, CSS_CAP = 2 * 1024 * 1024;
   const SEED_CAP = 1024 * 1024, STATE_FRESH = 10000;
+  const POLL_JOBS_BUSY = 15000, POLL_JOBS_IDLE = 60000, POLL_STATUS = 60000;   // ms between polls that reach the PC
+  const POLL_FLOOR = 50, POLL_CEILING = 3600000, POLL_CAP = 4 * 1024 * 1024;   // a seed's intervals are held inside these
+  const WRITES = new Set(["POST", "PUT", "DELETE", "PATCH"]);
   const METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"]);
   const PASS = new Set(["content-type", "range", "if-none-match", "x-filename", "x-name"]);
   const MEDIA_TYPES = new Set(["audio/mpeg", "audio/mp3", "audio/wav", "audio/wave", "audio/x-wav", "audio/flac", "audio/x-flac",
@@ -93,6 +102,14 @@
       if (typeof store[k] === "string") local._put(k, store[k]);   // what doesn't fit is dropped
     }
   }
+  const every = { jobs_busy: POLL_JOBS_BUSY, jobs_idle: POLL_JOBS_IDLE, status: POLL_STATUS };
+  function pollTimes(o) {
+    if (!o || typeof o !== "object") return;
+    for (const k of Object.keys(every)) {
+      const v = o[k];
+      if (typeof v === "number" && Number.isFinite(v)) every[k] = Math.min(POLL_CEILING, Math.max(POLL_FLOOR, Math.round(v)));
+    }
+  }
   let seeded = false;
   const seedMeta = D.querySelector('meta[name="uc-seed"]');
   if (seedMeta) {
@@ -102,7 +119,7 @@
     if (text.length <= SEED_CAP) {
       let s = null;
       try { s = JSON.parse(text); } catch (e) { s = null; }
-      if (s && typeof s === "object") seed(s.store);
+      if (s && typeof s === "object") { seed(s.store); pollTimes(s.polls); }
     }
   }
   Object.defineProperty(W, "localStorage", { configurable: true, enumerable: true, get: () => local });
@@ -203,28 +220,81 @@
   // start(spec, cb): spec {m, p, h, stat, src (Uint8Array | Blob | null)}; cb {res(s, h), body(u8), end(), err(msg), progress?}
   function start(spec, cb) {
     const id = nextId++;
+    if (!spec.stat && WRITES.has(spec.m)) {   // the page changes something: its next polls must see it
+      stale();
+      const res = cb.res, err = cb.err;   // and again when the PC has answered, before the page hears it
+      cb = Object.assign({}, cb, { res(st, h) { stale(); res(st, h); }, err(msg) { stale(); err(msg); } });
+    }
     const src = spec.src || null, n = src ? (src instanceof Blob ? src.size : src.byteLength) : 0;
     const c = { id, cb, n, src, sent: 0, limit: FIRST_GRANT, accepted: 0, reading: false, done: false, gotRes: false, local: false };
     calls.set(id, c);
-    const s = spec.m === "GET" && state && Date.now() - state.at < STATE_FRESH
-      ? (spec.p === "/api/status" ? state.status : spec.p === "/api/jobs" ? state.jobs : undefined) : undefined;
-    if (s !== undefined) {   // answered from the pushed state, with no traffic
+    if (spec.m === "GET" && !spec.stat && !spec.raw && polls.has(spec.p)) {
       c.local = true;
-      let text;
-      try { text = JSON.stringify(s); } catch (e) { text = "null"; }
-      setTimeout(() => {
-        if (c.done) return;
-        c.gotRes = true;
-        cb.res(200, { "content-type": "application/json" });
-        if (!c.done) cb.body(enc.encode(text));
-        if (!c.done) { finish(c); cb.end(); }
-      }, 0);
+      const s = state && Date.now() - state.at < STATE_FRESH ? (spec.p === "/api/status" ? state.status : state.jobs) : undefined;
+      if (s !== undefined) {   // answered from the pushed state, with no traffic
+        let text;
+        try { text = JSON.stringify(s); } catch (e) { text = "null"; }
+        answer(c, 200, { "content-type": "application/json" }, enc.encode(text));
+      } else poll(spec.p, c);
       return c;
     }
     if (spec.stat) post({ t: "static", id, p: spec.p });
     else post({ t: "req", id, m: spec.m, p: spec.p, h: spec.h || {}, n });
     pump(c);
     return c;
+  }
+
+  // an answer the shim already has, given as if it came
+  function answer(c, s, h, bytes) {
+    setTimeout(() => {
+      if (c.done) return;
+      c.gotRes = true;
+      c.cb.res(s, Object.assign({}, h));
+      if (!c.done && bytes.byteLength) c.cb.body(bytes.slice());
+      if (!c.done) { finish(c); c.cb.end(); }
+    }, 0);
+  }
+
+  // ------------------------------------------------------------ polls: /api/status and /api/jobs, kept and throttled
+  const polls = new Map([["/api/status", {}], ["/api/jobs", {}]]);   // path -> {last: {s, h, body}, at, job, dirty, busy}
+  const running = j => !!j && typeof j === "object" && !j.final && !["done", "error", "cancelled", "paused", "lost"].includes(j.state);
+  function busyIn(bytes) {   // the jobs answer shows one running or queued (jobs.js's isRunning)
+    try {
+      const v = JSON.parse(new TextDecoder().decode(bytes));
+      const list = Array.isArray(v) ? v : v && Array.isArray(v.jobs) ? v.jobs : [];
+      return list.some(running);
+    } catch (e) { return false; }
+  }
+  function stale() { for (const q of polls.values()) q.dirty = true; }
+  function due(p) {
+    const q = polls.get(p);
+    if (q.dirty || !q.last) return true;
+    if (D.hidden) return false;
+    const wait = p === "/api/status" ? every.status : q.busy ? every.jobs_busy : every.jobs_idle;
+    return Date.now() - q.at >= wait;
+  }
+  function go(p) {   // one poll to the PC -> a promise of {s, h, body}
+    const q = polls.get(p), at = Date.now();
+    q.dirty = false; q.at = at;
+    const job = collect({ m: "GET", p, h: {}, raw: true }, POLL_CAP).then(r => {
+      const last = { s: r.s, h: r.h, body: concat(r.chunks), at };
+      if (!q.last || q.last.at <= at) { q.last = last; q.busy = p === "/api/jobs" && busyIn(last.body); }
+      return last;
+    });
+    q.job = job;
+    const done = () => { if (q.job === job) q.job = null; };
+    job.then(done, done);
+    return job;
+  }
+  function poll(p, c) {
+    const q = polls.get(p);
+    let job;
+    if (q.job && !q.dirty) job = q.job;   // one is on its way: share it
+    else if (due(p)) {
+      job = go(p);
+      for (const o of polls.keys()) if (o !== p && !polls.get(o).job && due(o)) go(o).catch(() => {});   // the other, in the same tick
+    } else job = Promise.resolve(q.last);
+    job.then(r => answer(c, r.s, r.h, r.body), e => fail(c, (e && e.message) || "network error", false));
   }
 
   // send the body as far as the credit allows, 64 KB at a time
