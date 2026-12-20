@@ -899,7 +899,7 @@ def no_check(person: str, why: str, installed: list, plan: dict, push, proj=None
     if v is not None:
         return v
     e = ModelError(f"Couldn't check any voice of {person}: {why}. Add clips of {person} in DoubleAgent, or turn on "
-                   "“Train my own voice instead”.")
+                   "“Train a new voice instead”.")
     e.why = why   # (the short reason alone: a duet's second singer says it in its own sentence)
     raise e
 

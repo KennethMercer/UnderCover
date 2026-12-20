@@ -3,7 +3,7 @@
 // ($, $$, esc, api, showError, store, fmtTime, fmtSecs, S, renderSong, refreshEstimate, loadVoices, showResult, loadHistory).
 
 const OS = { es: null, job: null, timer: null, t0: 0, planSeq: 0, planTimer: null, last: null, vchoice: null,
-             train: !!store.get("uc-os-train", false) };   // "Train my own voice instead": remembered in this browser (the brief oneshot-download)
+             train: !!store.get("uc-os-train", false) };   // "Train a new voice instead": remembered in this browser (the brief oneshot-download)
 // the first time a real person's voice is about to be made, one calm line (consult 6: PERSON_WARN in app.js): here on the plan when it will train
 
 // ------------------------------------------------------------ plan preview (no downloads)
@@ -211,7 +211,7 @@ function drawPlan(p) {
 $("#os-text").addEventListener("input", () => { resetGo(); OS.choice = null; OS.subject = null; OS.vchoice = null; $("#auto-choices").hidden = true; clearTimeout(OS.planTimer); OS.planTimer = setTimeout(previewPlan, 500); });
 $("#os-text").addEventListener("keydown", e => { if (e.key === "Enter") $("#os-go").click(); });
 // Download first, train by choice (the brief oneshot-download): a basic switch under the plan when the voice can be downloaded
-// ("Train my own voice instead", with the other path's time); none for a voice of yours, a pick, or a server without the plan's
+// ("Train a new voice instead", with the other path's time); none for a voice of yours, a pick, or a server without the plan's
 // path. With nothing to download: no switch, a line, and "Train it tonight instead ›" (tonight's new-voice item). A duet: only
 // the first singer can be downloaded or trained (a second singer is a voice here, BackEnd's note), so the switch names them.
 // the switch is offered (and so means anything) only for a voice to get, never one of yours: a remembered "on" never trains past one.
@@ -231,7 +231,7 @@ function trainSwitchHtml(p) {
   const swap = x => x?.download_s != null && x?.train_s != null ? (OS.train ? x.train_s - x.download_s : x.download_s - x.train_s) : null;
   const sw = [a ? swap(v) : 0, b ? swap(p.duet) : 0];
   const flipped = p.total_s != null && !sw.includes(null) ? p.total_s - sw[0] - sw[1] : (OS.train ? (a ? v.download_s : p.duet.download_s) : (a ? v.train_s : p.duet.train_s));
-  const label = a && b ? "Train my own voices instead" : !twoVoices(p) ? "Train my own voice instead" : `Train my own ${a ? who : who2} instead`;
+  const label = a && b ? "Train new voices instead" : !twoVoices(p) ? "Train a new voice instead" : `Train a new voice of ${a ? who : who2} instead`;
   const say = OS.train ? `Off: download ${a && b ? "both" : "one"}, ${time(flipped, "a few minutes")} in all.`
     : `${upFirst(time(flipped, "a few hours"))}. ${a && b ? "Voices you train here are" : "A voice you train here is"} yours to improve.`;
   return `<div class="os-switch" id="os-switch"><button class="switch" id="os-train" type="button" role="switch" aria-checked="${OS.train}" aria-labelledby="os-train-l" aria-describedby="os-train-say"></button>
