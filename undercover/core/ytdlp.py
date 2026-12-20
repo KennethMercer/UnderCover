@@ -35,7 +35,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import fsutil, platform, storage
+from . import fsutil, platform, storage, tls
 from .config import ROOT, path
 from .voices import ModelError
 
@@ -302,7 +302,7 @@ def _on_breakage(b: dict):
 
 def fetch_json(name: str, version: str | None = None) -> dict:
     url = f"https://pypi.org/pypi/{name}/{version + '/' if version else ''}json"
-    with urllib.request.urlopen(url, timeout=20) as r:
+    with tls.urlopen(url, timeout=20) as r:
         return json.loads(r.read())
 
 
@@ -355,7 +355,7 @@ def _https_get(url: str) -> bytes:
         raise NotVouched(f"not an HTTPS address: {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with tls.urlopen(req, timeout=60) as r:
             data = r.read(UPSTREAM_MAX + 1)
     except OSError as e:
         raise NotVouched(f"GitHub couldn't be reached ({type(e).__name__})")
@@ -481,7 +481,7 @@ def download(w: dict, dest: Path) -> Path:
     f = dest / w["file"]
     h = hashlib.sha256()
     n = 0
-    with urllib.request.urlopen(w["url"], timeout=60) as r, open(f, "wb") as out:
+    with tls.urlopen(w["url"], timeout=60) as r, open(f, "wb") as out:
         while True:
             chunk = r.read(1 << 16)
             if not chunk:
