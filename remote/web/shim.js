@@ -392,7 +392,7 @@
       super();
       this.upload = new XMLHttpRequestUpload();
       this.readyState = 0; this.status = 0; this.statusText = ""; this.responseURL = "";
-      this.responseType = ""; this.timeout = 0; this.withCredentials = false;
+      this.responseType = ""; this.timeout = 0;
       this._h = {}; this._rh = {}; this._chunks = []; this._size = 0; this._c = null; this._resp = null; this._timer = 0; this._sent = false;
     }
     open(method, url, async) {
@@ -505,7 +505,6 @@
       super();
       const w = where(url);
       this.url = w ? w.abs : String(url);
-      this.withCredentials = false;
       this.readyState = 0;
       this._w = w; this._retry = 3000; this._last = ""; this._c = null; this._timer = 0;
       if (!w || w.stat) { setTimeout(() => { this.readyState = 2; this.dispatchEvent(new Event("error")); }, 0); return; }

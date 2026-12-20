@@ -14441,8 +14441,10 @@ def _chrome():
         (c for c in (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe") if Path(c).is_file()), None)
 
 
-@check("the public landing page (remote/web): a strict CSP and no inline script or style, every local file it names is there, fonts with "
-       "their licences, the page asks no server anything, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
+@check("the public page and Remote's shell (remote/web): the shell's exact CSP (scripts from the site only, no frame may navigate, "
+       "connections only to the site, its relay and the pinned sign-in project) and no inline script or style, every local file it names "
+       "is there, fonts with their licences, the landing script asks no server anything, the shell's modules reach only what the CSP "
+       "allows and write no markup, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
 def u_landing_page():
     web = ROOT / "remote" / "web"
     html = (web / "index.html").read_text(encoding="utf-8")
@@ -14451,8 +14453,23 @@ def u_landing_page():
     csp = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html)
     assert csp, "no CSP meta"
     rules = dict(r.strip().split(" ", 1) for r in csp.group(1).split(";") if r.strip())
-    assert rules.get("default-src") == "'none'" and rules.get("script-src") == "'self'" and rules.get("style-src") == "'self'", rules
-    assert rules.get("connect-src") == "'none'" and rules.get("base-uri") == "'none'", rules
+    # The shell's policy, pinned whole. The sealed frame (a srcdoc) inherits it, so styles allow 'unsafe-inline' (the
+    # page's style attributes) and media/images allow blob:; frame-src 'none' is what keeps a frame from navigating away
+    # (the maintainers' notes, Remote, C7); base-uri 'self' lets the frame's <base> pass.
+    want = {"default-src": "'none'", "script-src": "'self'", "style-src": "'self' 'unsafe-inline'", "img-src": "'self' blob: data:",
+            "media-src": "blob:", "font-src": "'self' data:",
+            "connect-src": "'self' wss://undercover.catcave.gg https://trufuzbpuagdbhcnuqnr.supabase.co",
+            "frame-src": "'none'", "child-src": "'none'", "worker-src": "'none'", "object-src": "'none'", "manifest-src": "'none'",
+            "base-uri": "'self'", "form-action": "'none'"}
+    assert rules == want, {k: (rules.get(k), want.get(k)) for k in set(rules) | set(want) if rules.get(k) != want.get(k)}
+    assert '<script type="module" src="remote.js"></script>' in html, "the shell's entry"
+    shell = {f.name: f.read_text(encoding="utf-8") for f in web.glob("*.js") if f.name not in ("site.js",)}
+    for name, src in shell.items():
+        assert not re.search(r"\.(innerHTML|outerHTML)\s*=|insertAdjacentHTML|document\.write|\beval\(|new Function\(", src), f"{name} writes markup or runs text"
+        for url in re.findall(r"""["'`](https?://[^"'`/$]+|wss://[^"'`/$]+)""", src):
+            assert url in ("https://undercover.catcave.gg", "wss://undercover.catcave.gg", "https://trufuzbpuagdbhcnuqnr.supabase.co"), f"{name} names {url}"
+    assert "loc.origin === SITE" in shell["store.js"] and 'SITE = "https://undercover.catcave.gg"' in shell["store.js"], "the shell's origin check (CI-97)"
+    assert (web / "_redirects").read_text(encoding="utf-8").split() == ["/link", "/", "200"], "/link serves the shell"
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
         "inline script, style or handler"
     local = [u for u in re.findall(r'(?:src|href)="([^"#:]+)"', html)] + re.findall(r'url\("([^":]+)"\)', css)
