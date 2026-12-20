@@ -100,6 +100,7 @@ UNSTOPPABLE_KINDS = ("move", "addon", "smaller", "ytdlp")
 # job kinds a restart ends without asking: nothing of the user's is lost (the engine warms again; a voice's preview line
 # is made again by the backfill)
 RESTART_SAFE_KINDS = ("speakwarm", "voicepreview")
+LAST_LOG_S = 900   # /api/jobs carries the log of the job that ended last for this long (a failed job's last lines)
 LATE_WORK_WAIT_S = 600   # a pause-restart waits this long for work started while voice work paused, then gives up
 
 
@@ -600,10 +601,14 @@ class Handler(BaseHTTPRequestHandler):
                                     "epochs": r.epochs, "steps": r.steps} for i, r in enumerate(res)])
             if p == "/api/jobs":   # running jobs + those finished in the last hour, newest first (the page's job feed)
                 now, out = time.time(), []
+                # the job sheet's log rides along while a job runs, and for the one that ended last (a failed job's last
+                # lines are where people look), never for every finished job: phones and Remote poll this list
+                ended = [j for j in list(JOBS.values()) if j.finished and j.ended and now - j.ended < LAST_LOG_S]
+                last = max(ended, key=lambda j: j.ended).id if ended else None
                 for j in sorted(list(JOBS.values()), key=lambda j: -j.created):
                     if not j.finished or (j.ended and now - j.ended < 3600):
                         try:
-                            out.append(j.snapshot())
+                            out.append(j.snapshot(log=not j.finished or j.id == last))
                         except Exception:   # noqa: BLE001 - one odd job mustn't hide the others
                             out.append({"id": j.id, "kind": j.kind, "state": j.state, "title": j.title})
                 return self._json(out)

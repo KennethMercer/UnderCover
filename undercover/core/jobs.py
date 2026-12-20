@@ -5,6 +5,7 @@ Every module's GPU work is a Job run by `gpu_worker`, so the models stay loaded 
 """
 import os
 import queue
+import re
 import threading
 import time
 import traceback
@@ -247,6 +248,15 @@ def counted_down(said: float, since: float) -> float:
     return round(left if said < 5 else max(5.0, left), 1)
 
 
+LOG_N, LOG_TEXT = 50, 300   # a job's log: its last lines, each cut to this many characters (they carry video titles)
+_LOG_NUM = re.compile(r"\d+(?:[.,:]\d+)*\s*%?")   # a progress line that only moves on: the same line with other numbers
+STEP_FIELDS = ("step_frac", "step_left", "n", "n_of", "unit", "kept_min", "target_min", "doing")   # the running step's own
+
+
+def _secs(v) -> float | None:
+    return round(float(v), 1) if v is not None else None
+
+
 class Job:
     def __init__(self, kind: str, title: str | None = None):
         self.id = uuid.uuid4().hex[:12]
@@ -278,6 +288,14 @@ class Job:
         self._left = None         # the last time left said (value, t): it never climbs fast (P8-3)
         self.stage_est = {}       # {stage: seconds} the job's own estimate of a stage still to come (the one-shot's
                                   # training), over that stage's typical length (rc-fix7: "about 5 min" before a 2 h training)
+        # drill into a running job (1.3): the job as steps, Deep Cover's facts and a short log (the job sheet reads them)
+        self.steps: list[dict] = []   # [{id, part, label, state: next|now|done|skipped|failed, est_s, took_s, sub}]
+        self.part = None              # the part a step named by its key alone belongs to ("voice:Plankton")
+        self.engine: dict = {}        # Deep Cover's facts, by step: {"song": {...}, "check": {...}, "train": {...}}
+        self.log: list[dict] = []     # the last LOG_N lines worth keeping: [{i, at, text}]
+        self._step_t = None           # (the running step's id, when it started)
+        self._dirty = set()           # what the next event carries: "steps", "engine", ("log", line number)
+        self._log_i = 0
 
     def push(self, **ev):
         with self.cond:
@@ -285,8 +303,180 @@ class Job:
             ev.setdefault("at", round(time.time(), 1))   # when it was said: the snapshot counts down from it
             if not ev.get("final"):
                 self._time_left(ev)
+            self._attach(ev)
             self.events.append(ev)
             self.cond.notify_all()
+
+    # ------------------------------------------------------------ steps, engine facts and the log (drill-in, 1.3)
+
+    def _sid(self, key: str, part: str | None = None) -> str:
+        part = part if part is not None else self.part
+        return f"{part}/{key}" if part else key
+
+    def _find(self, sid: str):
+        return next((s for s in self.steps if s["id"] == sid), None)
+
+    def _now_step(self):
+        return next((s for s in self.steps if s["state"] == "now"), None)
+
+    def running_step(self) -> dict | None:
+        """The step running now (a copy), or None."""
+        with self.cond:
+            s = self._now_step()
+            return dict(s) if s else None
+
+    def plan_steps(self, steps: list[dict]):
+        """Say the job's steps before they run: [{key, part, label, est_s, sub?}]. A step that exists already keeps its
+        state and time (said again with a new estimate or label, it takes them)."""
+        with self.cond:
+            for s in steps:
+                sid = self._sid(s["key"], s.get("part"))
+                old = self._find(sid)
+                if old:
+                    old.update({k: s[k] for k in ("label", "est_s", "sub") if s.get(k) is not None})
+                    continue
+                self.steps.append({"id": sid, "part": s.get("part", self.part), "label": s["label"], "state": "next",
+                                   "est_s": _secs(s.get("est_s")), "took_s": None, "sub": s.get("sub")})
+            self._dirty.add("steps")
+
+    def step(self, key: str, label: str | None = None, part: str | None = None, est_s: float | None = None):
+        """This step runs now (the one before it is done). A step not planned is added after its part's last step."""
+        now = time.time()
+        with self.cond:
+            sid = self._sid(key, part)
+            cur = self._now_step()
+            if cur is not None and cur["id"] == sid:
+                return
+            if cur is not None:
+                self._close(cur, "done", now)
+            s = self._find(sid)
+            if s is None:
+                s = {"id": sid, "part": part if part is not None else self.part, "label": label or key, "state": "next",
+                     "est_s": _secs(est_s), "took_s": None, "sub": None}
+                at = max((i for i, x in enumerate(self.steps) if x["part"] == s["part"]), default=len(self.steps) - 1)
+                self.steps.insert(at + 1, s)
+            if label:
+                s["label"] = label
+            if est_s is not None:
+                s["est_s"] = _secs(est_s)
+            s["state"] = "now"
+            self._step_t = (sid, now)
+            self._dirty.add("steps")
+
+    def step_done(self, sub: str | None = None):
+        """The running step is done; sub: one plain line of what came of it."""
+        with self.cond:
+            cur = self._now_step()
+            if cur is not None:
+                self._close(cur, "done", time.time())
+                if sub:
+                    cur["sub"] = sub
+                self._dirty.add("steps")
+
+    def step_say(self, key: str, sub: str | None = None, part: str | None = None, label: str | None = None,
+                 est_s: float | None = None):
+        """A step's line of what came of it (or its label, or its estimate), whatever its state."""
+        with self.cond:
+            s = self._find(self._sid(key, part))
+            if s is None:
+                return
+            if sub is not None:
+                s["sub"] = sub
+            if label:
+                s["label"] = label
+            if est_s is not None:
+                s["est_s"] = _secs(est_s)
+            self._dirty.add("steps")
+
+    def steps_skip(self, part: str | None = None, but: tuple = ()):
+        """The part's steps still to come won't run (the voice was found, so nothing is trained): said as skipped."""
+        part = part if part is not None else self.part
+        with self.cond:
+            for s in self.steps:
+                if s["part"] == part and s["state"] == "next" and s["id"] not in {self._sid(k, part) for k in but}:
+                    s["state"] = "skipped"
+                    self._dirty.add("steps")
+
+    def _close(self, s: dict, state: str, now: float):
+        s["state"] = state
+        if self._step_t and self._step_t[0] == s["id"]:
+            s["took_s"] = round(now - self._step_t[1], 1)
+            self._step_t = None
+
+    def facts(self, part: str, **kw):
+        """Deep Cover's facts for one part of the job (the engine block): merged into what it said before."""
+        with self.cond:
+            new = {**self.engine.get(part, {}), **{k: v for k, v in kw.items() if v is not None}}
+            if new != self.engine.get(part):   # (said again unchanged, every batch of a training: nothing to send)
+                self.engine[part] = new
+                self._dirty.add("engine")
+
+    def note(self, text: str):
+        """A line for the job's log that stays (a source kept, one left out and why), apart from the progress lines."""
+        with self.cond:
+            self._log_add(str(text), keep=True)
+
+    def _log_add(self, text: str, keep: bool = False):
+        """Progress lines that only move on (a percentage, an epoch number, the same source further along) update the
+        last line instead of adding one, so the log keeps what happened rather than every tick."""
+        text = text.strip()[:LOG_TEXT]
+        if not text:
+            return
+        key = _LOG_NUM.sub("#", text)
+        last = self.log[-1] if self.log else None
+        if last is not None and last["text"] == text:
+            return
+        if last is not None and not keep and not last.get("keep") and last["key"] == key:
+            last.update(text=text, at=round(time.time(), 1))
+        else:
+            self._log_i += 1
+            last = {"i": self._log_i, "at": round(time.time(), 1), "text": text, "key": key, "keep": keep}
+            self.log.append(last)
+            del self.log[:-LOG_N]
+        self._dirty.add(("log", last["i"]))
+
+    def log_lines(self) -> list[dict]:
+        return [{"i": x["i"], "at": x["at"], "text": x["text"]} for x in self.log]
+
+    def _attach(self, ev: dict):
+        """The drill-in's data on an event (under self.cond): the steps (plan_steps; "steps" is Do it all's count) and the
+        facts whole when they changed, the log lines added or updated since the event before, and the running step's id
+        and time left on every event."""
+        msg = ev.get("message")
+        if msg and not ev.get("final") and ev.get("stage") != "queued":
+            self._log_add(msg)
+        if "steps" in self._dirty:
+            ev["plan_steps"] = [dict(s) for s in self.steps]
+        if "engine" in self._dirty:
+            import copy
+            ev["engine"] = copy.deepcopy(self.engine)
+        lines = {d[1] for d in self._dirty if isinstance(d, tuple)}
+        if lines:
+            ev["log"] = [{"i": x["i"], "at": x["at"], "text": x["text"]} for x in self.log if x["i"] in lines]
+        self._dirty.clear()
+        cur = self._now_step()
+        if cur is not None and not ev.get("final"):
+            ev["sid"] = cur["id"]
+            left = self._step_left(cur, ev, time.time())
+            if left is not None:
+                ev["step_left"] = left
+
+    def _step_left(self, s: dict, ev: dict, now: float) -> float | None:
+        """The running step's own time left: a training's own eta, else its progress within the step weighed against
+        its estimate (measured takes over from halfway, as a stage's does), else the estimate counted down."""
+        if ev.get("eta") is not None and s["id"].endswith("train"):
+            return round(max(0.0, float(ev["eta"])), 1)
+        el = now - self._step_t[1] if self._step_t and self._step_t[0] == s["id"] else 0.0
+        est, f = s.get("est_s"), ev.get("step_frac")
+        if f is not None and 0.05 < f < 1 and el > 2:
+            meas = el / f * (1 - f)
+            if not est:
+                return round(meas, 1)
+            w = min(1.0, max(0.0, (f - 0.05) / 0.45))
+            return round(w * meas + (1 - w) * max(est * (1 - f), est - el, 0.0), 1)
+        if est:
+            return round(max(0.0, est - el), 1)
+        return None
 
     def _time_left(self, ev: dict):
         """Every progress event gets total_left (seconds), unless the job already said: from its own eta, else
@@ -373,6 +563,12 @@ class Job:
             self.ended = time.time()
             if self._stage is not None:
                 self.stage_secs[self._stage[0]] = self.ended - self._stage[1]
+            cur = self._now_step()   # the step running at the end: done, or the one that failed (paused: it stays lit)
+            if cur is not None and state in ("done", "error"):
+                self._close(cur, "done" if state == "done" else "failed", self.ended)
+                self._dirty.add("steps")
+            if state == "error" and ev.get("message"):
+                self._log_add(str(ev["message"]), keep=True)
         self.push(state=state, final=True, **ev)
         _eta_learn(self)
 
@@ -380,10 +576,42 @@ class Job:
     def finished(self):
         return self.state in ("done", "error", "cancelled", "paused")
 
-    def snapshot(self) -> dict:
+    def snapshot(self, log: bool | None = None) -> dict:
         """The job's latest progress in one small dict (GET /api/jobs): the page's fallback when its event stream
-        stalls, how it finds running work after a reload, and SafeHouse's job list."""
-        evs = list(self.events)
+        stalls, how it finds running work after a reload, and SafeHouse's job list.
+        log: carry the job's log lines (default: while it runs; /api/jobs also asks for the one that ended last)."""
+        with self.cond:
+            evs = list(self.events)
+            steps = [dict(s) for s in self.steps]
+            import copy
+            engine = copy.deepcopy(self.engine)
+            lines = self.log_lines() if (not self.finished if log is None else log) else None
+        snap = self._snap(evs)
+        if steps:
+            snap["plan_steps"] = steps
+            cur = next((s for s in steps if s["state"] == "now"), None)
+            last = evs[-1] if evs else {}
+            if cur is not None and not last.get("final"):   # the running step's own fields, from its own events only
+                for ev in reversed(evs[-60:]):
+                    if ev.get("sid") != cur["id"]:
+                        break
+                    for k in STEP_FIELDS:
+                        if ev.get(k) is not None:
+                            snap.setdefault(k, ev[k])
+                snap["sid"] = cur["id"]
+                if snap.get("step_left") is not None and last.get("at"):
+                    snap["step_left"] = counted_down(snap["step_left"], time.time() - last["at"])
+        if engine:
+            snap["engine"] = engine
+        if lines is not None:
+            snap["log"] = lines
+        if CURRENT[0] is self:   # graphics memory while it runs (the job sheet's Engine block), not only at its end
+            from . import gpu as G
+            a = G.alloc_gb()
+            snap["gpu_now_gb"], snap["gpu_peak_now_gb"] = (a[0] if a else None), G.peak_gb()
+        return snap
+
+    def _snap(self, evs: list) -> dict:
         last = evs[-1] if evs else {}
         ref = evs[-2] if last.get("final") and len(evs) > 1 else last   # a finished job: how far it got
         stage = ref.get("stage")

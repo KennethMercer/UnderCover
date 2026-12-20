@@ -310,6 +310,9 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
             # a training's own time left moves the voice step's end with it: after its last epoch, "Adding the new
             # voice" counts on from there (rc-eta proof: 93 s -> 1656 s, the deadline the training had beaten)
             plan["voice_until"] = time.time() + float(kw["eta"]) + AFTER_TRAINING_S
+        if stage in ("song", "cover"):   # the job sheet: these stages are one step each
+            job.step("get" if stage == "song" else "make", part=stage)
+            kw.setdefault("step_frac", round(frac, 3))
         if stage == "voice" and plan.get("voice_until") and kw.get("total_left") is None and kw.get("eta") is None:
             # the voice step's own estimate (resolve_voice), then the cover: never a training's worst case for a check
             kw["total_left"] = round(max(5.0, plan["voice_until"] - time.time()) + plan.get("cover_s", 60.0), 1)
@@ -365,28 +368,38 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
 
     # The voice step's own estimate from the start (rc-fix7: the song step said "about 5 min" before a 2-hour training):
     # the training when the plan trains, else the check; the one estimate the plan, the button and the countdown use
+    voice_path = "use"   # the job sheet's steps for the voice: "use" one that's here, "look" for one made, "train" one
     if not demo and not trained_ok and not (voice_choice or "").startswith("use:"):
+        voice_path = "look"
         try:
             from ..doubleagent.service import ONLINE_TYPICAL, check_estimate_s, online_for, train_estimate_s
             n = len(installed_for(person))
             switch = prefer_train and not n   # (the switch only passes a download, never a voice that's here: resolve_voice)
             online = [] if switch or voice_choice == "train" else online_for(person)
             trains = switch or voice_choice == "train" or not (n or online)   # (no voice anywhere: it trains)
+            voice_path = "train" if trains else "look"
             plan["train_est_s"] = train_estimate_s(person)   # once: the voice step trains by this same number (rc-eta T2)
             job.stage_est["voice"] = plan["train_est_s"] if trains else check_estimate_s(person, n + min(len(online), ONLINE_TYPICAL))
         except Exception:   # noqa: BLE001 - the stage's typical length, as before
             pass
     else:
         job.stage_est["voice"] = 10.0   # a voice that's here (trained here, picked, the demo): chosen in seconds
+    first_s = job.stage_est.get("voice")
+    second_path = None
     if duet and not duet["voice"]:   # the second singer's own voice work comes after the first's (duetdl)
+        second_path = "train" if prefer_train else "look"
         try:
             from ..doubleagent.service import ONLINE_TYPICAL, check_estimate_s, online_for, train_estimate_s
             nb = [] if prefer_train else online_for(duet["with"])
+            second_path = "look" if nb else "train"
             plan["duet"]["train_est_s"] = train_estimate_s(duet["with"])
             job.stage_est["voice"] = job.stage_est.get("voice", 10.0) + (
                 plan["duet"]["train_est_s"] if not nb else check_estimate_s(duet["with"], min(len(nb), ONLINE_TYPICAL)))
         except Exception:   # noqa: BLE001
             pass
+
+    second_s = (job.stage_est.get("voice") or 0.0) - (first_s or 0.0)
+    plan_steps(job, person, (voice_path, first_s), duet, (second_path, second_s))
 
     # 1. song (a version like "acoustic" means a cover by someone else, so candidates are tried until one
     #    actually has singing in it)
@@ -410,6 +423,8 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
         if e:
             job.stage_est["song"] = e["separating"] + (5.0 if here else FETCH_S)
             job.stage_est["cover"] = e["converting"] + e["mixing"]
+            job.step_say("get", part="song", est_s=job.stage_est["song"])
+            job.step_say("make", part="cover", est_s=job.stage_est["cover"])
     except Exception:   # noqa: BLE001 - the stages' typical lengths, as before
         pass
     # A version ("acoustic") is someone's cover, and they differ a lot: compare up to VERSIONS that have singing
@@ -504,6 +519,9 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
     # 2. voice
     if early:
         early.join()   # the project and its first downloads are ready (or failed quietly; resolve_voice redoes them)
+    song_title = (plan.get("song") or {}).get("title")
+    job.step_done(sub=f"“{song_title}”, voice and backing separated" if song_title else None)
+    job.part = f"voice:{person}"
     control = Control()
     job.control = control   # Pause (top of the page) reaches a one-shot's training through this
 
@@ -512,6 +530,7 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
     control.service = service
     try:
         v = resolve_voice(job, person, prefer_train, control, push, plan, choice=voice_choice)
+        voice_done(job, plan.get("voice") or {}, v, person)
     except jobs.Paused:
         # Resume continues this one-shot, not a new one: the same song, and straight back to its voice's training
         # (the project keeps its clips and its training's resume point) when that had started
@@ -620,6 +639,70 @@ def run(job, text: str, prefer_train: bool = False, song_url: str | None = None,
                plan=plan, seconds=res.seconds, notes=res.notes, elapsed=round(time.perf_counter() - t0, 1), quality=q)
 
 
+def plan_steps(job, person: str, first: tuple, duet: dict | None, second: tuple):
+    """The one-shot's steps before anything runs (the job sheet, 1.3): the song; each voice's own (choose one that's
+    here, look for one made, or find clips, train and check); the cover. Their times are the plan's own estimates, the
+    same the countdown uses. first / second: (path, seconds) for the voice part of each singer."""
+    from ..core.separate import SEP
+    from ..doubleagent.service import train_parts_s
+
+    def voice(who: str, path: str, secs: float | None) -> list:
+        part = f"voice:{who}"
+        if path == "use":
+            return [{"key": "use", "part": part, "label": "Choose the voice", "est_s": secs or 10.0}]
+        if path == "look":
+            return [{"key": "look", "part": part, "label": "Look for a voice already made", "est_s": secs}]
+        try:
+            ts = train_parts_s(who)
+        except Exception:   # noqa: BLE001 - the steps without their own times
+            ts = {}
+        if secs and sum(ts.values()):   # split the plan's own number, so the steps add up to what the strip says
+            k = secs / sum(ts.values())
+            ts = {n: s * k for n, s in ts.items()}
+        return [{"key": "clips", "part": part, "label": f"Find clips of {who}", "est_s": ts.get("clips")},
+                {"key": "train", "part": part, "label": "Train the voice", "est_s": ts.get("train")},
+                {"key": "check", "part": part, "label": "Check it against real clips", "est_s": ts.get("check")}]
+    steps = [{"key": "get", "part": "song", "label": "Get the song",
+              "est_s": job.stage_est.get("song") or jobs.typical("auto", "song")}]
+    steps += voice(person, *first)
+    if duet and not duet.get("voice") and second[0]:
+        steps += voice(duet["with"], second[0], second[1] or None)
+    steps.append({"key": "make", "part": "cover", "label": "Make the cover",
+                  "est_s": job.stage_est.get("cover") or jobs.typical("auto", "cover"),
+                  "sub": f"{person} and {duet['with']} taking turns" if duet else None})
+    job.plan_steps(steps)
+    models = {k.removesuffix("_model"): Path(str(v)).stem for k, v in SEP.items() if k.endswith("_model") and v}
+    job.facts("song", **models)
+    job.facts("voice", converter="RVC v2", features="HuBERT", pitch="RMVPE")
+
+
+def voice_done(job, pv: dict, v, person: str):
+    """The job sheet: a singer's voice is decided. The step running says what came of it; the part's steps still to
+    come won't run (a voice found, so nothing is trained)."""
+    cur = job.running_step()
+    mine = [s for s in list(job.steps) if s["part"] == job.part]
+    if (cur is None or cur["part"] != job.part) and not any(s["state"] == "done" for s in mine):
+        job.step("use", label="Choose the voice", est_s=10.0)
+        cur = job.running_step()
+    q = pv.get("quality") or {}
+    name = label_of(v.name)
+    sub = (q.get("summary") if pv.get("quick") and q.get("summary") else
+           f"Trained “{name}” and added it to your voices" if pv.get("how") == "train" else
+           f"Downloaded “{name}”, a shared voice that sounds like {person}" if pv.get("how") == "online" else
+           f"Using “{name}”")
+    if cur is not None and cur["part"] == job.part:
+        job.step_done(sub=sub)
+    job.steps_skip()
+
+
+def voice_alone(job, text: str):
+    """The job sheet: a duet's second voice couldn't be had, so the first sings alone (said on the step that found it)."""
+    cur = job.running_step()
+    if cur is not None and cur["part"] == job.part:
+        job.step_done(sub=text)
+    job.steps_skip()
+
+
 TYPICAL_SONG_S = 210.0   # a one-shot's song before it's found: three and a half minutes
 AFTER_TRAINING_S = 30.0  # a training's last check, adding the voice and its preview line (measured 20-25 s)
 FETCH_S = 20.0           # finding and downloading it (measured 10-30 s)
@@ -702,6 +785,7 @@ def _second_singer(job, duet: dict, prefer_train: bool, control, push, plan: dic
     duet["voice"] when it's found."""
     from ..doubleagent.service import NothingToUse
     who, pb = duet["with"], {"train_est_s": plan["duet"].get("train_est_s")}
+    job.part = f"voice:{who}"   # (the job sheet: the second singer's own part)
     try:
         pb["subject"] = subject_of(who, None)
     except Exception:   # noqa: BLE001 - found by name alone, as before
@@ -713,6 +797,7 @@ def _second_singer(job, duet: dict, prefer_train: bool, control, push, plan: dic
         said = (f"The one shared voice of {who} wasn't close enough" if n == 1 else
                 f"None of the {n} shared voices of {who} was close enough" if n else f"No shared voice of {who} was close enough")
         plan["duet"].update(alone=f"{said}, so {label_of(first.name)} sings it alone.", next=e.next)
+        voice_alone(job, plan["duet"]["alone"])
         return
     except jobs.Paused:
         spec = job.resume_spec or {}
@@ -723,8 +808,10 @@ def _second_singer(job, duet: dict, prefer_train: bool, control, push, plan: dic
     except ModelError as e:   # nothing to check with and nothing found: the first alone, the short reason said
         why = getattr(e, "why", None) or str(e).rstrip(".")
         plan["duet"]["alone"] = f"{who} couldn't be made this time: {why}. {label_of(first.name)} sings it alone."
+        voice_alone(job, plan["duet"]["alone"])
         return
     pv = pb.get("voice") or {}
+    voice_done(job, pv, vb, who)
     plan["duet"].update(how=pv.get("how"), checked=pv.get("checked"), quality=pv.get("quality"))
     if vb.name == first.name:   # (the same voice answers to both: said as before)
         return
