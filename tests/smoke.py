@@ -19280,6 +19280,330 @@ def u_job_project():
     return "improve, a queued project and a new voice each name their project"
 
 
+# ------------------------------------------------------------ UnderCover Remote (step 1: the tunnel's parts)
+def _noise_cross() -> dict:
+    """The cross-vectors the Python and JS ends must both reproduce byte for byte (tests/noise_cross.json): fixed keys,
+    our own prologue, the handshake, and transport messages each way (an empty one and the largest one included)."""
+    import hashlib
+    from undercover.core import noise
+    raw = {n: hashlib.sha256(f"undercover-remote test key: {n}".encode()).digest() for n in ("is", "ie", "rs", "re")}
+    key = {n: noise.private_key(b) for n, b in raw.items()}
+    pcid = "0123456789abcdef0123456789abcdef"
+    i = noise.Handshake(True, key["is"], noise.prologue(pcid), rs=noise.public_bytes(key["rs"]), e=key["ie"])
+    r = noise.Handshake(False, key["rs"], noise.prologue(pcid), e=key["re"])
+    m1 = i.write_message()
+    assert r.read_message(m1) == b"" and r.remote_static == noise.public_bytes(key["is"])
+    hello = b'{"t":"hello","version":"1.2.1"}'
+    m2 = r.write_message(hello)
+    assert i.read_message(m2) == hello
+    ti, tr = noise.Transport(*i.split()), noise.Transport(*r.split())
+    transport = []
+    for who, payload in (("i", b"first"), ("r", b""), ("r", b"second, from the PC"), ("i", bytes(range(256)))):
+        a, b = (ti, tr) if who == "i" else (tr, ti)
+        c = a.seal(payload)
+        assert b.open(c) == payload
+        transport.append({"from": who, "payload": payload.hex(), "ciphertext": c.hex()})
+    big = bytes([0xA5]) * (noise.MAX_MSG - noise.TAG)
+    c = tr.seal(big)
+    assert len(c) == noise.MAX_MSG and ti.open(c) == big
+    out = {"about": "UnderCover Remote's own Noise_IK_25519_AESGCM_SHA256 cross-vectors: undercover/core/noise.py and remote/web/noise.js must both produce exactly these bytes",
+           "pcid": pcid, "prologue": noise.prologue(pcid).hex()}
+    for n, name in (("is", "init_static"), ("ie", "init_ephemeral"), ("rs", "resp_static"), ("re", "resp_ephemeral")):
+        out[name] = raw[n].hex()
+        out[name + "_public"] = noise.public_bytes(key[n]).hex()
+    out.update({"m1": m1.hex(), "m2_payload": hello.hex(), "m2": m2.hex(), "handshake_hash": i.handshake_hash.hex(), "transport": transport,
+                "big": {"from": "r", "byte": 0xA5, "size": len(big), "ciphertext_sha256": hashlib.sha256(c).hexdigest()}})
+    return out
+
+
+@check("Remote, Noise IK (core/noise.py): the published cacophony vector byte for byte; our cross-vectors as committed (the JS end checks the same file); a changed, replayed, reordered or cut message ends the session; the wrong PC key, a wrong prologue, a low-order key and a turn out of order are refused; sizes held to the spec's 65,535")
+def u_noise():
+    from undercover.core import noise
+    h = bytes.fromhex
+    v = json.loads((ROOT / "tests" / "noise_vectors.json").read_text(encoding="utf-8"))["vectors"]
+    assert len(v) == 1 and v[0]["protocol_name"] == noise.NAME.decode(), [x["protocol_name"] for x in v]
+    v = v[0]
+    i = noise.Handshake(True, noise.private_key(h(v["init_static"])), h(v["init_prologue"]), rs=h(v["init_remote_static"]), e=noise.private_key(h(v["init_ephemeral"])))
+    r = noise.Handshake(False, noise.private_key(h(v["resp_static"])), h(v["resp_prologue"]), e=noise.private_key(h(v["resp_ephemeral"])))
+    m = v["messages"]
+    c = i.write_message(h(m[0]["payload"]))
+    assert c.hex() == m[0]["ciphertext"] and r.read_message(c) == h(m[0]["payload"])
+    c = r.write_message(h(m[1]["payload"]))
+    assert c.hex() == m[1]["ciphertext"] and i.read_message(c) == h(m[1]["payload"])
+    assert i.handshake_hash.hex() == r.handshake_hash.hex() == v["handshake_hash"]
+    ti, tr = noise.Transport(*i.split()), noise.Transport(*r.split())
+    for n, mm in enumerate(m[2:]):
+        a, b = (ti, tr) if n % 2 == 0 else (tr, ti)
+        c = a.seal(h(mm["payload"]))
+        assert c.hex() == mm["ciphertext"] and b.open(c) == h(mm["payload"]), n
+    # our own vectors: what this code makes now is what's committed (the JS test reads the same file)
+    cross = json.loads((ROOT / "tests" / "noise_cross.json").read_text(encoding="utf-8"))
+    assert _noise_cross() == cross, "tests/noise_cross.json no longer matches core/noise.py"
+
+    def pair(prologue_i=b"p", prologue_r=b"p", rs=None):
+        s_i, s_r = noise.private_key(), noise.private_key()
+        a = noise.Handshake(True, s_i, prologue_i, rs=rs or noise.public_bytes(s_r))
+        b = noise.Handshake(False, s_r, prologue_r)
+        return a, b, s_i
+
+    def refused(fn, *args):
+        try:
+            fn(*args)
+        except noise.NoiseError:
+            return True
+        return False
+
+    def session():
+        a, b, _ = pair()
+        b.read_message(a.write_message())
+        a.read_message(b.write_message())
+        return noise.Transport(*a.split()), noise.Transport(*b.split())
+
+    a, b, s_i = pair()
+    m1 = a.write_message()
+    assert b.read_message(m1) == b"" and b.remote_static == noise.public_bytes(s_i)   # the PC learns the device's key
+    assert refused(a.write_message) and refused(b.read_message, m1)   # out of turn
+    assert refused(a.split)   # not finished
+    a, b, _ = pair(rs=noise.public_bytes(noise.private_key()))   # the browser holds another PC's key
+    assert refused(b.read_message, a.write_message())
+    a, b, _ = pair(prologue_r=b"q")   # another version, or another pcid
+    assert refused(b.read_message, a.write_message())
+    a, b, _ = pair()
+    m1 = bytearray(a.write_message())
+    m1[40] ^= 1
+    assert refused(b.read_message, bytes(m1))
+    a, b, _ = pair()
+    assert refused(b.read_message, a.write_message()[:95]) and refused(noise.Handshake(False, noise.private_key(), b"p").read_message, b"\x00" * 96)   # short; a low-order key
+    try:
+        noise.Handshake(True, noise.private_key(), b"p")
+        raise AssertionError("an initiator without the PC's key")
+    except ValueError:
+        pass
+    ta, tb = session()
+    c1, c2 = ta.seal(b"one"), ta.seal(b"two")
+    assert refused(tb.open, c2) and tb.dead and refused(tb.open, c1)   # reordered: ended, and stays ended
+    ta, tb = session()
+    c1 = ta.seal(b"one")
+    assert tb.open(c1) == b"one" and refused(tb.open, c1) and tb.dead   # replayed
+    ta, tb = session()
+    c1 = bytearray(ta.seal(b"one"))
+    c1[-1] ^= 1
+    assert refused(tb.open, bytes(c1))   # changed
+    ta, tb = session()
+    assert refused(tb.open, ta.seal(b"one")[:10]) and refused(ta.seal, b"x" * (noise.MAX_MSG - noise.TAG + 1))   # cut; too large
+    ta, tb = session()
+    assert refused(ta.open, ta.seal(b"mine"))   # a direction's key doesn't open its own messages
+    assert noise.hkdf(b"\x00" * 32, b"", 3)[2] != noise.hkdf(b"\x00" * 32, b"", 2)[1] and noise.prologue("ab") == b"undercover-remote/1ab"
+    return "cacophony IK vector, 6 messages; cross-vectors match; 12 refusals"
+
+
+@check("Remote, the relay's framing (core/relaywire.py): batches of length-prefixed Noise messages pack and unpack; a batch never exceeds one 1 MiB relay message; cut-off, empty, zero-length and oversized input is refused; the session number in front of the PC's messages")
+def u_relaywire():
+    import random
+    from undercover.core import relaywire as w
+    rng = random.Random(1220)
+    msgs = [rng.randbytes(n) for n in (1, 16, 255, 256, 65535, 4096)]
+    b = w.pack(msgs)
+    assert w.unpack(b) == msgs and len(b) == sum(2 + len(m) for m in msgs)
+    assert w.split_session(w.with_session(7, b)) == (7, b) and w.with_session(0xFFFFFFFF, b"\x00\x01a")[:4] == b"\xff\xff\xff\xff"
+
+    def refused(fn, *args):
+        try:
+            fn(*args)
+        except w.WireError:
+            return True
+        return False
+
+    assert refused(w.pack, []) and refused(w.pack, [b""]) and refused(w.pack, [b"x" * 65536]) and refused(w.pack, [b"x" * 65535] * 17)
+    assert refused(w.unpack, b"") and refused(w.unpack, b"\x00") and refused(w.unpack, b"\x00\x00") and refused(w.unpack, b"\x00\x05abc") and refused(w.unpack, b"\x00\x01ab")
+    assert refused(w.unpack, b"\x00\x01a" * 400000)   # over one relay message
+    assert refused(w.with_session, 0, b) and refused(w.with_session, 1 << 32, b) and refused(w.split_session, b"\x00\x00\x00\x01") and refused(w.split_session, b"\x00\x00\x00\x00\x00\x01a")
+    full = [b"x" * 65535] * 40   # 2.6 MB of sealed messages: three relay messages, each within the cap, order kept
+    parts = w.batches(full)
+    assert len(parts) == 3 and all(len(p) <= w.MAX_BATCH for p in parts) and [m for p in parts for m in w.unpack(p)] == full
+    assert w.batches([]) == [] and len(w.with_session(1, parts[0])) <= w.MAX_RELAY
+    for _ in range(300):   # random bytes never get past as a batch unless every byte belongs to a message
+        junk = rng.randbytes(rng.randrange(1, 200))
+        try:
+            got = w.unpack(junk)
+        except w.WireError:
+            continue
+        assert w.pack(got) == junk
+    return "pack / unpack, the cap, 13 refusals, 300 random inputs"
+
+
+class _FakeWsServer:
+    """A stand-in relay for the client's tests: one loopback socket, one connection, a script of what to do with it."""
+
+    def __init__(self, script, answer=None):
+        import socket
+        import threading
+        self.script, self.answer = script, answer
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.port = self.sock.getsockname()[1]
+        self.seen: dict = {}
+        self.error = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        from undercover.core import wsclient as ws
+        try:
+            conn, _ = self.sock.accept()
+            conn.settimeout(10)
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += conn.recv(4096)
+            lines = head.decode().split("\r\n")
+            hdr = {k.lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:] if ln)}
+            self.seen.update(request=lines[0], headers=hdr)
+            if self.answer is not None:
+                conn.sendall(self.answer(hdr))
+            else:
+                proto = hdr.get("sec-websocket-protocol", "").split(",")[0].strip()
+                conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                              f"Sec-WebSocket-Accept: {ws.accept_key(hdr['sec-websocket-key'])}\r\n"
+                              + (f"Sec-WebSocket-Protocol: {proto}\r\n" if proto else "") + "\r\n").encode())
+            self.script(conn, ws.Parser(from_client=True), self.seen)
+            conn.close()
+        except Exception as e:   # noqa: BLE001 - the test reads it
+            self.error = e
+        finally:
+            self.sock.close()
+
+    def url(self, path="/relay/pc/abc"):
+        return f"ws://127.0.0.1:{self.port}{path}"
+
+
+@check("Remote, the WebSocket client (core/wsclient.py): a 1 MiB message there and back through a stand-in server on loopback, text, pings answered, the server's close; refused: a wrong accept value, a subprotocol not offered, no 101, a long handshake answer, a masked frame, reserved bits, a message over the cap (on its declared length), ws:// to anything but this machine; the frame parser fed 4,000 random and mutated inputs only ever says WsError and never buffers past the cap")
+def u_wsclient():
+    import random
+    import struct
+    from undercover.core import wsclient as ws
+    rng = random.Random(1220)
+
+    def raw(fin, op, payload):   # an unmasked server frame, FIN as asked
+        f = bytearray(ws.frame(op, payload, mask=False))
+        if not fin:
+            f[0] &= 0x7F
+        return bytes(f)
+
+    def echo(conn, parser, seen):
+        seen["got"] = []
+        while True:
+            data = conn.recv(65536)
+            if not data:
+                return
+            for op, payload in parser.feed(data):
+                seen["got"].append((op, len(payload)))
+                if op == ws.CLOSE:
+                    conn.sendall(ws.frame(ws.CLOSE, payload[:2], mask=False))
+                    return
+                if op in (ws.BINARY, ws.TEXT):
+                    half = len(payload) // 2   # answered in two fragments, with a ping between them
+                    conn.sendall(raw(False, op, payload[:half]))
+                    conn.sendall(raw(True, ws.PING, b"hi"))
+                    conn.sendall(raw(True, ws.CONT, payload[half:]))
+
+    srv = _FakeWsServer(echo)
+    c = ws.connect(srv.url("/relay/pc/abc?x=1"), protocols=["undercover.v1"], headers={"X-Test": "1"})
+    assert c.protocol == "undercover.v1" and srv.seen["request"] == "GET /relay/pc/abc?x=1 HTTP/1.1" and srv.seen["headers"]["x-test"] == "1"
+    assert srv.seen["headers"]["host"] == f"127.0.0.1:{srv.port}" and srv.seen["headers"]["sec-websocket-version"] == "13"
+    big = rng.randbytes(1 << 20)
+    c.send(big)
+    assert c.recv(timeout=20) == big
+    c.send("tëxt")
+    assert c.recv(timeout=10) == "tëxt"
+    c.send(b"")
+    assert c.recv(timeout=10) == b""
+    c.close()
+    srv.thread.join(10)
+    assert srv.error is None, srv.error
+    got = srv.seen["got"]
+    assert got[0] == (ws.BINARY, 1 << 20) and (ws.PONG, 2) in got and got[-1][0] == ws.CLOSE, got   # masked right; pings answered; closed properly
+    try:
+        c.send(b"x")
+        raise AssertionError("sent after close")
+    except ws.WsError:
+        pass
+
+    def refused(script=None, answer=None, exc=ws.WsError, **kw):
+        s = _FakeWsServer(script or (lambda conn, p, seen: time.sleep(0.2)), answer)
+        try:
+            conn = ws.connect(s.url(), **kw)
+            conn.recv(timeout=10)
+        except exc:
+            return True
+        finally:
+            s.thread.join(10)
+        return False
+
+    ok101 = lambda h, extra="": ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: " + ws.accept_key(h["sec-websocket-key"]) + "\r\n" + extra + "\r\n").encode()   # noqa: E731
+    assert refused(answer=lambda h: b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+    assert refused(answer=lambda h: b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n")
+    assert refused(answer=lambda h: ok101(h, "Sec-WebSocket-Protocol: other\r\n"), protocols=["undercover.v1"])
+    assert refused(answer=lambda h: ok101(h), protocols=["undercover.v1"])   # we offered one; the server chose none
+    assert refused(answer=lambda h: ok101(h, "Sec-WebSocket-Extensions: permessage-deflate\r\n"))
+    assert refused(answer=lambda h: b"HTTP/1.1 101 OK\r\n" + b"X-Pad: " + b"a" * 9000 + b"\r\n\r\n")
+    assert refused(answer=lambda h: b"")   # closed during the handshake
+    assert refused(lambda conn, p, seen: conn.sendall(ws.frame(ws.BINARY, b"masked", mask=True)))
+    assert refused(lambda conn, p, seen: conn.sendall(b"\xc2\x01a"))   # RSV1
+    assert refused(lambda conn, p, seen: conn.sendall(b"\x82\x7f" + struct.pack(">Q", (1 << 20) + 65)))   # declared over the cap: refused before its bytes come
+    assert refused(lambda conn, p, seen: conn.sendall(b"\x80\x01a"))   # a continuation of nothing
+    assert refused(lambda conn, p, seen: conn.sendall(b"\x89\x7e\x00\x7e" + b"a" * 126))   # a long ping
+    assert refused(lambda conn, p, seen: conn.sendall(b"\x81\x02\xff\xfe"))   # text that isn't UTF-8
+    assert refused(lambda conn, p, seen: conn.sendall(ws.frame(ws.CLOSE, struct.pack(">H", 4001) + b"resting", mask=False)), exc=ws.WsClosed)
+    assert refused(lambda conn, p, seen: None)   # gone without a close frame
+    s = _FakeWsServer(lambda conn, p, seen: time.sleep(1.0))
+    conn = ws.connect(s.url())
+    try:
+        conn.recv(timeout=0.2)
+        raise AssertionError("no timeout")
+    except TimeoutError:
+        pass
+    conn.close()
+    s.thread.join(10)
+    for bad in ("ws://192.0.2.1/x", "ws://example.com/x", "http://127.0.0.1/x", "wss://user:pw@example.com/x", "wss:///x"):
+        try:
+            ws.connect(bad, timeout=1)
+            raise AssertionError(bad)
+        except ws.WsError as e:
+            assert "only wss" in str(e) or "plain host" in str(e), (bad, e)
+    try:
+        ws.connect("ws://127.0.0.1:9/x", headers={"X": "a\r\nInjected: 1"}, timeout=1)
+        raise AssertionError("a header with a line break")
+    except ws.WsError as e:
+        assert "line break" in str(e), e
+    # the parser: every size boundary round-trips; then random and mutated input
+    for n in (0, 1, 125, 126, 127, 65535, 65536, 70000):
+        data = rng.randbytes(n)
+        assert ws.Parser(from_client=True).feed(ws.frame(ws.BINARY, data)) == [(ws.BINARY, data)], n
+        assert ws.Parser().feed(ws.frame(ws.TEXT, data, mask=False)) == [(ws.TEXT, data)], n
+    cap, errors, whole = 4096, 0, 0
+    for k in range(4000):
+        p = ws.Parser(max_message=cap)
+        if k % 2:
+            stream = rng.randbytes(rng.randrange(1, 400))
+        else:   # valid frames, then a few bytes changed
+            stream = bytearray(b"".join(ws.frame(rng.choice((ws.TEXT, ws.BINARY, ws.PING, ws.PONG)), rng.randbytes(rng.choice((0, 5, 125, 126, 300, 3000))), mask=False) for _ in range(rng.randrange(1, 5))))
+            for _ in range(rng.randrange(0, 4)):
+                stream[rng.randrange(len(stream))] = rng.randrange(256)
+            stream = bytes(stream)
+        try:
+            i = 0
+            while i < len(stream):
+                step = rng.randrange(1, 64)
+                whole += len(p.feed(stream[i:i + step]))
+                i += step
+                assert p.buffered() <= cap + 14 + 125 + 64, p.buffered()   # never more than a message, a header and the chunk in hand
+        except ws.WsError:
+            errors += 1
+    assert errors > 500 and whole > 500, (errors, whole)
+    return f"1 MiB echo; 16 refusals; parser: 4,000 inputs, {errors} refused, {whole} messages read"
+
+
 @check("the real folders (uploads, output, models, cache, voices) and settings files are exactly as they were when this run started")
 def a_untouched(before: dict, dirs: dict, busy: set = frozenset(), since: float | None = None):
     """busy: the projects the user's server was training when the run started; with the ones it trained during the
@@ -19333,7 +19657,8 @@ def main():
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
-               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac):
+               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
+               u_noise, u_relaywire, u_wsclient):
         fn()
     if not a.unit_only:
         if a.port:   # someone else's server (7861 for a manual look): nothing that writes
