@@ -109,7 +109,9 @@ NOT_OFFERED_WHY = "UnderCover Remote isn't part of this release yet."
 
 
 def offered() -> bool:
-    return OFFERED or _test_mode() or linked()
+    if OFFERED or _test_mode() or linked():
+        return True
+    return _UNREADABLE[0] is not None   # (a record that can't be read may be a linked PC's: its card says why Remote is off)
 
 
 def pc_name() -> str:

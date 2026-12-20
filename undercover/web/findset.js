@@ -186,6 +186,7 @@ function findPlace() {
   // the phone's state says whether this version offers the link (an entry above); it's loaded when Settings opens, so from the other
   // two rooms it's asked for once here
   if (typeof PH === "object" && !PH.st && !FIND.askedPhone && typeof loadPhone === "function") { FIND.askedPhone = true; loadPhone().then(() => findRun()); }
+  if (typeof RM === "object" && !RM.st && !FIND.askedRemote && typeof loadRemote === "function") { FIND.askedRemote = true; loadRemote().then(() => findRun()); }
 }
 
 (function () {

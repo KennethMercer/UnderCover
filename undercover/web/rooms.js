@@ -457,6 +457,9 @@ setTimeout(loadDoctor, 4000);   // once after the page opens, so a problem shows
 // and its one approval), then the card holds the phones asking in (Allow / No), the QR of the link's pair page (or a
 // typed code, on request) and the phones with Remove. It checks every few seconds while something can change on its own.
 const PH = { st: null, tick: null, poll: null, seen: null, drawn: {} };
+// a phone's page, or one opened from afar (UnderCover Remote): the PC's cards aren't theirs. Unknown until /api/status
+// has answered, and then it counts as the PC's (a stored room opens before that)
+const AWAY_PAGE = () => ["phone", "remote"].includes(document.body.dataset.client);
 const phoneDraw = (id, html) => { if (PH.drawn[id] === html) return false; PH.drawn[id] = html; $(`#${id}`).innerHTML = html; return true; };
 const PHONE_STEP = { fetching: "Getting the secure link (about 39 MB, once).", starting: "Starting the secure link…",
   "sign-in": "Sign in to Tailscale, the free service that carries the link. Pick one sign-in you don't use for Tailscale already, like a Google, Microsoft, Apple or GitHub account, and finish with that one. Switching partway through ends in Tailscale's “session expired”.",
@@ -465,7 +468,7 @@ const PHONE_STEP = { fetching: "Getting the secure link (about 39 MB, once).", s
 // a retried error in basic view: what it means, not the driver's words (those are Deep Cover's)
 const PHONE_NET = /dial tcp|no such host|getaddrinfo|connectex|connection (?:refused|reset)|network is unreachable|i\/o timeout|timed out|TLS handshake|\bEOF\b/i;
 async function loadPhone(after) {
-  if (document.body.dataset.client !== "pc") return;   // (a phone, or a page opened from afar)
+  if (AWAY_PAGE()) return;
   try { PH.st = after || await api("/api/phone"); } catch (e) { $("#phone-step").hidden = false; $("#phone-step").textContent = e.message; return; }
   renderPhone();
 }
@@ -556,7 +559,7 @@ function renderPhone() {
 const RM = { st: null, url: null, tick: null, poll: null, seen: null };
 const REMOTE_HOST = s => (s.host.site || "").replace(/^https?:\/\//, "");
 async function loadRemote(after) {
-  if (document.body.dataset.client !== "pc") return;
+  if (AWAY_PAGE()) return;
   try { RM.st = after || await api("/api/remote"); } catch (e) { return; }   // (an older server: no card)
   if (RM.st.url) RM.url = { url: RM.st.url, qr: RM.st.qr, until: RM.st.until, add: !!RM.add };
   renderRemote();
@@ -564,13 +567,13 @@ async function loadRemote(after) {
 function renderRemote() {
   const s = RM.st, now = Date.now() / 1000;
   const out = s.codes.filter(c => c.until > now).sort((a, b) => b.until - a.until)[0];
-  if (RM.url && (!out || RM.url.until <= now)) RM.url = null;   // used, or run out
+  if (RM.url && !s.codes.some(c => c.until === RM.url.until && c.until > now)) RM.url = null;   // its own code was used, or ran out
   $("#set-remote-row").hidden = !s.offered;
   $("#set-remote-say").textContent = s.unreadable ? "Remote's record (remote.json) can't be read, so Remote is off. Nothing was changed in it."
     : `Use this PC from any browser, anywhere: log in with Discord at ${REMOTE_HOST(s)}. Sealed end to end, so the site in the middle carries it and can't read it.`;
   $("#remote-link").hidden = s.linked || !!out || s.unreadable;
-  $("#remote-on").hidden = !s.linked || s.on || s.unreadable;
   const open = s.offered && !s.unreadable && (s.linked || !!out);
+  $("#remote-on").hidden = !open || s.on;
   $("#remote-box").hidden = !open;
   clearInterval(RM.tick); clearInterval(RM.poll);
   if (!open) return;
@@ -581,7 +584,7 @@ function renderRemote() {
     : s.link.text || "Connecting…";
   $("#remote-status").hidden = !say; $("#remote-status").textContent = say;
   // a link that is out: its QR and address while this page still has them (they are shown once), else only its time
-  $("#remote-linking").hidden = !RM.url; $("#remote-out").hidden = !out || !!RM.url;
+  $("#remote-linking").hidden = !RM.url || !s.on; $("#remote-out").hidden = !out || (!!RM.url && s.on);   // (off: nothing would answer the link)
   if (RM.url) {
     phoneDraw("remote-qr", RM.url.qr);   // an SVG made by the server (core/qr.py)
     $("#remote-open").href = RM.url.url;
@@ -590,7 +593,7 @@ function renderRemote() {
   }
   if (out) {
     const left = () => {
-      const t = Math.round(out.until - Date.now() / 1000);
+      const t = Math.ceil(out.until - Date.now() / 1000);   // (rounded up: at 0 the code is past, here and at the server)
       if (t <= 0) { clearInterval(RM.tick); RM.url = null; return loadRemote(); }
       $("#remote-left").textContent = `Works once, for another ${mmss(t)}. Anyone with this link can take that place, so don't pass it on.`;
       $("#remote-out-left").textContent = `A link is out for another ${mmss(t)}.`;
@@ -603,7 +606,7 @@ function renderRemote() {
   const fresh = was ? devices.find(d => !was.has(d.id)) : null;
   if (fresh) showError(`${fresh.name} is linked.`, "UnderCover Remote", null, true);
   const drew = phoneDraw("remote-people", devices.map(d => `
-    <div class="sys" data-device="${esc(d.id)}"><span><b>${esc(d.name)}</b>${facts([d.person.owner ? `${esc(d.person.label)} (you)` : esc(d.person.label),
+    <div class="sys" data-device="${esc(d.id)}"><span><b>${esc(d.name)}</b>${facts([d.person.owner ? `${d.person.label} (you)` : d.person.label,   // (facts escapes)
       `Linked ${dayWord(d.added)}`, d.used > d.added + 60 ? `Last used ${dayWord(d.used)}` : ""].filter(Boolean))}</span>
       <span class="acts"><button class="btn" type="button" data-remove="${esc(d.id)}">Remove</button></span></div>`).join(""));
   if (drew) $$("#remote-people [data-remove]").forEach(b => confirmClick(b, "Remove? Click again", async () => {

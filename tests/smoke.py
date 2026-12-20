@@ -20881,6 +20881,12 @@ def u_remote_card():
             for path in ("/api/remote/link", "/api/remote"):
                 assert remote_api.handle(h, "POST", path) and said.pop() == (409, remote.NOT_OFFERED_WHY), path
             assert not remote.enabled() and not remote.linking() and not remote.state_file().exists(), "something was made anyway"
+            remote.state_file().write_text("{not json", encoding="utf-8")   # a record that can't be read keeps its card, which says why
+            remote.forget_cache()
+            assert remote.offered() and remote_api.state()["unreadable"] and not remote.enabled()
+            remote.state_file().unlink()
+            remote.forget_cache()
+            assert not remote.offered()
             remote.OFFERED = True
             assert remote.offered()
         finally:
@@ -20893,8 +20899,18 @@ def u_remote_card():
     const base = { on: false, linked: false, full_rights: true, offered: true, unreadable: false, name: "DESK", host: { name: "catcave", site: "https://undercover.example" },
                    people: [], codes: [], notices: [], link: { state: "off", text: "", until: null, sessions: [] } };
     const show = (st, url) => { RM.st = { ...base, ...st }; RM.url = url || null; renderRemote(); };
-    document.body.dataset.client = "pc";
+    // the client isn't known yet (no /api/status here): the cards' loaders still ask, as on a PC whose last room was Settings
+    const asked = [], wasApi = api;
+    delete document.body.dataset.client;
+    api = async (p, o) => { asked.push(p); throw new Error("absent"); };
     showTab("safehouse"); showRoom("settings");
+    ok("the cards ask before the client is known", asked.includes("/api/remote") && asked.includes("/api/phone"));
+    for (const c of ["phone", "remote"]) { asked.length = 0; document.body.dataset.client = c; await loadRemote(); await loadPhone();
+      ok(`a ${c === "phone" ? "phone's page" : "page from afar"} doesn't ask`, !asked.length); }
+    document.body.dataset.client = "pc";
+    asked.length = 0; RM.st = null; FIND.askedRemote = false; showRoom("system"); await wait(50);
+    ok("Find a setting asks for Remote's state from another room, once", asked.filter(p => p === "/api/remote").length === 1);
+    showRoom("settings"); api = wasApi;
     ok("no card before the server says so", gone($("#set-remote-row")) && gone($("#remote-box")));
     show({ offered: false });
     ok("not offered: no row", gone($("#set-remote-row")) && gone($("#remote-box")));
@@ -20911,8 +20927,17 @@ def u_remote_card():
     ok("after a reload: only its time and a new link", gone($("#remote-linking")) && !gone($("#remote-out")) && /A link is out for another/.test($("#remote-out-left").textContent));
     show({ ...out, codes: [] }, { url: link, qr: "<svg></svg>", until: now + 600 });
     ok("a used link leaves the page", gone($("#remote-box")) && RM.url === null);
+    show({ ...out, codes: [{ kind: "device", until: now + 500 }] }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("... also while another code is out", RM.url === null && gone($("#remote-linking")) && !gone($("#remote-out")));
+    show({ ...out, on: false, link: base.link }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("off with a link out: Turn on, and no QR that nothing would answer", !gone($("#remote-on")) && gone($("#remote-linking")) && /Remote is off/.test($("#remote-status").textContent));
+    asked.length = 0; api = async p => { asked.push(p); return RM.st; };   // (a server that still lists the code until it is past)
+    show({ ...out, codes: [{ kind: "link", until: Date.now() / 1000 + 0.4 }] });
+    await wait(1400);
+    ok(`a link's last moments ask the server once, when it is past (${asked.join(" ")})`, asked.filter(p => p === "/api/remote").length === 1 && gone($("#remote-box")));
+    api = wasApi;
     const dev = { id: "d1", name: evil, added: now - 86400 * 3, added_by: "link", used: now - 3600 };
-    const linked = { on: true, linked: true, people: [{ sub: "s", label: evil, owner: true, groups: [], may_add: true, devices: [dev, { ...dev, id: "d2", name: "Laptop" }] }],
+    const linked = { on: true, linked: true, people: [{ sub: "s", label: "Tom & <b>Jerry</b>", owner: true, groups: [], may_add: true, devices: [dev, { ...dev, id: "d2", name: "Laptop" }] }],
                      notices: [1, 2, 3, 4, 5, 6, 7].map(i => ({ at: now - 100 + i, who: evil, device: "Laptop", what: "did thing " + i })),
                      link: { state: "connected", text: "", until: null, sessions: [{ device: "d1", person: "x", name: "y" }] } };
     show(linked);
@@ -20920,6 +20945,7 @@ def u_remote_card():
        && !gone($("#remote-rights-row")) && $("#remote-rights").getAttribute("aria-checked") === "true" && gone($("#remote-link")) && gone($("#remote-on"))
        && !gone($("#remote-unlink")) && !gone($("#remote-off")) && $("#remote-status").textContent === "1 device is in right now.");
     ok("names are text", !$("#remote-box img") && document.title !== "1" && $("#remote-people").textContent.includes("<img src=x") && $("#remote-notices").textContent.includes("<img src=x"));
+    ok("a person's name is shown as typed, once escaped", $("#remote-people .fact").textContent === "Tom & <b>Jerry</b> (you)");
     ok("the last five things done from afar, newest first", $$("#remote-notices .sys").length === 5 && $$("#remote-notices .sys")[0].textContent.includes("did thing 7"));
     show({ ...linked, full_rights: false, link: { ...linked.link, sessions: [] } });
     ok("full rights off shows off; nobody in", $("#remote-rights").getAttribute("aria-checked") === "false" && $("#remote-status").textContent === "Ready. Nobody is in right now.");
