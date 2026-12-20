@@ -1,6 +1,6 @@
 // UnderCover Remote's relay: one Relay Durable Object per PC. It holds the PC's WebSocket and its visitors' WebSockets
 // and passes sealed messages between them by session number. It can't read them, and it keeps no tokens, keys or
-// content: only when the PC was last seen ("seen") and two counts ("left").
+// content: only when the PC was last seen ("seen"), its connection's number ("gen") and two counts ("left").
 //
 // Who may connect was settled before this object is reached: the door checks a signed ticket (door.js), and the
 // Ledger has already charged for the connection. What this object adds:
@@ -8,21 +8,26 @@
 //     waiting it gets PRE_MSGS messages, PRE_BYTES bytes and PRE_SECONDS seconds, and the PC gets PRE_PC_MSGS about it.
 //     All of that was paid for as it connected, so a stranger can't spend a PC's share of the day;
 //   - every message after that is counted: the Relay asks the Ledger for BLOCK messages at a time;
-//   - at most SESSIONS vouched-for sessions, PRE_PER_PC waiting ones, PRE_PER_IP of them from one address.
+//   - at most SESSIONS vouched-for sessions, PRE_PER_PC waiting ones, PRE_PER_IP of them from one address;
+//   - the Ledger is told promptly what it needs to keep the day fair: the PC's vouches (every REPORT_AFTER of them,
+//     and as the PC goes), that the PC has gone (so the next visitors are told "offline" by the Ledger, cheaply), and
+//     any visitor it had let through that this object turned away (so that visitor's prepaid cost comes back).
 //
 // Everything this object must remember between messages lives on the sockets themselves (their attachments), so it
 // can sleep (WebSocket Hibernation) between messages at no cost and lose nothing. When the PC's connection ends,
 // what it had paid for and not used is kept ("left") for its next connection.
-//   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched }   (own: the owner's account)
+//   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen }   (own: the owner's account; vouched: {sub: n};
+//                        gen: the Ledger's number for this connection of the PC)
 //   a visitor's socket:  { r: "c", s, sub, ip, auth, t0, pm, pb, pp, u }
 
-import { CLOSE, BLOCK, MAX_RELAY, MAX_NOTE, PRE_MSGS, PRE_PC_MSGS, PRE_BYTES, PRE_SECONDS, PRE_PER_IP, PRE_PER_PC, SESSIONS } from "./config.js";
+import { CLOSE, BLOCK, MAX_RELAY, MAX_NOTE, PRE_MSGS, PRE_PC_MSGS, PRE_BYTES, PRE_SECONDS, PRE_PER_IP, PRE_PER_PC, SESSIONS, REPORT_AFTER } from "./config.js";
 
 const REASON = {
   [CLOSE.replaced]: "another connection took over", [CLOSE.offline]: "the PC went dark", [CLOSE.preauth]: "not let in",
   [CLOSE.dropped]: "ended by the PC", [CLOSE.full]: "the PC is full", [CLOSE.resting]: "the relay is resting until 00:00 UTC",
   [CLOSE.pcShare]: "this PC has used its share of today", [CLOSE.subShare]: "this account has used its share of today",
   [CLOSE.unknown]: "this PC isn't registered", [CLOSE.busy]: "too many are waiting",
+  [CLOSE.waits]: "too many tries today that no PC let in: back at 00:00 UTC",
 };
 
 // Cloudflare's plumbing, in one place (the checks swap it for a stand-in).
@@ -42,6 +47,13 @@ export function turnedAway(code, reason = REASON[code] || "") {
 
 const att = ws => { try { return ws.deserializeAttachment() || null; } catch { return null; } };
 const note = (ws, body) => { try { ws.send(JSON.stringify(body)); } catch { /* it has gone: its close will follow */ } };
+// Per-account counts, added together ({sub: n}); anything that isn't one is dropped.
+const merge = (...maps) => {
+  const out = {};
+  for (const m of maps) for (const [k, n] of Object.entries(m && typeof m === "object" ? m : {})) if (Number.isInteger(n) && n > 0) out[k] = (out[k] || 0) + n;
+  return out;
+};
+const total = m => Object.values(m || {}).reduce((a, n) => a + n, 0);
 
 export class Relay {
   constructor(state, env, clock = () => Date.now()) {
@@ -49,14 +61,16 @@ export class Relay {
     this.env = env;
     this.clock = clock;
     this.asking = null;   // the one ask of the Ledger in flight, if any
+    this.keeping = null;  // the last write of what a PC's connection left, if any
   }
 
   // The door has checked the ticket and says who this is in X-UC-* headers of its own (for a PC, sub is its owner).
   async fetch(request) {
     const h = request.headers;
-    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "" };
+    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "", gen: Number(h.get("X-UC-Gen")) || 0 };
     if (who.role === "kick") {   // the PC was unlinked: its connection and its sessions end now
-      this.closeAll(CLOSE.unknown);
+      this.closeAll(CLOSE.unknown, false);
+      await this.keeping;
       await this.ctx.storage.delete("left");
       return new Response(null, { status: 204 });
     }
@@ -75,25 +89,66 @@ export class Relay {
   async admit(who) {
     if (who.role === "pc") return null;
     if (who.role !== "c") return { code: 1008 };
-    if (!this.pc()) { const seen = await this.ctx.storage.get("seen"); return { code: CLOSE.offline, reason: seen ? "last seen " + seen : "never seen" }; }
+    if (!this.pc()) {   // the Ledger thought the PC was here: it is told otherwise, and gives the visitor's prepaid cost back
+      await this.tell({ op: "away", pcid: who.pcid, sub: who.sub, offline: true, gen: (await this.ctx.storage.get("gen")) || 0 });
+      const seen = await this.ctx.storage.get("seen");
+      return { code: CLOSE.offline, reason: seen ? "last seen " + seen : "never seen" };
+    }
     this.sweep();
     const waiting = this.live("c").map(att).filter(a => !a.auth);
-    if (waiting.length >= PRE_PER_PC || waiting.filter(a => a.ip === who.ip).length >= PRE_PER_IP) return { code: CLOSE.busy };
+    if (waiting.length >= PRE_PER_PC || waiting.filter(a => a.ip === who.ip).length >= PRE_PER_IP) {
+      await this.tell({ op: "away", pcid: who.pcid, sub: who.sub });
+      return { code: CLOSE.busy };
+    }
     return null;
+  }
+
+  // One call to the Ledger. -> its answer, or null when there was none.
+  async tell(ask) {
+    try {
+      const stub = this.env.LEDGER.get(this.env.LEDGER.idFromName("ledger"));
+      return await (await stub.fetch("https://ledger/", { method: "POST", body: JSON.stringify(ask) })).json();
+    } catch { return null; }
+  }
+
+  // Take what this object hasn't told the Ledger yet: the messages each visitor's account sent (from the visitors'
+  // sockets) and the PC's vouches (from the PC's socket, when given). Taken first, so nothing is told twice.
+  untold(pc = null) {
+    const subs = {};
+    for (const c of this.live("c")) {
+      const a = att(c);
+      if (a.u > 0) { subs[a.sub] = (subs[a.sub] || 0) + a.u; a.u = 0; c.serializeAttachment(a); }
+    }
+    let vouched = {};
+    if (pc) { const pa = att(pc); vouched = merge(pa.vouched); pa.vouched = {}; pc.serializeAttachment(pa); }
+    return { subs, vouched };
+  }
+
+  // A few vouches untold: tell the Ledger now (each moves its connection out of "pre"), without asking for messages.
+  async report(pc) {
+    const pa = att(pc);
+    const { subs, vouched } = this.untold(pc);
+    const got = await this.tell({ op: "report", pcid: pa.pcid, owner: pa.own, subs, vouched });
+    if (!got || !got.ok) {   // not told: they wait for the next time (on whichever connection the PC has then)
+      const now = this.pc();
+      if (now) { const na = att(now); na.vouched = merge(na.vouched, vouched); now.serializeAttachment(na); } else await this.keep({ allow: 0, vouched });
+    }
   }
 
   async attach(ws, who) {
     const now = this.clock();
     if (who.role === "pc") {
       // what the connection before this one had paid for and not used, and the vouches it hadn't reported yet
-      let allow = 0, vouched = 0;
-      for (const old of this.live("pc")) { const o = att(old); allow += o.allow; vouched += o.vouched; this.end(old, CLOSE.replaced); }
+      let allow = 0, vouched = {};
+      for (const old of this.live("pc")) { const o = att(old); allow += o.allow; vouched = merge(vouched, o.vouched); this.end(old, CLOSE.replaced); }
+      await this.keeping;
       const left = await this.ctx.storage.get("left");
-      if (left) { allow += left.allow; vouched += left.vouched; await this.ctx.storage.delete("left"); }
+      if (left) { allow += left.allow || 0; vouched = merge(vouched, left.vouched); await this.ctx.storage.delete("left"); }
       this.closeVisitors(CLOSE.offline);   // their sessions belonged to the connection that just went
       this.ctx.acceptWebSocket(ws, ["pc"]);
-      ws.serializeAttachment({ r: "pc", pcid: who.pcid, own: who.sub, allow: Math.min(allow, BLOCK), next: 1, vouched: Math.min(vouched, BLOCK) });
+      ws.serializeAttachment({ r: "pc", pcid: who.pcid, own: who.sub, allow: Math.min(allow, BLOCK), next: 1, vouched, gen: who.gen });
       this.ctx.storage.put("seen", now);
+      this.ctx.storage.put("gen", who.gen);
       note(ws, { t: "ready" });
       return;
     }
@@ -106,25 +161,35 @@ export class Relay {
     note(pc, { t: "open", s });
   }
 
-  // End one socket ourselves. A visitor's end is told to the PC unless the PC asked for it.
-  end(ws, code, tellPc = true) {
+  // End one socket ourselves. A visitor's end is told to the PC unless the PC asked for it; a PC's leaves what it
+  // hadn't used for its next connection unless it was replaced (it hands its counts straight over) or unlinked.
+  end(ws, code, tellPc = true, keep = true) {
     const a = att(ws);
     if (!a || a.done) return;
     a.done = true;
     try { ws.serializeAttachment(a); } catch { /* already gone */ }
     try { ws.close(code, REASON[code] || ""); } catch { /* already gone */ }
     if (a.r === "c" && tellPc) { const pc = this.pc(); if (pc) note(pc, { t: "close", s: a.s }); }
-    if (a.r === "pc" && code !== CLOSE.replaced) this.keep(a);   // (a replaced one hands its counts straight over)
+    if (a.r === "pc" && code !== CLOSE.replaced && keep) this.keep(a);
   }
 
-  // The PC's connection has ended: what it paid for and didn't use waits for the next one.
-  keep(a) { if (a.allow > 0 || a.vouched > 0) this.ctx.storage.put("left", { allow: a.allow, vouched: a.vouched }); }
+  // The PC's connection has ended: what it paid for and didn't use, and the vouches not yet told, wait for the next
+  // one (added to anything already waiting). One at a time, in order (this.keeping), so none is lost.
+  keep(a) {
+    const vouched = merge(a.vouched), allow = Math.max(0, a.allow || 0);
+    this.keeping = (this.keeping || Promise.resolve()).then(async () => {
+      if (!allow && !total(vouched)) return;
+      const left = (await this.ctx.storage.get("left")) || {};
+      await this.ctx.storage.put("left", { allow: Math.min((left.allow || 0) + allow, BLOCK), vouched: merge(left.vouched, vouched) });
+    }).catch(() => { /* storage refused: the counts are lost, which costs only fairness */ });
+    return this.keeping;
+  }
 
   closeVisitors(code) { for (const c of this.live("c")) this.end(c, code, false); }
 
-  closeAll(code) {
+  closeAll(code, keep = true) {
     this.closeVisitors(code);
-    for (const pc of this.live("pc")) this.end(pc, code);
+    for (const pc of this.live("pc")) this.end(pc, code, true, keep);
     this.ctx.storage.put("seen", this.clock());
   }
 
@@ -150,24 +215,20 @@ export class Relay {
   // Ask the Ledger for a block, with what each account sent and how many sessions the PC vouched for since the last
   // ask. -> true when a block was granted (it is on the PC's socket, or kept for its next one).
   async ask(pa) {
-    const subs = {}, reported = pa.vouched;
-    for (const c of this.live("c")) {
-      const a = att(c);
-      if (a.u > 0) { subs[a.sub] = (subs[a.sub] || 0) + a.u; a.u = 0; c.serializeAttachment(a); }
-    }
-    let got;
-    try {
-      const stub = this.env.LEDGER.get(this.env.LEDGER.idFromName("ledger"));
-      got = await (await stub.fetch("https://ledger/", { method: "POST", body: JSON.stringify({ op: "grant", pcid: pa.pcid, owner: pa.own, subs, vouched: reported }) })).json();
-    } catch { got = { ok: false, why: "resting" }; }   // no answer is a no
-    if (!got || !got.ok) { this.closeAll(got && got.why === "pc" ? CLOSE.pcShare : CLOSE.resting); return false; }
-    if (!Number.isInteger(got.block) || got.block < 2) { this.closeAll(CLOSE.resting); return false; }
-    const block = got.block - 1;   // the ask itself was one
+    const { subs, vouched } = this.untold(this.pc());
+    const got = await this.tell({ op: "grant", pcid: pa.pcid, owner: pa.own, subs, vouched });   // no answer is a no
     const pc = this.pc();   // (the PC's connection may have changed while the Ledger answered)
-    if (!pc) { this.keep({ allow: block, vouched: 0 }); return true; }
+    if (!got || !got.ok || !Number.isInteger(got.block) || got.block < 2) {
+      // (an answer, even a no, means the Ledger took the report; with none, the vouches are kept for the next time)
+      if (!got && pc) { const na = att(pc); na.vouched = merge(na.vouched, vouched); pc.serializeAttachment(na); }
+      else if (!got) this.keep({ allow: 0, vouched });
+      this.closeAll(got && got.why === "pc" ? CLOSE.pcShare : CLOSE.resting);
+      return false;
+    }
+    const block = got.block - 1;   // the ask itself was one
+    if (!pc) { await this.keep({ allow: block, vouched: {} }); return true; }
     const now = att(pc);
     now.allow = Math.min(now.allow + block, BLOCK);
-    now.vouched = Math.max(0, now.vouched - reported);
     pc.serializeAttachment(now);
     for (const c of this.live("c")) { if ((got.blocked || []).includes(att(c).sub)) this.end(c, CLOSE.subShare); }
     return true;
@@ -239,8 +300,9 @@ export class Relay {
       a.auth = true;
       c.serializeAttachment(a);
       const pa = att(pc);
-      pa.vouched++;
+      pa.vouched = merge(pa.vouched, { [a.sub]: 1 });
       pc.serializeAttachment(pa);
+      if (total(pa.vouched) >= REPORT_AFTER) await this.report(pc);
     }
   }
 
@@ -251,9 +313,13 @@ export class Relay {
     a.done = true;
     try { ws.serializeAttachment(a); } catch { /* already gone */ }
     if (a.r === "pc") {
+      if (this.pc()) return this.keep(a);   // (a newer connection is already here: the visitors are its own)
+      const { subs } = this.untold();   // what the visitors sent, before they go
       this.closeVisitors(CLOSE.offline);
       this.ctx.storage.put("seen", this.clock());
-      this.keep(a);
+      // The Ledger is told the PC has gone (the next visitors hear "offline" from it, for one call) and what was untold.
+      const got = await this.tell({ op: "report", pcid: a.pcid, owner: a.own, subs, vouched: merge(a.vouched), gone: true, gen: a.gen || 0 });
+      await this.keep({ allow: a.allow, vouched: got ? {} : a.vouched });
     } else {
       const pc = this.pc();
       if (pc) note(pc, { t: "close", s: a.s });
