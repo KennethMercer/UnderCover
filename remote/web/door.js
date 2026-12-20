@@ -17,6 +17,7 @@ const SAY = {
   taken: "That PC is linked to another account.",
   many: "Your account already has the most PCs it may link.",
   slow: "Too many tries at once. Wait a moment.",
+  wait: "Too many connections that didn't finish today. Remote opens again after midnight UTC.",   // the relay's per-account unvouched allowance (as close 4293)
   bad: "The relay couldn't read that request.",
   down: "The relay can't be reached right now.",
 };
