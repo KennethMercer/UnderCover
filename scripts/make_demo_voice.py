@@ -38,7 +38,8 @@ NOTE = "demo voice, made for UnderCover, not a real person"
 
 
 def text_of_book() -> str:
-    with urllib.request.urlopen(GUTENBERG, timeout=60) as r:
+    from undercover.core import tls   # (the app's TLS: the system's roots plus certifi's)
+    with tls.urlopen(GUTENBERG, timeout=60) as r:
         raw = r.read().decode("utf-8", "replace")
     body = raw.split("*** START OF", 1)[1].split("***", 1)[1].split("*** END OF", 1)[0]
     body = body[body.find("CHAPTER I"):]   # after the author's note and contents

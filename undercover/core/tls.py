@@ -1,0 +1,30 @@
+"""TLS for UnderCover's own HTTPS fetches through urllib: the system's trusted roots plus certifi's bundle when it's
+installed. Some Windows PCs lack a root a site's chain needs in the store Python reads (GitHub's Sectigo Root E46, 2026-12:
+"unable to get issuer certificate"), while Windows' own programs fetch it on demand. certifi carries it. Verification is
+never turned off: a certificate is checked against the roots and the host name, as Python's default context does.
+
+Standard library only (and certifi when present), so the installer's build scripts load this file by its path without
+importing the app (installer/downloads.py, installer/pin_hashes.py). `requests` uses certifi on its own.
+"""
+from __future__ import annotations
+
+import ssl
+import urllib.request
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def context() -> ssl.SSLContext:
+    """The system's roots, then certifi's added to them. Made once; one context is safe to share between threads."""
+    ctx = ssl.create_default_context()   # (CERT_REQUIRED and the host name checked, the system's roots loaded)
+    try:
+        import certifi
+        ctx.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError, ssl.SSLError):   # (no certifi, or its file unreadable: the system's roots alone)
+        pass
+    return ctx
+
+
+def urlopen(req, timeout: float = 60):
+    """urllib.request.urlopen with this context (a plain http:// address ignores it)."""
+    return urllib.request.urlopen(req, timeout=timeout, context=context())

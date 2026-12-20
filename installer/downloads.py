@@ -56,8 +56,21 @@ TOOLS = [
 ]
 
 
+def _tls():
+    """The app's TLS helper (undercover/core/tls.py: the system's roots plus certifi's), loaded by its path: this build
+    script doesn't import the app."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("uc_tls", Path(__file__).resolve().parent.parent / "undercover" / "core" / "tls.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TLS = _tls()
+
+
 def get(url: str, method: str = "GET"):
-    return urllib.request.urlopen(urllib.request.Request(url, headers=UA, method=method), timeout=60)
+    return TLS.urlopen(urllib.request.Request(url, headers=UA, method=method), timeout=60)
 
 
 def size_of(url: str) -> int:
