@@ -275,7 +275,7 @@ function staticPaths() {
   eq(staticPath(dir + "app.js", dir), dir + "app.js", "a file in the folder");
   eq(staticPath(dir + "fonts/a.woff2?v=2", dir), dir + "fonts/a.woff2?v=2", "a subfolder, a query");
   for (const bad of [dir + "../../remote.js", dir + "%2e%2e/%2e%2e/remote.js", dir + "%2E%2e/%2e%2E/relay/health",
-                     dir + "%2e%2e/fedcba9876543210/page.txt", dir + ".%2e/x", dir + "a%2fb", dir + "a%5cb", dir + "a\\b",
+                     dir + "%2e%2e/fedcba9876543210/page.txt", dir + ".%2e/x", dir + "a%2fb", dir + "a%5cb", dir + "%252e%252e/x", dir + "a%20b.css", dir + "a\\b",
                      "/v/fedcba9876543210/page.txt", "/remote.js", "//evil.example/v/0123456789abcdef/x", dir + "a b", dir + "x#y", 7, null])
     eq(staticPath(bad, dir), null, "refused: " + String(bad));
   return "only its own folder";

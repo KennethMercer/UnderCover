@@ -902,9 +902,9 @@ Discord, through a relay that can't read what passes. What exists so far is the 
   enrols. Only the link's own Continue carries it out, and forgetting a PC this browser registered unlinks it at the
   relay too. No cookies anywhere.
 - **The session protocol** (`remote/web/session.js`): after the handshake, every sealed message is one frame
-  (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one: a
-  sealed frame from the browser is what tells the PC the handshake wasn't replayed), then HTTP-shaped streams (request,
-  body, end, answer, cancel, credit) with a window each way, so neither end holds more than a window per stream.
+  (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one),
+  then HTTP-shaped streams (request, body, end, answer, cancel, credit) with a window each way, so neither end holds
+  more than a window per stream.
   `tests/session_frames.json` holds the frames as bytes for both ends.
 - **The sealed frame** (`remote/web/host.js`, `shim.js`): the PC's own page, from `v/<hash>/` for its version, runs in
   a sandboxed `srcdoc` frame with no same-origin access, no network (`connect-src 'none'`) and no way to navigate

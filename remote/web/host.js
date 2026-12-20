@@ -75,9 +75,9 @@ export function cleanHeaders(h) {
 const PATH = /^\/[\x21-\x7e]{0,2047}$/;
 
 // A file the frame may have from the site: inside its own version folder once the browser has resolved it (fetch reads
-// %2e%2e as ".."), with no encoded dot, slash or backslash at all. -> the path to fetch, or null.
+// %2e%2e as ".."), with no percent sign at all (no released file has one). -> the path to fetch, or null.
 export function staticPath(p, dir) {
-  if (typeof p !== "string" || !PATH.test(p) || !p.startsWith(dir) || p.includes("..") || p.includes("\\") || /%(2e|2f|5c)/i.test(p)) return null;
+  if (typeof p !== "string" || !PATH.test(p) || !p.startsWith(dir) || p.includes("..") || p.includes("\\") || p.includes("%")) return null;
   let u;
   try { u = new URL(p, SITE); } catch { return null; }
   if (u.origin !== SITE || !u.pathname.startsWith(dir) || u.pathname + u.search !== p) return null;
