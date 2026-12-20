@@ -26,7 +26,7 @@
       `connect-src 'none'`, `frame-src 'none'`, `form-action 'none'`, `base-uri ${origin}${dir}`].join("; ");
     const attr = s => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const seed = JSON.stringify({ store: SEED, client: "remote", person: "Tester", owner: true, version: "0.0.0",
-      polls: { jobs_busy: 150, jobs_idle: 600, status: 600 } });
+      polls: { jobs_busy: 150, jobs_idle: 600, status: 600, feed: 100 } });
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-forms allow-downloads");
     frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">` +
@@ -118,6 +118,8 @@
             return send(id, 200, { "content-type": "text/event-stream" }, ["retry: 150\n\n: a comment\nevent: st", "age\ndata: {\"a\":1}\r", "\n\r\ndata: line1\ndata: line2\nid: 5\n\n"].map(s => te.encode(s)), { gap: 10 });
           }
           return send(id, 200, { "content-type": "text/event-stream" }, [te.encode("event: done\ndata: bye\n\n")], { open: true });
+        case "/api/jobs/8/events":   // a feed that asks for no wait and ends at once, every time
+          return send(id, 200, { "content-type": "text/event-stream" }, [te.encode("retry: 0\n\n")]);
         case "/api/upload": return;   // answered at its end
         default: return send(id, 404, {}, []);
       }
@@ -197,6 +199,7 @@
       const es = by("/api/jobs/7/events");
       ok(es.length === 2 && es[0].h.accept === "text/event-stream", "the event stream connected " + es.length + " times");
       ok(cancels.includes("/api/jobs/7/events"), "EventSource.close() sent no cancel");
+      ok(by("/api/jobs/8/events").length === 5, "a quick-ending feed connected " + by("/api/jobs/8/events").length + " times (want 5)");
       ok(cancels.includes("/api/slow") && cancels.includes("/api/hang"), "an abort sent no cancel: " + cancels.join(","));
       ok(by("/files/tone.wav").length === 1, "new Audio(url) didn't fetch through the tunnel");
       const t2 = by("/files/tone2.wav")[0];
@@ -238,6 +241,9 @@
     let quota = false;
     try { localStorage.setItem("big", "x".repeat(300 * 1024)); } catch (e) { quota = e.name === "QuotaExceededError"; }
     ok(quota && localStorage.getItem("big") === null, "a 300 KB value fit in the 256 KB store");
+    quota = false;   // the shim counts bytes as the shell's store does (two to a character): 140K characters don't fit
+    try { localStorage.setItem("half", "x".repeat(140 * 1024)); } catch (e) { quota = e.name === "QuotaExceededError"; }
+    ok(quota && localStorage.getItem("half") === null, "140K characters fit, but the shell would drop them");
 
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const until = async (f, ms) => { const t = Date.now() + (ms || 3000); while (!f()) { if (Date.now() > t) return false; await sleep(20); } return true; };
@@ -350,6 +356,15 @@
       await until(() => got.length >= 3, 4000);
       ok(JSON.stringify(got) === JSON.stringify(["stage:{\"a\":1}", "message:line1\nline2#5", "done:bye"]), "EventSource events: " + JSON.stringify(got));
       ok(opened === 2 && errors === 1 && reconnecting && es.readyState === 2, `EventSource states: open ${opened}, error ${errors}`);
+
+      // a feed that keeps ending at once: it waits longer each time and stops after 5 (each costs the relay's day)
+      const qs = new EventSource("/api/jobs/8/events"), t0 = Date.now();
+      let qErrors = 0;
+      qs.onerror = () => qErrors++;
+      await until(() => qs.readyState === 2, 8000);
+      const took = Date.now() - t0;
+      await new Promise(r => setTimeout(r, 400));
+      ok(qErrors === 6 && took >= 2900, `a quick-ending feed: ${qErrors} errors, closed after ${took} ms`);
 
       // audio: new Audio(url) plays from a blob: URL; the getter still says the page's URL
       const a = new Audio("/files/tone.wav");

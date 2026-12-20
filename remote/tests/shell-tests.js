@@ -5,6 +5,7 @@
 import * as noise from "../web/noise.js";
 import * as wire from "../web/wire.js";
 import * as S from "../web/session.js";
+import { cleanSaved } from "../web/store.js";
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const ok = (cond, what) => { if (!cond) throw new Error(what || "check failed"); };
@@ -251,7 +252,19 @@ async function sessionFrames(load) {
   return `${v.frames.length} frames`;
 }
 
+// a PC's saved settings: counted as the frame's shim counts them (two bytes a character), one too big left out alone
+function savedSettings() {
+  const cap = 256 * 1024;
+  const kept = cleanSaved({ "uc-theme-css": "x".repeat(60 * 1024), "uc-big": "y".repeat(100 * 1024), "uc-theme-id": "noir", n: 5 });
+  eq(Object.keys(kept), ["uc-theme-css", "uc-theme-id"], "what is kept");
+  eq(Object.keys(cleanSaved({ a: "x".repeat(cap / 2 - 1) })), ["a"], "a value that just fits");
+  eq(Object.keys(cleanSaved({ a: "x".repeat(cap / 2) })), [], "one character over");
+  eq(cleanSaved(["x"]), {}, "not an object");
+  return "byte counts match the shim's";
+}
+
 export const SHELL_CHECKS = [
+  ["a PC's saved settings (web/store.js): the shim's count, one too big left out alone", savedSettings],
   ["the session's frames, byte for byte (tests/session_frames.json)", sessionFrames],
   ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],
   ["the session: windows both ways", sessionWindows],

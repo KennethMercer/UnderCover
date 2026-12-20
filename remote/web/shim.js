@@ -35,7 +35,9 @@
 //   queued and every POLL_JOBS_IDLE otherwise, /api/status every POLL_STATUS, and never while the page is hidden
 //   (unless nothing is kept yet). In between, the last answer is given again at once. Both go in the same tick when
 //   both are due. A request that changes something (POST, PUT, DELETE, PATCH) lets the next of each through at once.
-//   The seed may set the intervals: "polls": {"jobs_busy": ms, "jobs_idle": ms, "status": ms}.
+//   The seed may set the intervals: "polls": {"jobs_busy": ms, "jobs_idle": ms, "status": ms, "feed": ms}.
+// - An EventSource waits at least "feed" (3 s) before it connects again, whatever the stream's retry says, twice as
+//   long for each stream in a row that ended within 10 s; after 5 of those it is closed for good.
 // - Storage, frame to shell: {t:"store", data:{all localStorage keys: values}}, 500 ms after the last change.
 // - Leaving, frame to shell: {t:"open", url} for a link or a new window the page would have opened. The shell
 //   decides; the frame itself never navigates.
@@ -45,6 +47,7 @@
   const CHUNK = 65536, FIRST_GRANT = 1 << 20, STORE_CAP = 256 * 1024, BLOB_CAP = 200 * 1024 * 1024;
   const BODY_CAP = 2 * 1024 * 1024 * 1024, XHR_CAP = 256 * 1024 * 1024, ES_CAP = 4 * 1024 * 1024, CSS_CAP = 2 * 1024 * 1024;
   const SEED_CAP = 1024 * 1024, STATE_FRESH = 10000;
+  const ES_FLOOR = 3000, ES_SHORT = 10000, ES_QUICK = 5;   // an EventSource waits at least 3 s; 5 streams under 10 s in a row end it
   const POLL_JOBS_BUSY = 15000, POLL_JOBS_IDLE = 60000, POLL_STATUS = 60000;   // ms between polls that reach the PC
   const POLL_FLOOR = 50, POLL_CEILING = 3600000, POLL_CAP = 4 * 1024 * 1024;   // a seed's intervals are held inside these
   const WRITES = new Set(["POST", "PUT", "DELETE", "PATCH"]);
@@ -64,7 +67,7 @@
     key(i) { const k = [...this._m.keys()][i >>> 0]; return k === undefined ? null : k; }
     getItem(k) { const v = this._m.get(String(k)); return v === undefined ? null : v; }
     _put(k, v) {   // -> false when it doesn't fit
-      const old = this._m.get(k), grow = k.length + v.length - (old === undefined ? 0 : k.length + old.length);
+      const old = this._m.get(k), grow = 2 * (k.length + v.length - (old === undefined ? 0 : k.length + old.length));   // bytes, as the shell's store counts them
       if (this._size + grow > STORE_CAP) return false;
       this._m.set(k, v); this._size += grow;
       return true;
@@ -102,7 +105,7 @@
       if (typeof store[k] === "string") local._put(k, store[k]);   // what doesn't fit is dropped
     }
   }
-  const every = { jobs_busy: POLL_JOBS_BUSY, jobs_idle: POLL_JOBS_IDLE, status: POLL_STATUS };
+  const every = { jobs_busy: POLL_JOBS_BUSY, jobs_idle: POLL_JOBS_IDLE, status: POLL_STATUS, feed: ES_FLOOR };
   function pollTimes(o) {
     if (!o || typeof o !== "object") return;
     for (const k of Object.keys(every)) {
@@ -576,12 +579,12 @@
       const w = where(url);
       this.url = w ? w.abs : String(url);
       this.readyState = 0;
-      this._w = w; this._retry = 3000; this._last = ""; this._c = null; this._timer = 0;
+      this._w = w; this._retry = every.feed; this._last = ""; this._c = null; this._timer = 0; this._quick = 0; this._at = 0;
       if (!w || w.stat) { setTimeout(() => { this.readyState = 2; this.dispatchEvent(new Event("error")); }, 0); return; }
       this._connect();
     }
     _connect() {
-      this._timer = 0;
+      this._timer = 0; this._at = Date.now();
       this.readyState = 0;
       let buf = "", data = "", type = "", id = this._last, bad = false;
       const dec = new TextDecoder();
@@ -600,7 +603,7 @@
         if (f === "data") { data += v + "\n"; if (data.length > ES_CAP) bad = true; }
         else if (f === "event") type = v;
         else if (f === "id") { if (!v.includes("\0")) id = v; }
-        else if (f === "retry") { if (/^\d+$/.test(v)) this._retry = Math.min(+v, 3600000); }
+        else if (f === "retry") { if (/^\d+$/.test(v)) this._retry = Math.min(Math.max(+v, every.feed), 3600000); }
       };
       const feed = text => {
         buf += text;
@@ -645,7 +648,11 @@
       this.readyState = 0;
       this.dispatchEvent(new Event("error"));
       if (this.readyState === 2) return;   // the page closed it in onerror
-      this._timer = setTimeout(() => { if (this.readyState !== 2) this._connect(); }, this._retry);
+      // every reconnect costs the relay's day: streams that keep ending quickly wait longer each time, and after
+      // ES_QUICK of them in a row the feed is closed for good (the page falls back to its job polls)
+      this._quick = Date.now() - this._at < ES_SHORT ? this._quick + 1 : 0;
+      if (this._quick >= ES_QUICK) { this.close(); this.dispatchEvent(new Event("error")); return; }
+      this._timer = setTimeout(() => { if (this.readyState !== 2) this._connect(); }, this._retry * 2 ** this._quick);
     }
     close() {
       this.readyState = 2;

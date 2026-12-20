@@ -78,7 +78,7 @@ function plain(err) {
 
 // ---- the screens
 
-const ui = { frame: null, current: null, saveTimer: null, retryAt: 0 };
+const ui = { frame: null, current: null, saveTimer: null, wait: {} };   // wait: pcid -> {at, backoff}, a dark PC not asked again at once
 
 async function renderList() {
   const who = auth.who();
@@ -174,14 +174,22 @@ async function connect(pcid, pcKey, { wait = false } = {}) {
 }
 
 async function openPc(p, ready = null) {
-  if (Date.now() < ui.retryAt) return;
   enterPc(p.label);
   ui.current = p;
+  // A dark PC isn't asked again at once (CI-98): within its wait, Open and Try again say so instead of connecting.
+  const w = ui.wait[p.pcid];
+  if (!ready && w && Date.now() < w.at) {
+    status(`Your PC was offline a moment ago. Try again in ${Math.ceil((w.at - Date.now()) / 1000)} s.`, "ended");
+    show("pc-retry", true);
+    return;
+  }
   status("Connecting…");
+  let s = null, owned = false;   // owned: the frame took the session; until then a failure closes it here
   try {
-    const { s, hello } = ready || await connect(p.pcid, p.key);
+    const got = ready || await connect(p.pcid, p.key);
+    s = got.s;
+    const hello = got.hello;
     if (hello.enrol) {
-      s.close();
       throw Object.assign(new Error("This PC doesn't know this browser any more. Ask the PC for a new link."), { kind: "refused" });
     }
     await store.savePc({ ...p, label: p.label || hello.pc, person: hello.person, owner: hello.owner, seen: Date.now() });
@@ -194,6 +202,7 @@ async function openPc(p, ready = null) {
     const page = await pr.text();
     const saved = await store.saved(p.pcid);
     if (ui.current !== p) { s.close(); return; }
+    delete ui.wait[p.pcid];
     status(hello.owner ? "Connected" : `Connected as ${hello.person}`, "open");
     ui.frame = new SealedFrame({ parent: $("pc-frame"), session: s, hash, page, hello, saved, on: {
       store(data) { clearTimeout(ui.saveTimer); ui.saveTimer = setTimeout(() => store.save(p.pcid, data).catch(() => {}), 500); },
@@ -205,14 +214,17 @@ async function openPc(p, ready = null) {
         show("pc-retry", true);
       },
     } });
+    owned = true;
   } catch (e) {
+    if (s && !owned) s.close();
+    if (e.kind === "offline") {   // longer each time, per PC
+      const backoff = Math.min(((ui.wait[p.pcid] || {}).backoff || 5000) * 2, 120000);
+      ui.wait[p.pcid] = { at: Date.now() + backoff, backoff };
+    }
     if (e.kind === "signin") return leavePc();
     if (ui.current !== p) return;
     status(plain(e), "ended");
     show("pc-retry", true);
-    // A dark PC isn't asked again at once (CI-98): the button waits, longer each time.
-    ui.backoff = Math.min((ui.backoff || 5000) * 2, 120000);
-    ui.retryAt = Date.now() + (e.kind === "offline" ? ui.backoff : 2000);
   }
 }
 
@@ -230,20 +242,24 @@ async function finishLink(link) {
   enterPc("Linking…");
   ui.current = link;
   status("Linking this browser to the PC…");
+  let got = null;
   try {
     const token = await auth.token();
     if (!token) { leavePc(); return; }
     if (link.hash) await door.register(token, link.pcid, link.hash);
     const device = await store.deviceKey();
     const proof = await door.assertion(token, link.pcid, device.pub);
-    const got = await connect(link.pcid, link.key, { wait: true });
+    got = await connect(link.pcid, link.key, { wait: true });
     sessionStorage.removeItem(LINK_KEY);
     let hello = got.hello;
     if (hello.enrol) hello = await got.s.enrol({ code: link.code, proof, name: deviceName() });
     const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: hello.pc || "", person: hello.person, owner: hello.owner, seen: Date.now() });
     ui.current = null;
-    await openPc(pc, { s: got.s, hello });
+    const ready = { s: got.s, hello };
+    got = null;   // openPc owns the session now
+    await openPc(pc, ready);
   } catch (e) {
+    if (got) got.s.close();
     if (e.kind === "refused") sessionStorage.removeItem(LINK_KEY);   // the code is used up whatever the reason
     status(plain(e), "ended");
     show("pc-retry", false);

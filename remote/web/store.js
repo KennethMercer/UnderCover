@@ -101,8 +101,9 @@ export function cleanSaved(data, cap = MAX_SAVED) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return out;
   for (const [k, v] of Object.entries(data)) {
     if (typeof k !== "string" || typeof v !== "string") continue;
-    size += (k.length + v.length) * 2;
-    if (size > cap) break;
+    const n = (k.length + v.length) * 2;   // bytes, as the frame's shim counts them
+    if (size + n > cap) continue;          // one that doesn't fit is left out, never the ones after it
+    size += n;
     out[k] = v;
   }
   return out;
