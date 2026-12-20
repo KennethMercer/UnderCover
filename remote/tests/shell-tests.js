@@ -1,0 +1,246 @@
+// The shell's checks (remote/web/session.js and friends), run by tests.js. A stand-in WebSocket carries the session to
+// a stand-in PC that speaks the real protocol (Noise IK as the responder, frames as undercover/core/remotelink.py
+// builds them), so everything the browser's end does is exercised short of a real relay.
+
+import * as noise from "../web/noise.js";
+import * as wire from "../web/wire.js";
+import * as S from "../web/session.js";
+
+const enc = new TextEncoder(), dec = new TextDecoder();
+const ok = (cond, what) => { if (!cond) throw new Error(what || "check failed"); };
+const eq = (a, b, what) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${what || "not equal"}: ${x} != ${y}`); };
+const tick = (ms = 0) => new Promise(r => setTimeout(r, ms));
+const until = async (cond, what, ms = 3000) => { const t = Date.now(); while (!cond()) { if (Date.now() - t > ms) throw new Error(`timed out: ${what}`); await tick(5); } };
+
+function frame(type, id, payload = new Uint8Array(0)) {
+  const out = new Uint8Array(5 + payload.length);
+  new DataView(out.buffer).setUint8(0, type);
+  new DataView(out.buffer).setUint32(1, id, false);
+  out.set(payload, 5);
+  return out;
+}
+const j = o => enc.encode(JSON.stringify(o));
+
+// A PC: answers the handshake, says hello (or asks to enrol), and records every frame it gets.
+async function pcKit({ enrol = false, hello = { v: 1, app: "1.2.1", person: "Sam", device: "Phone", owner: true, full: true, groups: [] } } = {}) {
+  const pcid = "pc_" + "a".repeat(22);
+  const pcKey = await noise.generateKey();
+  const device = await noise.generateKey();
+  const pc = { frames: [], sockets: [], transport: null, enrol, hello };
+  class FakeWS {
+    constructor(url, protocols) {
+      Object.assign(this, { url, protocols, sent: [], closedWith: null });
+      pc.sockets.push(this);
+      pc.ws = this;
+      setTimeout(() => this.onopen && this.onopen(), 0);
+    }
+    send(data) { this.sent.push(data); pc._in = (pc._in || Promise.resolve()).then(() => pc.take(data)).catch(e => { pc.error = e; }); }
+    close(code) { this.closedWith = code; }
+  }
+  pc.take = async data => {
+    for (const m of wire.unpack(new Uint8Array(data))) {
+      if (!pc.transport) {
+        const hs = await noise.Handshake.create({ initiator: false, s: pcKey, prologue: noise.prologue(pcid) });
+        ok((await hs.readMessage(m)).length === 0, "an empty first payload");
+        pc.deviceKey = hs.remoteStatic;
+        const m2 = await hs.writeMessage();
+        pc.transport = new noise.Transport(...await hs.split());
+        pc.deliver([m2]);
+        await pc.send(S.HELLO, 0, j(pc.enrol ? { v: 1, enrol: true } : pc.hello));
+        continue;
+      }
+      const p = await pc.transport.open(m);
+      const dv = new DataView(p.buffer, p.byteOffset);
+      pc.frames.push({ type: dv.getUint8(0), id: dv.getUint32(1, false), body: p.slice(5) });
+    }
+  };
+  pc.deliver = msgs => { for (const b of wire.batches(msgs)) pc.ws.onmessage({ data: b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }); };
+  pc.send = async (type, id, payload) => pc.deliver([await pc.transport.seal(frame(type, id, payload))]);
+  pc.sendMany = async list => pc.deliver(await Promise.all(list.map(([t, id, p]) => pc.transport.seal(frame(t, id, p)))));
+  pc.of = (type, id) => pc.frames.filter(f => f.type === type && (id === undefined || f.id === id));
+  const open = () => S.Session.open({ relay: "wss://relay.test/relay", pcid, ticket: "t.i.k", pcKey: pcKey.pub, device, WebSocketImpl: FakeWS });
+  return { pc, pcid, device, open };
+}
+
+async function sessionBasics() {
+  const { pc, pcid, device, open } = await pcKit();
+  const s = open();
+  eq(pc.ws.url, `wss://relay.test/relay/c/${pcid}`, "the relay address");
+  eq(pc.ws.protocols, ["undercover.v1", "ticket.t.i.k"], "the ticket rides in the subprotocols");
+  const who = await s.hello;
+  eq(who, { app: "1.2.1", person: "Sam", device: "Phone", owner: true, full: true, groups: [] }, "the hello");
+  eq([...pc.deviceKey], [...device.pub], "the PC learns this device's key");
+
+  // a GET, answered in pieces
+  const got = [];
+  let res = null, ended = false;
+  const st = s.request({ m: "GET", p: "/api/status", h: { Accept: "x", "If-None-Match": "\"e1\"", cookie: "no" } },
+                       { res: (code, h) => { res = { code, h }; }, body: b => got.push(dec.decode(b)), end: () => { ended = true; } });
+  eq(st.id, 1, "streams start at 1");
+  await until(() => pc.of(S.REQ).length === 1, "the REQ");
+  const req = JSON.parse(dec.decode(pc.of(S.REQ)[0].body));
+  eq(req, { m: "GET", p: "/api/status", h: { "if-none-match": "\"e1\"" }, n: 0 }, "only the passed headers go");
+  await pc.sendMany([[S.RES, 1, j({ s: 200, h: { "Content-Type": "application/json" } })], [S.BODY, 1, enc.encode('{"a"')], [S.BODY, 1, enc.encode(":1}")], [S.END, 1]]);
+  await until(() => ended, "the END");
+  eq(res, { code: 200, h: { "content-type": "application/json" } }, "the answer");
+  eq(got.join(""), '{"a":1}', "the body");
+  ok(!s.streams.has(1), "an ended stream is forgotten");
+
+  // what the session refuses before it sends anything
+  for (const bad of [{ m: "PUT", p: "/x" }, { m: "GET", p: "x" }, { m: "GET", p: "/a b" }, { m: "GET", p: "/" + "a".repeat(2048) }, { m: "GET", p: "/x", n: -1 }]) {
+    let threw = false;
+    try { s.request(bad, {}); } catch (e) { threw = e instanceof S.SessionError; }
+    ok(threw, `refused locally: ${JSON.stringify(bad).slice(0, 60)}`);
+  }
+  eq(s.next, 2, "a refused request takes no stream number");
+
+  // a cancel goes to the PC; late frames for it are dropped quietly
+  const c = s.request({ m: "GET", p: "/api/jobs/1/events" }, {});
+  c.cancel();
+  await until(() => pc.of(S.CANCEL, 2).length === 1, "the CANCEL");
+  await pc.sendMany([[S.RES, 2, j({ s: 200, h: {} })], [S.END, 2]]);
+  await tick(20);
+  eq(s.state, "open", "late frames for a cancelled stream are harmless");
+  s.close();
+  await s.closed;
+  return "hello, a GET in pieces, headers filtered, local refusals, cancel";
+}
+
+async function sessionWindows() {
+  const { pc, open } = await pcKit();
+  const s = open();
+  await s.hello;
+  // an upload: 1 MiB goes, then it waits for the PC's credit
+  const size = 2.5 * 1024 * 1024;
+  const st = s.request({ m: "POST", p: "/api/upload", h: { "content-type": "audio/wav", "x-filename": "a.wav" }, n: size }, {});
+  let done = false;
+  const w = st.write(new Uint8Array(size)).then(() => { done = true; });
+  const bodyBytes = () => pc.of(S.BODY, 1).reduce((a, f) => a + f.body.length, 0);
+  await until(() => bodyBytes() === 1 << 20, "the first window");
+  await tick(60);
+  eq(bodyBytes(), 1 << 20, "no more than the window before credit");
+  ok(Math.max(...pc.of(S.BODY, 1).map(f => f.body.length)) <= S.MAX_CHUNK, "each frame within one Noise message");
+  const credit = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, false); return b; };
+  await pc.send(S.CREDIT, 1, credit(1 << 20));
+  await until(() => bodyBytes() === 2 << 20, "the second window");
+  await pc.send(S.CREDIT, 1, credit(1 << 20));
+  await w;
+  ok(done, "the write finishes");
+  st.finish();
+  await until(() => pc.of(S.END, 1).length === 1, "the END");
+  eq(bodyBytes(), size, "the whole body");
+  let threw = false;
+  try { await st.write(new Uint8Array(1)); } catch { threw = true; }
+  ok(threw, "no more than the request said");
+
+  // an answer: we grant as the caller consumes; past 2 MiB without a grant, the session ends
+  const a = s.request({ m: "GET", p: "/files/big.wav" }, { body: b => a.grant(b.length) });
+  await until(() => pc.of(S.REQ).length === 2, "the second REQ");
+  const chunk = new Uint8Array(60000);
+  const sends = [[S.RES, 2, j({ s: 200, h: { "content-type": "audio/wav" } })]];
+  for (let i = 0; i < 70; i++) sends.push([S.BODY, 2, chunk]);   // 4.2 MB, paid for as it is read
+  await pc.sendMany(sends);
+  await until(() => pc.of(S.CREDIT, 2).length > 10, "credit for what was read");
+  eq(s.state, "open", "a reader that grants keeps the session");
+  const greedy = s.request({ m: "GET", p: "/files/other.wav" }, {});   // never grants
+  await until(() => pc.of(S.REQ).length === 3, "the third REQ");
+  const flood = [[S.RES, 3, j({ s: 200, h: {} })]];
+  for (let i = 0; i < 36; i++) flood.push([S.BODY, 3, chunk]);   // 2.16 MB > 2 MiB
+  let err = null;
+  greedy.on.err = e => { err = e; };
+  await pc.sendMany(flood);
+  await until(() => s.state === "closed", "the session ends on a flood");
+  ok(err && /more than/.test(err.message), "the stream hears why");
+  return "1 MiB up before credit, credit releases the rest, answers paid as read, a flood ends the session";
+}
+
+async function sessionEnrolAndEndings() {
+  // a new device: HELLO {enrol}, one ENROL, then the real HELLO
+  {
+    const { pc, open } = await pcKit({ enrol: true });
+    const s = open();
+    eq(await s.hello, { enrol: true }, "asked to enrol");
+    let threw = false;
+    try { s.request({ m: "GET", p: "/api/status" }, {}); } catch { threw = true; }
+    ok(threw, "no requests before enrolment");
+    const after = s.enrol({ code: "ABCD-1234", proof: "eyJ.x.y", name: "Sam's phone" });
+    await until(() => pc.of(S.ENROL).length === 1, "the ENROL");
+    const e = pc.of(S.ENROL)[0];
+    eq(e.id, 0, "ENROL on stream 0");
+    eq(JSON.parse(dec.decode(e.body)), { code: "ABCD-1234", proof: "eyJ.x.y", name: "Sam's phone" }, "what ENROL carries");
+    await pc.send(S.HELLO, 0, j({ v: 1, app: "1.2.1", person: "Sam", device: "Sam's phone", owner: false, full: false, groups: ["covers"] }));
+    eq((await after).groups, ["covers"], "the hello after enrolment");
+    eq(s.state, "open", "open after enrolment");
+    s.close();
+  }
+  // the PC says no: ERROR, its words (capped), and the session ends
+  {
+    const { pc, open } = await pcKit({ enrol: true });
+    const s = open();
+    await s.hello;
+    const after = s.enrol({ code: "x", proof: "y", name: "z" });
+    await until(() => pc.of(S.ENROL).length === 1, "the ENROL");
+    await pc.send(S.ERROR, 0, j({ error: "That code has been used. " + "x".repeat(500) }));
+    let e = null;
+    try { await after; } catch (err) { e = err; }
+    ok(e && e.kind === "refused" && e.message.startsWith("That code has been used.") && e.message.length <= 300, "the refusal, capped");
+    ok(s.state === "closed" && pc.ws.closedWith === 1000, "the session closes");
+  }
+  // a hello this page doesn't know
+  {
+    const { open } = await pcKit({ hello: { v: 2 } });
+    const s = open();
+    let e = null;
+    try { await s.hello; } catch (err) { e = err; }
+    ok(e && e.kind === "version", "a newer protocol says so");
+  }
+  // the relay ends it: a dark PC's close code and its last-seen note
+  {
+    const { pc, open } = await pcKit();
+    const s = open();
+    await s.hello;
+    const st = s.request({ m: "GET", p: "/api/jobs" }, {});
+    let heard = null;
+    st.on.err = e => { heard = e.kind; };
+    pc.ws.onclose({ code: 4001, reason: JSON.stringify({ seen: 1734700000 }) });
+    const e = await s.closed;
+    eq([e.kind, e.detail], ["offline", { seen: 1734700000 }], "offline, with when it was last seen");
+    eq(heard, "offline", "open streams hear it");
+    let e2 = null;
+    pc.ws.onclose({ code: 4290, reason: "<b>markup</b>" });
+    ok(s.state === "closed", "closed once");
+    const { pc: pc2, open: open2 } = await pcKit();
+    const s2 = open2();
+    await s2.hello;
+    pc2.ws.onclose({ code: 4290, reason: "<img src=x onerror=alert(1)>" });
+    e2 = await s2.closed;
+    eq([e2.kind, e2.detail], ["resting", null], "the relay's words aren't kept");
+  }
+  // a tampered message ends the session
+  {
+    const { pc, open } = await pcKit();
+    const s = open();
+    await s.hello;
+    const sealed = await pc.transport.seal(frame(S.RES, 1, j({ s: 200, h: {} })));
+    sealed[3] ^= 1;
+    pc.deliver([sealed]);
+    await until(() => s.state === "closed", "a tampered message ends it");
+  }
+  // frames the PC may not send
+  for (const [t, id, p, what] of [[S.BODY, 1, new Uint8Array(1), "a body before its answer"], [0x7f, 1, new Uint8Array(0), "an unknown type"],
+                                  [S.RES, 1, enc.encode("{"), "an unreadable answer"], [S.RES, 1, j({ s: 99, h: {} }), "a status out of range"]]) {
+    const { pc, open } = await pcKit();
+    const s = open();
+    await s.hello;
+    s.request({ m: "GET", p: "/x" }, {});
+    await pc.send(t, id, p);
+    await until(() => s.state === "closed", what);
+  }
+  return "enrolment, a refusal, a newer PC, the relay's endings, tampering, frames out of place";
+}
+
+export const SHELL_CHECKS = [
+  ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],
+  ["the session: windows both ways", sessionWindows],
+  ["the session: enrolment, refusals and endings", sessionEnrolAndEndings],
+];
