@@ -970,7 +970,11 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   every change, so a site it took off can't be handed back. A proof of who someone is has `typ` `uc-enrol`; neither
   passes as the other. Link and Add a device links lead to the list's first site, or to the owner's pick from it
   (`POST /api/remote/site`, at the PC only; the card shows the pick when there is more than one site). With no list
-  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log.
+  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log. So the
+  relay's signing key also says where links lead, and a kept list is only ever its key's: it is stored with the kid
+  that signed it and the relay it was asked of, and is dropped (with its number) when the profile no longer pins that
+  kid or names that relay, at Unlink, and with another host. Addresses are taken in one written form (`remote._address`:
+  a host name in lower case, no default port, no last slash), and a list's sites must be written that way already.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
   called, or that it must enrol; a known device answers READY, and it is vouched for, listed and marked as used on
@@ -1102,6 +1106,29 @@ The installer and the app survive version mismatches and fix common problems the
   yt-dlp. Roll back: `state.json` keeps the last known good pair. Say so:
   `logs/doctor.log` and the System room, with a Deep Cover switch to turn it off. The venv's pinned pair
   (`installer/requirements/common.txt`) is the last resort and is never upgraded.
+- Updates in place (1.3, `core/update.py`, `app/update_api.py`, `installer/update-helper.ps1`). Once a day, after a
+  random delay, and on Check now, the app fetches `release.json` and `release.json.sig` from goundercover.app (no
+  redirect), and from GitHub's latest release too when that host can't be read, and at least once a week whatever it said (up
+  to three redirects, https, GitHub's own hosts only). The newer valid answer wins. A release counts only with an Ed25519
+  signature over `undercover-release/1\n` plus the file's exact bytes, from a key pinned in `update.RELEASE_KEYS`
+  (two, the second a spare); it's checked before the file is parsed, and no setting, variable or file adds a key.
+  Then come the fields: a version strictly newer than this one and never older than the newest this PC has seen, the
+  installer's address exactly this repository's asset for that version, and the notes on its release page. Below the
+  release's `min_from` the System room shows the release page and no Update button. Tests, sandbox ports and source
+  checkouts never install; tests and sandboxes never check.
+  Update (the PC only: `never` from afar, refused for phones) downloads the installer into `<install>/update/`, a
+  folder no setting chooses, under a name built from its version. The download is capped at the signed size and hashed
+  as it arrives. The running version's own signed installer is fetched the same way, to put it back if needed. While
+  something is being made, it waits ("Update when it's done"). Then voice work pauses with its resume spec, and
+  `platform.start_update_helper` starts the helper (PowerShell by its full path, every value as `$env:UC_*`) and the
+  app quits. The helper waits for the app's processes to end, opens the installer so nothing can write or delete it,
+  hashes it through that handle against the hash it was given, and runs it silently (no add-on ids, no licence) while
+  the handle is held. It then starts UnderCover and waits up to 3 minutes for it to answer. If the installer failed
+  or the new version never answered, the helper puts the running version back from its own installer, the same way.
+  The next start reads `pending.json` and the helper's `result.json`, says what happened in the System room, and
+  removes the installers by their built names. Releases are signed with `installer/release_key.py` and
+  `installer/sign_release.py`. The key file is sealed with a passphrase (scrypt, AES-256-GCM) and kept outside both
+  repositories; the maintainer types the passphrase.
 - A recorded manifest (`manifest.json` in the app folder, git-ignored; `core/manifest.py`): Python, venv, backend and torch
   file, GPU and driver, every pinned package's installed version, the tools, every model file's size and SHA-256.
   `kind: "installed"` is written by setup at its end; `"observed"` by the app, once, for an older or hand-built install.
