@@ -753,6 +753,11 @@ def files_for(mark) -> list:
     return [f for m, f in last.values() if guest.may(m, mark)]
 
 
+def dirs_for(mark) -> list:
+    """The sentences kept for the page's player, of the speech made for the guest with this mark."""
+    return [parts_dir(m["job"]) for m in _finished() if guest.may(m, mark) and re.fullmatch(r"\w+", m.get("job") or "")]
+
+
 def list_speech(everything: bool = True) -> list[dict]:
     """Saved speech, newest first, each with `kept`, `kept_at` and `recent` (in the recent tray: the latest 15).
     everything=False: just the tray (SpeakEasy's Recent)."""
@@ -861,7 +866,8 @@ def _bin_speech(sid: str, who: dict | None = None):
     with LOCK:
         f, m = _meta(sid)
         names = [n for n in (m.get("file"), m.get("mp3")) if isinstance(n, str) and n and Path(n).name == n]
-        trash.take("speech", m.get("title") or "a speech", [speech_dir() / n for n in names] + [f], {"id": sid}, who=who)
+        trash.take("speech", m.get("title") or "a speech", [speech_dir() / n for n in names] + [f],
+                   {"id": sid, **({"by": m["by"]} if "by" in m else {})}, who=who)
         if re.fullmatch(r"\w+", m.get("job") or ""):
             d = parts_dir(m["job"])
             trash.allow(d)
@@ -875,7 +881,8 @@ def _trash_check(record: dict, parts: list) -> dict:
     if (any(p["key"] != "output_dir" or p["dir"] or not re.fullmatch(r"speech/[^/]+", p["rel"]) for p in parts)
             or f"speech/{sid}.json" not in [p["rel"] for p in parts]):
         raise ValueError("its files aren't a speech's")
-    return {"id": sid}
+    by = record.get("by")   # (whose it was, for the room a guest's things take: its description is in the trash with it)
+    return {"id": sid, **({"by": by} if jobs.is_mark(by) else {})}
 
 
 def _trash_back(record: dict, places: list):

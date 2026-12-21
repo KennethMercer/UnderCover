@@ -2,11 +2,13 @@
 core/guest.py describes, made from the three stores a guest's things live in. Their views: each built for a guest from
 a list of the keys it has, never the owner's answer with keys taken out, so a key added for the owner tomorrow is not a
 guest's by default."""
+import os
+import re
 import time
 
 from pathlib import Path
 
-from ..core import config, guest, jobs, worklist
+from ..core import config, guest, jobs, trash, worklist
 from ..frontman import history, pipeline, songs
 from ..frontman.api import _ui_defaults
 from ..safehouse import library
@@ -21,6 +23,44 @@ def files(mark) -> frozenset:
 def may_file(mark, resolved) -> bool:
     """Whether the file a request would open (its real path, resolved by the caller) is this guest's."""
     return guest.names(files(mark), resolved)
+
+
+# -- the room a guest's things take ------------------------------------------------------------------------------------
+def _size(p: Path) -> int:
+    try:
+        if p.is_symlink():
+            return 0
+        if p.is_file():
+            return p.stat().st_size
+        if p.is_dir():
+            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink())
+    except OSError:
+        pass
+    return 0
+
+
+def disk(mark) -> int:
+    """Everything of this guest's on the disk, in bytes: their covers (in the tray, stayed or kept) with their
+    edit lists, their speech with its sentences, the songs they hold with the working files made from them, and
+    what of theirs is in the trash. A song held with others counts in full for each holder. Nobody's mark: 0."""
+    if not jobs.is_mark(mark):
+        return 0
+    parts = [*history.files_for(mark), *speak.files_for(mark), *speak.dirs_for(mark), *songs.files_for(mark),
+             *(d for i in history.finished() if guest.may(i, mark) for d in history.dirs_of(i))]
+    total = sum(_size(p) for p in {os.path.normcase(str(p)): Path(p) for p in parts}.values())
+    total += sum(int(s.get("size") or 0) for m in songs.held(mark) for s in library._stems_for(m["id"]))
+    for kind, record, size in trash.records():
+        thing = (record.get("line") if kind == "cover" else record if kind == "speech" else None) if isinstance(record, dict) else None
+        if thing is not None and guest.may(thing, mark):
+            total += size
+    return total
+
+
+def check_room(mark, own=None):
+    """Before new work of a guest's is taken: refused (guest.OverBound, a plain sentence) once everything of theirs
+    on the disk has reached their room. Nothing is deleted; moving a thing to the trash frees nothing, since the
+    trash is theirs to fill and the owner's to empty."""
+    guest.check("disk", disk(mark), own)
 
 
 # -- a guest's views ---------------------------------------------------------------------------------------------------
@@ -80,12 +120,59 @@ def _waiting(d: dict) -> dict:
     return out
 
 
+# how a guest's job ended, in our own words. The engine's last sentence is written for the owner: it may name a folder
+# on the PC, a drive, the graphics card, or a step only the owner can take, and a job that ends itself calls its own
+# sentence one written for people. So a guest reads ENDS, and of the engine's own sentences only those in SAID: ones it
+# writes for people about their own work, word for word. A sentence added to the engine tomorrow is not a guest's
+# until it is added here
+ENDS = {"done": "Done.", "cancelled": "Cancelled.", "paused": "Paused on this PC. It goes on when the PC's owner resumes it.",
+        "error": "That didn't work on this PC. Try again in a while."}
+SAID = frozenset({"That audio file couldn't be read. Try converting it to mp3, wav or flac first.",
+                  "Downloaded the song but couldn't read it as audio."})
+WORKING = "Working…"
+# a path, as text: a backslash, a drive ("C:"), or a folder written the other way ("/home/someone/")
+_PATH = re.compile(r"\\|(?<![A-Za-z0-9])[A-Za-z]:|(?<![\w.:/])[~/][\w.~-]+/")
+
+
+def _pcs(text) -> bool:
+    """Whether a sentence names something of the PC's: a path in any shape, or the app's folder, one of its own
+    folders or the owner's home by its full path (a folder kept in the settings as a short name, "cache", is read
+    as where it is; the word alone is no path). Anything that isn't a sentence at all counts too."""
+    if not isinstance(text, str) or len(text) > 300 or _PATH.search(text):
+        return True
+    low = text.lower()
+    try:
+        own = [config.ROOT, Path.home(), *(Path(v) if Path(v).is_absolute() else config.ROOT / v
+                                           for v in (config.CONFIG.get("paths") or {}).values() if isinstance(v, str) and v)]
+    except Exception:   # noqa: BLE001 - not knowing the folders: the shapes above still hold
+        own = []
+    return any(len(str(o)) > 3 and str(o).lower() in low for o in own)
+
+
+def _said(d: dict) -> dict:
+    """A job's snapshot or event with the sentence a guest reads. Ended: ours for how it ended (the end wins over
+    a wait it ended in), or the engine's own when it is one of SAID. Waiting: ours (_waiting). Otherwise the
+    engine's, about the guest's own work as it runs, unless it names something of the PC's."""
+    end = d.get("state") if d.get("state") in ENDS else None
+    if end is None:
+        out = _waiting(d)
+        for k in ("message", "label"):
+            if out.get(k) is not None and _pcs(out[k]):
+                out[k] = WORKING
+        return out
+    out = {k: v for k, v in d.items() if k != "waits_for"}
+    own = next((out[k] for k in ("message", "label") if isinstance(out.get(k), str) and out[k] in SAID), None)
+    for k in [k for k in ("message", "label") if k in out] or ["message"]:
+        out[k] = own if end == "error" and own else ENDS[end]
+    return out
+
+
 def _job(j) -> dict:
     try:
         snap = j.snapshot(log=False)
     except Exception:   # noqa: BLE001 - one odd job mustn't hide the others
         snap = {"id": j.id, "kind": j.kind, "state": j.state, "title": j.title}
-    return _waiting({k: snap[k] for k in JOB_KEYS if k in snap})
+    return _said({k: snap[k] for k in JOB_KEYS if k in snap})
 
 
 def job(mark, job_id):
@@ -113,7 +200,7 @@ EVENT_KEYS = ("at", "stage", "message", "label", "frac", "fraction", "final", "s
 
 def event(ev: dict) -> dict:
     """One event of a guest's own job, as it is sent to them."""
-    return _waiting({k: ev[k] for k in EVENT_KEYS if k in ev})
+    return _said({k: ev[k] for k in EVENT_KEYS if k in ev})
 
 
 # the rows of a guest's lists, key by key: the owner's rows are made by the same functions, and a key added to one of

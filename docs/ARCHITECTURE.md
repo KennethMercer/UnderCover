@@ -343,6 +343,22 @@ the guest's own name. By id a thing is found only among a guest's own (`guest_ap
 `speak.speech_for`, `songs.song_for`); the owner's, another guest's and one that never was answer alike. What
 `job`, `cover_for` and `song_to_use` return is for acting on and is never sent.
 
+The sentence a guest's job carries is decided the same way (`guest_api._said`). Ended: ours for how it ended (`ENDS`),
+and the end wins over a wait it ended in; of the engine's own sentences only those in `SAID` go out, word for word,
+since a job that ends itself calls its sentence plain even when it names a folder, a drive or the graphics card.
+Waiting: ours (`WAITS`). Running: the engine's, unless it names something of the PC's (a path in any shape, one of
+its folders by name), then "Working…".
+
+What a guest may cost the owner is one table, `core/guest.BOUNDS`, read only through `bound(name, own)` so a number
+moves in one place and can later be a person's own: 5 GB on the disk, 20 songs or 1 GB brought an hour, 10 fetched,
+60 searches, a song of 12 minutes, a speech of 5,000 characters. `spend` counts what isn't a job by the hour (all
+of an ask or none, under one lock; in memory, so a restart starts the hour again), `check` refuses what is too long
+or can't be measured, and `guest_api.disk(mark)` adds up everything of a guest's on the disk: covers with their edit
+lists, speech with its sentences, songs held (in full for each holder) with their working files, and what of
+theirs is in the trash, which is why moving a thing there frees nothing. `guest_api.check_room` refuses new work at
+the bound and deletes nothing. A guest's jobs are counted per person (`jobs._phone_cap`), not per device. A refusal
+is `guest.OverBound` with a plain sentence. The gate asks these; nothing does yet.
+
 A removed guest's work stops: after every Remote route that writes (a person removed, a device removed with everyone
 it invited, the PC unlinked, and any way added later), `remote_api._drop_work` (in `handle`, after Remote's lock is
 let go: the order is a list's lock, then Remote's, never the other way) asks every job made for someone who is no
