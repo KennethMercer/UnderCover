@@ -21137,6 +21137,7 @@ def u_remote_invite():
 def u_share_marks():
     import shutil
     import numpy as np
+    import threading
     import soundfile as sf
     from types import SimpleNamespace
     from undercover.core import jobs
@@ -21224,9 +21225,9 @@ def u_share_marks():
             path("uploads_dir").mkdir(parents=True, exist_ok=True)
             sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.05)).astype("float32"), 44100)
 
-            def bring(name, who=None):
+            def bring(name, who=None, drop="drop.flac"):
                 jobs.ORIGIN.h = guest(who) if who else None
-                tmp = path("cache_dir") / "drop.flac"
+                tmp = path("cache_dir") / drop
                 shutil.copyfile(src, tmp)
                 try:
                     return songs.register_song(tmp, name)
@@ -21238,25 +21239,69 @@ def u_share_marks():
             assert "holders" not in first and songs.holders(first) == {songs.OWNER} and songs.holders({"holders": []}) == {songs.OWNER}
             got = bring("<b>Robin's name\n.flac", ROBIN)
             assert got["id"] == sid and got["name"] == "Mine.flac" and got["title"] == "Mine", "a guest renamed the owner's song by bringing it again"
-            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["names"] == {ROBIN: "<b>Robin's name\n.flac"} and songs.song_meta(sid) == got
-            got = bring("Dana's.flac", DANA)
+            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["names"] == {ROBIN: "<b>Robin's name.flac"} and songs.song_meta(sid) == got   # (a name is one line of what prints)
+            files = lambda i: sorted(f.name for f in path("uploads_dir").glob(f"{i}.*") if f.suffix != ".json")
+            got = bring("Dana's.wav", DANA)   # one song per content, whatever ending its bringer gives the file
+            assert got["id"] == sid and got["file"] == f"{sid}.flac" and files(sid) == [f"{sid}.flac"], (got["file"], files(sid))
             assert songs.holders(got) == {songs.OWNER, ROBIN, DANA} and got["name"] == "Mine.flac" and set(got["names"]) == {ROBIN, DANA}
+            assert not (path("cache_dir") / "drop.flac").exists(), "the file brought for a song that is here was left behind"
+            # in a holders list only the owner and a mark count; a list with neither is nobody's, never the owner's alone
+            assert songs.holders({"holders": ["", "x", 5, None, "AB" * 8]}) == set() and songs.holders({"holders": [5]}) == set()
+            assert songs.holders({"holders": [songs.OWNER, ROBIN, "robin", ROBIN + "0"]}) == {songs.OWNER, ROBIN} and songs.holders({"holders": "pc"}) == {songs.OWNER}
             got = bring("Mine again.flac")   # the owner's own name for it is the owner's to change, and nobody stops holding it
             assert got["name"] == "Mine again.flac" and songs.holders(got) == {songs.OWNER, ROBIN, DANA} and set(got["names"]) == {ROBIN, DANA}
             # a guest's song that the owner brings later: both hold it, and each keeps their name for it
             sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.07)).astype("float32"), 44100)
             got = bring("Robin's own.flac", ROBIN)
             assert got["id"] != sid and songs.holders(got) == {ROBIN} and got["name"] == "Robin's own.flac" and "names" not in got
-            got = bring("Found it.flac")
-            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["name"] == "Found it.flac" and got["names"] == {ROBIN: "Robin's own.flac"}, got.get("names")
-            # a song whose description is lost was here before the guest: the owner still holds it
-            (path("uploads_dir") / f"{sid}.json").write_text("{half", encoding="utf-8")
+            got = bring("Found it.ogg")   # under another ending too: the guest still holds it, and it is still one file
+            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["name"] == "Found it.ogg" and got["names"] == {ROBIN: "Robin's own.flac"}, got.get("names")
+            assert got["file"] == f"{got['id']}.flac" and files(got["id"]) == [got["file"]], files(got["id"])
+            # a video fetched before is answered without its file: a guest who asks comes to hold its song, the owner changes nothing
+            theirs_id, was = got["id"], got
+            assert songs.hold(theirs_id, "ignored") == was
+            jobs.ORIGIN.h = guest(DANA)
+            got = songs.hold(theirs_id, "Dana's\tfind")
+            jobs.ORIGIN.h = None
+            assert songs.holders(got) == {songs.OWNER, ROBIN, DANA} and got["names"] == {ROBIN: "Robin's own.flac", DANA: "Dana'sfind"} and songs.song_meta(theirs_id) == got
+            assert {k: v for k, v in got.items() if k not in ("holders", "names")} == {k: v for k, v in was.items() if k not in ("holders", "names")}
+            # two guests bring one new song at the same moment, under two endings: both hold the one song
+            for n in range(4):
+                sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * (0.09 + n * 0.01))).astype("float32"), 44100)
+                out, go = {}, threading.Barrier(2)
+
+                def at_once(who, name, drop):
+                    tmp = path("cache_dir") / drop
+                    shutil.copyfile(src, tmp)
+                    jobs.ORIGIN.h = guest(who)
+                    try:
+                        go.wait(10)
+                        out[who] = songs.register_song(tmp, name)
+                    except Exception as e:   # noqa: BLE001 (said by the assert below)
+                        out[who] = e
+                    finally:
+                        jobs.ORIGIN.h = None
+                ts = [threading.Thread(target=at_once, args=a) for a in ((ROBIN, "ours.flac", "a.flac"), (DANA, "ours.wav", "b.wav"))]
+                [t.start() for t in ts]
+                [t.join(60) for t in ts]
+                assert all(isinstance(out.get(w), dict) for w in (ROBIN, DANA)), out
+                both = songs.song_meta(out[ROBIN]["id"])
+                assert out[DANA]["id"] == both["id"] and songs.holders(both) == {ROBIN, DANA} and files(both["id"]) == [both["file"]], (n, both.get("holders"), files(both["id"]))
+            assert not songs._BRINGING, "a song's lock was kept after it was brought"
+            # a song whose description is lost was here before the guest: the owner still holds it, under any ending
             sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.05)).astype("float32"), 44100)
-            got = bring("Mine, they say.flac", DANA)
-            assert got["id"] == sid and songs.holders(got) == {songs.OWNER, DANA}, "a guest took a song whose description was lost"
+            for lost in ("{half", json.dumps({**first, "file": "../" + first["file"]}), json.dumps({**first, "file": f"{sid}.json"}), json.dumps([1])):
+                (path("uploads_dir") / f"{sid}.json").write_text(lost, encoding="utf-8")
+                got = bring("Mine, they say.wav", DANA)
+                assert got["id"] == sid and songs.holders(got) == {songs.OWNER, DANA}, "a guest took a song whose description was lost"
+                assert got["file"] == f"{sid}.flac" and files(sid) == [f"{sid}.flac"], (lost[:20], files(sid))
+            (path("uploads_dir") / f"{sid}.flac").unlink()   # its file gone and its description left: still not a guest's alone
+            got = bring("Mine, they say.wav", ROBIN)
+            assert got["id"] == sid and songs.holders(got) == {songs.OWNER, ROBIN} and got["file"] == f"{sid}.wav" and files(sid) == [f"{sid}.wav"], (got.get("holders"), files(sid))
+            assert not songs._own_file(sid, f"{sid}.json") and not songs._own_file(sid, f"{sid}.json.ab12cd34.tmp") and not songs._own_file(sid, f"../{sid}.flac") and songs._own_file(sid, sid)
         finally:
             jobs.ORIGIN.h = before
-    return "8 forms that are no mark; guest, owner, guest, owner on one worker; a song with three holders keeps its first name"
+    return "8 forms that are no mark; guest, owner, guest, owner on one worker; a song with three holders keeps its first name; one song per content under two endings and two bringers at once"
 
 
 def _link_parts(url: str) -> dict:

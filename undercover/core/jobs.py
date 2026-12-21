@@ -213,7 +213,12 @@ _MARK = re.compile(r"[0-9a-f]{16}")
 def _pid(who) -> str | None:
     """A guest's mark in what is known of an asker, or None (the owner, the PC, or nothing that is a mark)."""
     pid = who.get("pid") if isinstance(who, dict) else None
-    return pid if isinstance(pid, str) and _MARK.fullmatch(pid) else None
+    return pid if is_mark(pid) else None
+
+
+def is_mark(v) -> bool:
+    """A guest's mark as it is written: sixteen hex. Nothing else is one (and nothing else is read as none)."""
+    return isinstance(v, str) and _MARK.fullmatch(v) is not None
 
 
 def afar_of_request() -> dict | None:
