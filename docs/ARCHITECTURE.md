@@ -1021,7 +1021,7 @@ The installer and the app survive version mismatches and fix common problems the
   Update (the PC only: `never` from afar, refused for phones) downloads the installer into `<install>/update/`, a
   folder no setting chooses, under a name built from its version. The download is capped at the signed size and hashed
   as it arrives. The running version's own signed installer is fetched the same way, to put it back if needed. While
-  something is being made, it waits ("Update when this finishes"). Then voice work pauses with its resume spec, and
+  something is being made, it waits ("Update when it's done"). Then voice work pauses with its resume spec, and
   `platform.start_update_helper` starts the helper (PowerShell by its full path, every value as `$env:UC_*`) and the
   app quits. The helper waits for the app's processes to end, opens the installer so nothing can write or delete it,
   hashes it through that handle against the hash it was given, and runs it silently (no add-on ids, no licence) while

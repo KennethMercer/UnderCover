@@ -19477,6 +19477,15 @@ def u_updater():
     assert 'Source: "update-helper.ps1"' in (ROOT / "installer" / "UnderCover.iss").read_text(encoding="utf-8")
     plat = (ROOT / "undercover" / "core" / "platform.py").read_text(encoding="utf-8")
     assert "env=_ps_values(**values)" in plat
+    # the words (the maintainers' notes, updater-copy): the page's last line before the server goes, what an armed update
+    # waits for, the helper's whys naming the version
+    st = U.state()
+    assert st["handing"] is None and st["waiting_for"] == "", st
+    assert "to=p[\"to\"]" in src and "$env:UC_TO) didn't start." in helper and "The installer stopped partway." in helper
+    assert "is still being made." in api and "Something new started first." in api
+    js = (ROOT / "undercover" / "web" / "update.js").read_text(encoding="utf-8")
+    assert "Back in about a minute." in js and "Update when it's done" in js and "Don't update" in js and "is back, as it was." in js
+    assert "updateStrip()" in (ROOT / "undercover" / "web" / "work.js").read_text(encoding="utf-8")
     # the key file: sealed with the passphrase, opened only with it
     sealed = tmp / "k.uckey"
     raw = Ed25519PrivateKey.generate()

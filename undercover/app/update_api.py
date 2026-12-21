@@ -68,14 +68,15 @@ def install(when: str):
         return "There's no update to install. Check again first.", 400
     st = update.state()
     if st.get("by_hand"):
-        return f"UnderCover {o['version']} can't install over this version by itself: download it from its release page.", 400
+        return f"This version is too old to update itself. Download {o['version']} from its release page.", 400
     with update._LOCK:
         if update._S["fetching"]:
             return None
         busy = _busy()
+        title = (busy[0].title or "").strip()[:80] if busy else ""
         if busy and when == "now":
-            return f"Something is still being made ({busy[0].title or busy[0].kind}). Update when it finishes instead?", 409
-        update._S["armed"] = bool(busy)
+            return (f"\u201c{title}\u201d is still being made." if title else "Something is still being made."), 409
+        update._S["armed"], update._S["waiting_for"] = bool(busy), title
         update._S["fetching"] = not busy
     if busy:
         threading.Thread(target=_when_idle, args=(when,), daemon=True, name="update-armed").start()
@@ -114,18 +115,20 @@ def _go(when: str):
             while worklist.active() and time.time() - t0 < 180:
                 time.sleep(1)
         if not server._wait_late_work() or _busy():
-            raise UpdateError("Work started meanwhile didn't finish in time; the update waits. Try again.")
+            raise UpdateError("Something new started first. The update waits; try again when it's done.")
+        with update._LOCK:
+            update._S["handing"] = prep["to"]   # (the page's last word before the server goes)
         update.start(prep, server.jobs.PORT)
         log(f"update: {update.VERSION} -> {prep['to']}: the helper started; quitting")
         server.SERVER.shutdown()
     except UpdateError as e:
         log(f"update: {e}")
         with update._LOCK:
-            update._S["error"] = str(e)
+            update._S["error"], update._S["handing"] = str(e), None
     except Exception as e:   # noqa: BLE001 - said, never a crash of the server
         log(f"update: {type(e).__name__}: {e}")
         with update._LOCK:
-            update._S["error"] = f"The update couldn't start ({type(e).__name__})."
+            update._S["error"], update._S["handing"] = f"The update couldn't start ({type(e).__name__}).", None
     finally:
         with update._LOCK:
             update._S["fetching"] = False

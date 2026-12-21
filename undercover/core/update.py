@@ -65,7 +65,8 @@ HELPER_RUN = "update-helper-run.ps1"   # the copy that runs, so the install can 
 
 HOME = ROOT / "update"
 _LOCK = threading.RLock()
-_S: dict = {"offer": None, "checking": False, "error": None, "fetching": False, "last_ask": 0.0, "armed": False}
+_S: dict = {"offer": None, "checking": False, "error": None, "fetching": False, "last_ask": 0.0, "armed": False,
+            "waiting_for": "", "handing": None}   # (the title of the work an armed update waits for; the version handed to)
 
 
 class UpdateError(Exception):
@@ -377,7 +378,7 @@ def prepare(keys: dict | None = None, get=None, opener=None, running: str = VERS
     if not r:
         raise UpdateError("There's no update to install.")
     if r.get("min_from") and vkey(running) < vkey(r["min_from"]):
-        raise UpdateError(f"UnderCover {r['version']} can't install over {running}: download it from the release page.")
+        raise UpdateError(f"This version is too old to update itself. Download {r['version']} from its release page.")
     exe = download(r, home, opener)
     back = None
     try:
@@ -401,7 +402,7 @@ def start(p: dict, port: int, home: Path = HOME, root: Path = ROOT, logs: Path |
     fsutil.write_text(run, src.read_text(encoding="utf-8"))
     fsutil.write_text(Path(home) / "pending.json", json.dumps({"from": VERSION, "to": p["to"], "started": time.time()}))
     back = p.get("back") or {}
-    platform.start_update_helper(run, install=root, exe=p["path"], sha256=p["sha256"], port=port,
+    platform.start_update_helper(run, install=root, exe=p["path"], sha256=p["sha256"], port=port, to=p["to"],
                                  back=back.get("path") or "", back_sha256=back.get("sha256") or "",
                                  log=(logs or root / "logs") / f"update-{p['to']}.log", result=Path(home) / "result.json")
 
@@ -457,7 +458,7 @@ def state(root: Path = ROOT) -> dict:
         o = dict(_S["offer"]) if _S["offer"] else None
         out = {"version": VERSION, "auto": st["auto"], "checked": st["checked"] or None, "offer": o,
                "checking": _S["checking"], "fetching": _S["fetching"], "armed": _S["armed"], "error": _S["error"],
-               "can_install": ok, "why_not": why if not ok else "", "last": _S.get("last"), "keys": bool(RELEASE_KEYS)}
+               "waiting_for": _S["waiting_for"], "handing": _S["handing"], "can_install": ok, "why_not": why if not ok else "", "last": _S.get("last"), "keys": bool(RELEASE_KEYS)}
     if o and o.get("min_from") and vkey(VERSION) < vkey(o["min_from"]):
         out["by_hand"] = True   # below min_from: the line and the release page, no Update button
     return out

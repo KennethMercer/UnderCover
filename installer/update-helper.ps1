@@ -64,7 +64,7 @@ $until = (Get-Date).AddSeconds(90)
 while ((Get-Busy).Count -and (Get-Date) -lt $until) { Start-Sleep -Seconds 1 }
 if ((Get-Busy).Count) {
     Write-Log 'update: UnderCover was still running after 90 s; nothing installed'
-    Write-Result $false $false 'UnderCover was still busy, so the update did not start.'
+    Write-Result $false $false "UnderCover was still busy, so the update didn't start."
     if (-not (Test-Answers 5)) { Start-App }
     exit 1
 }
@@ -76,7 +76,7 @@ if ($ok) {
     Write-Log 'update: the new version did not answer within 3 minutes'
 }
 # The running version back, from its own signed installer (fetched and checked by the app before it quit).
-$why = if ($ok) { 'The new version did not start.' } else { 'The installer did not finish.' }
+$why = if ($ok) { "$($env:UC_TO) didn't start." } else { 'The installer stopped partway.' }
 if ($env:UC_BACK -and (Test-Path -LiteralPath $env:UC_BACK)) {
     foreach ($p in Get-Busy) { try { Stop-Process -Id $p.ProcessId -Force } catch { } }
     Start-Sleep -Seconds 2
