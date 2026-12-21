@@ -64,14 +64,22 @@ SESSIONS = 8                   # vouched sessions (the relay's own number)
 # guests (sharing): what they may take of the connection, so the owner is never shut out of their own PC by them
 GUEST_SESSIONS = 2             # one guest's pages at once: a third ends their oldest
 GUESTS_SESSIONS = 6            # all guests' pages together, of SESSIONS; and the owner is let in even then (vouch)
-GUEST_DAY = 1000               # messages sent through the relay for one guest in a day (the relay's day: UTC),
-GUESTS_DAY = 4000              # and for all guests together: half of what the relay carries for a PC, the rest the owner's
+GUEST_DAY = 1000               # what the relay takes from this PC's day because of one guest (the relay's day: UTC),
+GUESTS_DAY = 4000              # and because of all guests together: half of what it carries for a PC, the rest the owner's
+LET_IN = 8                     # what the relay takes for a page this PC lets in (remote/worker/config.js CLIENT_COST)
 GUEST_QUEUE = 1 << 20          # sealed bytes of one guest's waiting for the connection, past it their body waits,
 GUESTS_QUEUE = 2 << 20         # and of all guests' together: the most an answer of the owner's is ever queued behind
 FULL = "This PC is full. Try again in a moment."
-GAVE_WAY = "The PC's owner needed this place. Try again in a moment."
 ELSEWHERE = "You opened this PC on another page, so this one closed."
-DAY_SPENT = "That's a guest's share of this PC's connection for today. It starts again tomorrow."
+DAY_SPENT = "That's a guest's share of this PC's connection for today."
+
+
+def day_spent() -> str:
+    """DAY_SPENT, and how long until the share starts again: the relay's day turns at 00:00 UTC, which for the one
+    reading may be this evening, so it is said as time to go."""
+    left = 86400 - time.time() % 86400
+    hours = round(left / 3600)
+    return f"{DAY_SPENT} It starts again in " + ("under an hour." if left < 3600 else f"about {hours} hour{'s' if hours != 1 else ''}.")
 FAST_S, FEED_S = 0.02, 0.1     # how long a frame waits for company
 CREDIT_STALL_S = 120.0         # a response the browser stopped taking
 PING_S, QUIET_S = 45.0, 150.0  # keep-alive; nothing heard this long means the connection is dead
@@ -290,6 +298,7 @@ class Session:
         self._last = 0                    # the highest stream number seen (they only go up)
         self._refused = 0                 # requests refused in a row for being too many (a refusal is a frame too)
         self.watch: dict | None = None    # pushed status, once the browser asked: {on, hidden, soon, sent, at, said}
+        self.vouched = False              # let in at the relay (Link.vouch): from then the relay charges this PC for it
 
     @property
     def guest(self) -> str | None:
@@ -473,7 +482,7 @@ class Session:
         if who is None:
             return self.close()
         if self.link.spent(self.guest):   # (a guest's share of the relay's day is used up: nothing more is answered today)
-            return self.close(error=DAY_SPENT)
+            return self.close(error=day_spent())
         live = list(self.streams.values())   # (a snapshot: request threads remove their streams as they finish)
         busy = len(live) >= MAX_STREAMS or (length and sum(1 for x in live if x.length) >= MAX_UPLOADS)
         if busy:   # a refusal is a frame like any other, and nothing holds it back: a session that keeps asking is ended
@@ -609,25 +618,37 @@ class Link:
         with self._cv:
             return self._full(g)
 
-    def spent(self, g: str | None) -> bool:
-        """Whether a guest's share of the relay's day is used up: theirs, or all guests' together. Every message this
-        PC sends is charged to the PC at the relay, so a guest inside their own allowance could otherwise spend the
-        owner's and lock them out until the day turns. Counted here, in memory, by the relay's day (UTC)."""
+    def spent(self, g: str | None, more: int = 0) -> bool:
+        """Whether a guest's share of the relay's day is used up (more: or would be, by this much): theirs, or all
+        guests' together. The relay takes from this PC's day for everything a let-in page causes, so a guest inside
+        their own allowance could otherwise spend the owner's and lock them out until the day turns. Counted
+        here (_charge), in memory, by the relay's day (UTC)."""
         if g is None:
             return False
         today = time.strftime("%Y-%m-%d", time.gmtime())
         with self._day_lock:
             day, by = self._day
-            return day == today and (by.get(g, 0) >= GUEST_DAY or sum(by.values()) >= GUESTS_DAY)
+            return day == today and (by.get(g, 0) + more >= GUEST_DAY or sum(by.values()) + more >= GUESTS_DAY)
 
-    def _sent_for(self, g: str | None):
+    def _charge(self, g: str | None, n: int = 1):
+        """Count what the relay takes from this PC's day because of a guest: one for each relay message sent for
+        their page (_sender), one for each that arrives from it (_relay_data: a page can send without end frames
+        that ask for nothing), LET_IN each time a page of theirs is let in (vouch: a third page ends the oldest, so
+        they can come in again and again) and one for the note that drops it (forget). At the share their open
+        pages end then, not at their next request: a page that only sends never asks."""
         if g is None:
             return
         today = time.strftime("%Y-%m-%d", time.gmtime())
         with self._day_lock:
             if self._day[0] != today:
                 self._day = (today, {})
-            self._day[1][g] = self._day[1].get(g, 0) + 1
+            by = self._day[1]
+            by[g] = by.get(g, 0) + n
+            over = by[g] >= GUEST_DAY or sum(by.values()) >= GUESTS_DAY
+        if over:
+            for s in list(self._sessions.values()):
+                if s.state == "open" and self.spent(s.guest):
+                    s.close(error=day_spent())
 
     def room(self, stream: Stream):
         """An answer's body waits here while enough is already waiting for the connection. A browser can grant credit
@@ -636,7 +657,7 @@ class Link:
         g = stream.session.guest
         if self.spent(g):   # (a guest's share of the day ran out while their answer was on its way: it stops here,
             stream.cancelled = True   # not only at their next request: sixteen long answers would run far past it)
-            stream.session.close(error=DAY_SPENT)
+            stream.session.close(error=day_spent())
             raise Gone("a guest's share of the day is used up")
         with self._cv:
             deadline = time.monotonic() + CREDIT_STALL_S
@@ -703,7 +724,7 @@ class Link:
         that isn't a plain 200 ends the watching, and the page asks for itself again."""
         w["soon"], w["at"] = False, time.monotonic()
         if self.spent(s.guest):   # (a page that only watches is sent to as well)
-            return s.close(error=DAY_SPENT)
+            return s.close(error=day_spent())
         new, parts, ask = {}, [], []
         for name, path in STATE_PARTS:
             who = remote.still_valid(s.device["id"], s.key)
@@ -741,7 +762,8 @@ class Link:
         """Let a session in at the relay -> "" , or the sentence that says why not. The relay holds SESSIONS places.
         A guest has GUEST_SESSIONS of them (their oldest page ends for a newer one) and guests together
         GUESTS_SESSIONS; the owner is always let in while a guest holds a place (the guest's page open longest
-        ends). A guest whose share of the relay's day is used up is not let in."""
+        ends, told only that the PC is full: not that the owner has just come in). A guest whose share of the
+        relay's day is used up, or would be by coming in, is not let in."""
         opened = sorted((s for s in list(self._sessions.values()) if s.state == "open" and s is not session), key=lambda s: s.n)
         guests = [s for s in opened if s.guest is not None]
         g = session.guest
@@ -749,10 +771,10 @@ class Link:
             if len(opened) >= SESSIONS:
                 if not guests:
                     return FULL
-                guests[0].close(error=GAVE_WAY)
+                guests[0].close(error=FULL)
         else:
-            if self.spent(g):
-                return DAY_SPENT
+            if self.spent(g, LET_IN):
+                return day_spent()
             mine = [s for s in guests if s.guest == g]
             for old in mine[:max(0, len(mine) - GUEST_SESSIONS + 1)]:
                 old.close(error=ELSEWHERE)
@@ -760,7 +782,9 @@ class Link:
                 guests.remove(old)
             if len(guests) >= GUESTS_SESSIONS or len(opened) >= SESSIONS:
                 return FULL
+        session.vouched = True
         self._note({"t": "auth", "s": session.n})
+        self._charge(g, LET_IN)
         return ""
 
     def forget(self, session: Session, tell: bool):
@@ -768,6 +792,8 @@ class Link:
             del self._sessions[session.n]
         if tell:
             self._note({"t": "drop", "s": session.n})
+            if session.vouched:   # (a page never let in is paid for by the visitor's own share at the relay, not this PC's)
+                self._charge(session.guest)
 
     # ---- the connection
     def _set(self, state: str, text: str = "", until: float | None = None):
@@ -994,6 +1020,9 @@ class Link:
             msgs = relaywire.unpack(batch)
         except relaywire.WireError:   # (only the relay could send this: nothing to close but the connection itself)
             raise wsclient.WsError("a relay message that couldn't be read") from None
+        s = self._sessions.get(n)
+        if s is not None and s.vouched:   # (one relay message from a let-in page, whatever is in it: the relay took one for it)
+            self._charge(s.guest)
         for m in msgs:
             s = self._sessions.get(n)
             if s is None:
@@ -1023,7 +1052,7 @@ class Link:
                         continue
                     for batch in (relaywire.batches(run) if run else []):
                         ws.send(relaywire.with_session(run_n, batch))
-                        self._sent_for(run_g)   # (one message at the relay, charged to this PC's day)
+                        self._charge(run_g)   # (one message at the relay, taken from this PC's day)
                     run_n, run, run_g = (item[1], [item[2]], item[3]) if item[0] == "data" else (None, [], None)
                     if item[0] == "note":
                         ws.send(item[1])
