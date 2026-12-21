@@ -147,7 +147,7 @@ def every_line() -> list | None:
 
 
 def tray_ids() -> set:
-    return {i["id"] for i in tray.in_tray(finished())}
+    return {i["id"] for i in tray.in_trays(finished())}
 
 
 def get(item_id: str) -> dict:
@@ -158,7 +158,10 @@ def get(item_id: str) -> dict:
 
 
 def update(item_id: str, **fields) -> dict:
-    """Change fields of one stored line (a field set to None is removed)."""
+    """Change fields of one stored line (a field set to None is removed). Never whose it is: a mark is written once,
+    with the line (record)."""
+    if "by" in fields:
+        raise ValueError("whose a cover is can't be changed")
     with LOCK:
         items = _load()
         for i in items:
@@ -288,16 +291,32 @@ def record(rec: dict, spare: tuple = ()) -> dict:
 
 
 def roll_off(new_id_: str, spare: tuple = ()) -> str | None:
-    """After the cover `new_id_` finished: the tray's one leaver, if any, is deleted when it isn't kept. Returns its id
-    when something was deleted."""
-    from ..core import storage
+    """After the cover `new_id_` finished: the one leaver of its maker's tray, if any, goes when it isn't kept (a
+    tray per person: core/tray.py). Returns its id when something went. A guest's leaver goes to the trash."""
+    from ..core import remote, storage
     with LOCK:
         items = finished()
-        lv = tray.leaver(items)
+        new = next((i for i in _load() if i.get("id") == new_id_), None)
+        why = tray.refusal(new, jobs.mark(), remote.current_marks())
+        if why:
+            tray.log(f"roll-off (covers): nothing removed after {str(new_id_)[:40]!r}: {why}")
+            return None
+        mine = tray.whose(new)
+        lv = tray.leaver(tray.of(items, mine))
         if lv is None or lv.get("id") in spare:
             return None
         assert lv.get("id") != new_id_ and not lv.get("kept"), "roll-off picked the new or a kept cover"
-        who = jobs.running_afar()
+        if tray.whose(lv) != mine:
+            tray.log(f"roll-off (covers): nothing removed after {new_id_}: {lv.get('id')} is in another tray")
+            return None
+        who = jobs.running_afar() or (trash.marked() if mine is not None else None)
+        if mine is not None and who is None:   # (a guest's leaver never goes for good, so with no one to name it stays)
+            tray.log(f"roll-off (covers): nothing removed after {new_id_}: a guest's cover leaves only for the trash")
+            return None
+        if mine is not None:
+            bin_cover(lv["id"], who)
+            tray.log(f"roll-off (covers): {lv['id']} went to the trash (a guest's tray holds that guest's latest {tray.TRAY_SIZE})")
+            return lv["id"]
         if who is not None:   # made room for by work asked from afar: to the trash, never for good (core/trash.py)
             bin_cover(lv["id"], who)
             tray.log(f"roll-off (covers): {lv['id']} \"{lv.get('title') or Path(lv['output']).stem}\" went to the trash "

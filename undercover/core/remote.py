@@ -493,6 +493,12 @@ def _marks(st: dict) -> set:
             | {c["pid"] for c in st["codes"] if c["kind"] == "invite"})
 
 
+def current_marks() -> set:
+    """The marks of the guests who may come in now. The owner has none, and a mark that was retired is not one."""
+    with _LOCK:
+        return {p["pid"] for p in _load()["people"] if p.get("pid")}
+
+
 def _retire(st: dict, pids):
     st["retired"] = (st["retired"] + [x for x in pids if x and x not in st["retired"]])[-MAX_RETIRED:]
 

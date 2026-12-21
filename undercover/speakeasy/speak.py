@@ -709,7 +709,7 @@ def list_speech(everything: bool = True) -> list[dict]:
     """Saved speech, newest first, each with `kept`, `kept_at` and `recent` (in the recent tray: the latest 15).
     everything=False: just the tray (SpeakEasy's Recent)."""
     metas = _finished()
-    recent = {m["id"] for m in tray.in_tray(metas)}
+    recent = {m["id"] for m in tray.in_trays(metas)}
     out = [{**_item(m), "recent": m["id"] in recent} for m in reversed(metas)]
     return out if everything else [x for x in out if x["recent"]]
 
@@ -724,20 +724,38 @@ def set_kept(sid: str, kept: bool) -> dict:
             m.pop("kept", None)
             m.pop("kept_at", None)
         fsutil.write_text(f, json.dumps(m, indent=1))
-        recent = {x["id"] for x in tray.in_tray(_finished())}
+        recent = {x["id"] for x in tray.in_trays(_finished())}
         return {**_item(m), "recent": m["id"] in recent}
 
 
 def roll_off(new_id: str) -> str | None:
-    """After the speech `new_id` was saved: the tray's one leaver, if any, is deleted when it isn't kept (a kept one just
-    stays in SafeHouse). Returns the id of what was deleted. See core/tray.py for why at most one, and never a kept one."""
-    from ..core import storage
+    """After the speech `new_id` was saved: the one leaver of its maker's tray, if any, goes when it isn't kept (a kept
+    one just stays in SafeHouse). Returns the id of what went. See core/tray.py for why at most one, never a kept one,
+    and a tray per person: a guest's leaver goes to the trash."""
+    from ..core import remote, storage
     with LOCK:
-        lv = tray.leaver(_finished())
+        items = _finished()
+        new = next((m for m in items if m.get("id") == new_id), None)
+        why = tray.refusal(new, jobs.mark(), remote.current_marks())
+        if why:
+            tray.log(f"roll-off (speech): nothing removed after {str(new_id)[:40]!r}: {why}")
+            return None
+        mine = tray.whose(new)
+        lv = tray.leaver(tray.of(items, mine))
         if lv is None:
             return None
         assert lv["id"] != new_id and not lv.get("kept"), "roll-off picked the new or a kept speech"
-        who = jobs.running_afar()
+        if tray.whose(lv) != mine:
+            tray.log(f"roll-off (speech): nothing removed after {new_id}: {lv.get('id')} is in another tray")
+            return None
+        who = jobs.running_afar() or (trash.marked() if mine is not None else None)
+        if mine is not None and who is None:   # (a guest's leaver never goes for good, so with no one to name it stays)
+            tray.log(f"roll-off (speech): nothing removed after {new_id}: a guest's speech leaves only for the trash")
+            return None
+        if mine is not None:
+            _bin_speech(lv["id"], who)
+            tray.log(f"roll-off (speech): {lv['id']} went to the trash (a guest's tray holds that guest's latest {tray.TRAY_SIZE})")
+            return lv["id"]
         if who is not None:   # made room for by work asked from afar: to the trash, never for good (core/trash.py)
             _bin_speech(lv["id"], who)
             tray.log(f"roll-off (speech): {lv['id']} \"{lv.get('title')}\" went to the trash (the speech that took its "

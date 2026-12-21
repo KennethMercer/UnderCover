@@ -21007,6 +21007,7 @@ def u_remote_invite():
             assert robin["pid"] == pid and robin["label"] == "Robin" and robin["account"] == "robin_91<i>" and robin["sub"] == ROBIN, robin
             seen = remote.still_valid(robin["id"], dev[1])
             assert seen["pid"] == pid and not seen["owner"] and not seen["full"] and seen["groups"] == ["make"] and remote.lookup(dev[1])["pid"] == pid
+            assert remote.current_marks() == {pid}, "the marks of who may come in now: the guest's, and the owner has none"
             person = remote.public()["people"][1]
             assert person["label"] == "Robin" and person["account"] == "robin_91<i>" and not person["owner"] and not person["may_add"], person
             assert person["devices"][0]["added_by"] == me["id"] and refused(remote.enrol, inv["code"], proof(dev[2], DANA), dev[2], status=403), "an invite worked twice"
@@ -21107,6 +21108,7 @@ def u_remote_invite():
             add = _link_parts(remote.device_code(ROBIN, "pc")["url"])
             gone = remote.remove_person(ROBIN)
             assert gone == [robin["id"]] and remote.lookup(dev[1]) is None and pid in on_disk()["retired"]
+            assert pid not in remote.current_marks(), "a removed guest's mark is still a person's"
             assert refused(remote.enrol, add["code"], proof(dev[2], ROBIN), dev[2], status=403), "a code for a removed person still worked"
             remote._MINTED.clear()
             inv = _link_parts(remote.invite_code("Robin")["url"])
@@ -21116,6 +21118,7 @@ def u_remote_invite():
             remote.unlink()
             retired = on_disk()["retired"]
             assert {pid, dana["pid"], back["pid"]} <= set(retired) and not remote.public()["people"] and refused(remote.invite_code, "Robin", status=409)
+            assert remote.current_marks() == set()
             remote.forget_cache()   # (read again from the file, as after a restart, and linked anew: the marks are still retired)
             link = _link_parts(remote.link_code(host)["url"])
             assert on_disk()["retired"] == retired, "Unlink and a restart forgot the retired marks"
@@ -21302,6 +21305,162 @@ def u_share_marks():
         finally:
             jobs.ORIGIN.h = before
     return "8 forms that are no mark; guest, owner, guest, owner on one worker; a song with three holders keeps its first name; one song per content under two endings and two bringers at once"
+
+
+@check("sharing, a tray per person (core/tray.py, frontman/history.roll_off, speakeasy/speak.roll_off): a mark is read one way (none is the owner's, "
+       "sixteen hex is that person's, anything else is nobody's and never leaves); the owner's sixteenth at the PC removes the owner's oldest and "
+       "nobody else's; a guest's sixteenth sends that guest's oldest to the trash, where it keeps its mark; a kept one never leaves; a removed "
+       "guest's things and a second guest's are never touched; nothing moves when the new thing's mark isn't the one the work is done for")
+def u_share_trays():
+    from types import SimpleNamespace
+    from undercover.core import jobs, remote, trash, tray
+    from undercover.core.config import path
+    from undercover.frontman import history as H
+    from undercover.speakeasy import speak
+    ROBIN, DANA, GONE = "ab" * 8, "cd" * 8, "ef" * 8
+    people = {ROBIN, DANA, GONE}
+    real = (remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None))
+    remote.current_marks, speak._mp3 = (lambda: set(people)), (lambda wav: None)
+
+    def made_by(who, make):   # as a job asked by this guest runs it (None: at the PC)
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        # the one reader of a mark
+        assert tray.whose({}) is None and tray.whose({"by": ROBIN}) == ROBIN
+        for bad in (None, "", "AB" * 8, "ab" * 7, ROBIN + "\n", 5, [ROBIN], {"pid": ROBIN}, True):
+            assert tray.whose({"by": bad}) is tray.NOBODY, bad
+        assert tray.whose(None) is tray.NOBODY and tray.whose("x") is tray.NOBODY and tray.NOBODY != None and tray.NOBODY != ROBIN   # noqa: E711
+        mixed = [{"id": 1}, {"id": 2, "by": ROBIN}, {"id": 3, "by": None}, {"id": 4, "by": "x"}, {"id": 5, "by": DANA}, {"id": 6}]
+        assert [i["id"] for i in tray.of(mixed, None)] == [1, 6] and [i["id"] for i in tray.of(mixed, ROBIN)] == [2]
+        assert tray.of(mixed, tray.NOBODY) == [] and tray.of(mixed, "x") == [] and tray.of(mixed, "") == []
+        assert [i["id"] for i in tray.in_trays(mixed)] == [1, 2, 5, 6]
+        many = [{"id": n, **({"by": ROBIN} if n % 2 else {})} for n in range(40)]
+        assert [i["id"] for i in tray.in_trays(many)] == list(range(10, 40)) and tray.in_trays([]) == []
+        assert tray.leaver(tray.of(many, ROBIN))["id"] == 9 and tray.leaver(tray.of(many, None))["id"] == 8 and tray.leaver(tray.of(many, DANA)) is None
+        ok = lambda *a: tray.refusal(*a) is None
+        assert ok({}, None, set()) and ok({"by": ROBIN}, ROBIN, {ROBIN}) and not ok({"by": ROBIN}, ROBIN, {DANA}) and not ok({"by": ROBIN}, None, {ROBIN})
+        assert not ok({}, ROBIN, {ROBIN}) and not ok({"by": ROBIN}, DANA, {ROBIN, DANA}) and not ok(None, None, set()) and not ok({"by": None}, None, set())
+        assert not ok({"by": "x"}, "x", {"x"}) and not ok({"by": ""}, "", {""}) and not ok({"by": tray.NOBODY}, tray.NOBODY, {tray.NOBODY})
+        with isolated_data():
+            there = lambda rec: Path(rec["output"]).exists() and Path(rec["converted_vocal"]).exists()
+            lines = lambda: {i["id"]: i for i in H._load()}
+            n = [0]
+
+            def cover(who, tag):
+                n[0] += 1
+                return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+            # the two oldest lines of all have marks that can't be read: nobody's, in no tray, never a leaver
+            odd = [cover(None, "x"), cover(None, "x")]
+            H._write([{**i, "by": bad} for i, bad in zip(H._load(), ("AB" * 8, None))])
+            mine, theirs, gone = [], [], []
+            for _ in range(15):   # fifteen each of the owner's, a guest's and another guest's, one after the other
+                mine.append(cover(None, "o"))
+                theirs.append(cover(ROBIN, "r"))
+                gone.append(cover(GONE, "g"))
+            danas = [cover(DANA, "d") for _ in range(3)]
+            everything = lambda: [*odd, *mine, *theirs, *gone, *danas]
+            assert all(there(c) for c in everything()) and len(lines()) == 50 and trash.items() == []
+            assert [lines()[c["id"]].get("by") for c in (mine[0], theirs[0], gone[0], danas[0])] == [None, ROBIN, GONE, DANA]
+            for change in ({"by": DANA}, {"by": None}, {"title": "x", "by": ROBIN}):   # a mark is written once
+                try:
+                    H.update(theirs[0]["id"], **change)
+                    raise AssertionError("a cover's mark was rewritten")
+                except ValueError:
+                    pass
+            assert lines()[theirs[0]["id"]]["by"] == ROBIN and lines()[theirs[0]["id"]]["title"] == theirs[0]["title"]
+            assert H.tray_ids() == {c["id"] for c in everything()[2:]}, "a tray is each person's latest fifteen"
+            people.discard(GONE)   # that guest is removed: their things are kept, and their mark is no longer a person's
+            # the owner's sixteenth, at the PC: the owner's oldest goes for good, and nothing of anyone else's
+            mine.append(cover(None, "o"))
+            assert not there(mine[0]) and mine[0]["id"] not in lines() and trash.items() == []
+            assert all(there(c) for c in everything() if c is not mine[0]) and len(lines()) == 50
+            # a guest's sixteenth: that guest's oldest goes to the trash, and nothing of anyone else's
+            theirs.append(cover(ROBIN, "r"))
+            binned = trash.items()
+            assert [i["kind"] for i in binned] == ["cover"] and not Path(theirs[0]["output"]).exists() and theirs[0]["id"] not in lines()
+            assert all(there(c) for c in everything() if c not in (mine[0], theirs[0])) and len(lines()) == 50
+            # a removed guest's work that still finishes: nothing leaves (and nothing of theirs ever will)
+            gone.append(cover(GONE, "g"))
+            assert all(there(c) for c in gone) and len(trash.items()) == 1 and len(lines()) == 51
+            # a kept one never leaves: it falls out of the window and stays
+            H.set_kept(theirs[1]["id"], True)
+            theirs.append(cover(ROBIN, "r"))
+            assert there(theirs[1]) and there(theirs[2]) and len(trash.items()) == 1 and theirs[1]["id"] not in H.tray_ids()
+            theirs.append(cover(ROBIN, "r"))
+            assert there(theirs[1]) and not Path(theirs[2]["output"]).exists() and len(trash.items()) == 2
+            # nothing moves when the new one's mark isn't the one the work is done for (a line changed by hand)
+            n[0] += 1
+            hand = {**_fake_cover(n[0], "r"), "id": H.new_id(set(lines())), "by": ROBIN}
+            H._write(H._load() + [hand])   # the guest's tray is over full by one: a roll-off would take theirs[3]
+            still = lambda: there(theirs[3]) and len(trash.items()) == 2 and len(lines()) == 53
+            assert made_by(DANA, lambda: H.roll_off(hand["id"])) is None and made_by(None, lambda: H.roll_off(hand["id"])) is None and still()
+            for bad in ("zz" * 8, None, DANA, GONE):
+                H._write([({**i, "by": bad} if i["id"] == hand["id"] else i) for i in H._load()])
+                assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) is None and made_by(bad if bad == GONE else None, lambda: H.roll_off(hand["id"])) is None and still(), bad
+            H._write([({k: v for k, v in i.items() if k != "by"} if i["id"] == hand["id"] else i) for i in H._load()])   # no mark: the owner's
+            assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) is None and still()
+            H._write([({**i, "by": ROBIN} if i["id"] == hand["id"] else i) for i in H._load()])
+            people.discard(ROBIN)   # (as if removed a moment ago)
+            assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) is None and still()
+            people.add(ROBIN)
+            assert made_by(ROBIN, lambda: H.roll_off("no-such-id")) is None and made_by(ROBIN, lambda: H.roll_off(None)) is None and still()
+            jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "Robin", "name": "Phone", "owner": False, "pid": ROBIN})
+            assert jobs.mark() == ROBIN and trash.marked() is None and H.roll_off(hand["id"]) is None and still(), "a guest's cover left with nobody named for the trash"
+            jobs.ORIGIN.h = None
+            assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) == theirs[3]["id"] and len(trash.items()) == 3 and not Path(theirs[3]["output"]).exists()
+            assert all(there(c) for c in [*odd, *mine[1:], *gone, *danas, theirs[1], *theirs[4:]]), "something of someone else's left"
+            # a trashed thing keeps its mark, also when it comes back
+            first = next(i for i in trash.items() if i["at"] == min(x["at"] for x in trash.items()))
+            trash.restore(first["id"])
+            back = [c for c in (theirs[0], theirs[2], theirs[3]) if c["id"] in lines()]
+            assert len(back) == 1 and lines()[back[0]["id"]]["by"] == ROBIN and there(back[0]) and len(trash.items()) == 2
+            log = (path("logs_dir") / "server.log").read_text(encoding="utf-8")
+            assert log.count("roll-off (covers): removed") == 1 and log.count("went to the trash (a guest's tray") == 3, log
+            assert all("Cover" not in ln for ln in log.splitlines() if "guest" in ln or "nothing removed" in ln), "a title in a guest's line of the log"
+            assert log.count("nothing removed") >= 12
+
+            # speech: the same, by the real _save
+            clip = lambda c: speak.speech_dir() / f"{c['id']}.json"
+            on_disk = lambda c: json.loads(clip(c).read_text(encoding="utf-8"))
+            k = [0]
+
+            def say(who, tag):
+                k[0] += 1
+                return made_by(who, lambda: _fake_speech(k[0], speak, tag))
+            lost = say(None, "x")
+            clip(lost).write_text(json.dumps({**on_disk(lost), "by": "nobody at all"}), encoding="utf-8")
+            own, rob = [], []
+            for _ in range(15):
+                own.append(say(None, "o"))
+                rob.append(say(ROBIN, "r"))
+            assert all(clip(c).exists() for c in [lost, *own, *rob]) and on_disk(rob[0])["by"] == ROBIN and "by" not in on_disk(own[0])
+            assert {x["id"] for x in speak.list_speech(everything=False)} == {c["id"] for c in [*own, *rob]}
+            was = len(trash.items())
+            own.append(say(None, "o"))   # the owner's sixteenth at the PC
+            assert not clip(own[0]).exists() and len(trash.items()) == was and all(clip(c).exists() for c in [lost, *own[1:], *rob])
+            rob.append(say(ROBIN, "r"))   # the guest's sixteenth
+            assert not clip(rob[0]).exists() and len(trash.items()) == was + 1 and all(clip(c).exists() for c in [lost, *own[1:], *rob[1:]])
+            mine_now = next(i for i in trash.items() if i["kind"] == "speech")
+            trash.restore(mine_now["id"])
+            assert on_disk(rob[0])["by"] == ROBIN and len(trash.items()) == was, "a speech came back from the trash without its mark"
+            # (the guest's tray is over full by one again: nothing leaves on a mark changed by hand, or for another's work)
+            newest = rob[-1]
+            for bad in (DANA, "x", None):
+                clip(newest).write_text(json.dumps({**on_disk(newest), "by": bad}), encoding="utf-8")
+                assert made_by(ROBIN, lambda: speak.roll_off(newest["id"])) is None and clip(rob[0]).exists() and clip(rob[1]).exists(), bad
+            clip(newest).write_text(json.dumps({**on_disk(newest), "by": ROBIN}), encoding="utf-8")
+            assert made_by(DANA, lambda: speak.roll_off(newest["id"])) is None and made_by(None, lambda: speak.roll_off(newest["id"])) is None
+            assert made_by(ROBIN, lambda: speak.roll_off("0" * 10)) is None and clip(rob[0]).exists() and len(trash.items()) == was
+            assert made_by(ROBIN, lambda: speak.roll_off(newest["id"])) == rob[0]["id"] and not clip(rob[0]).exists() and clip(lost).exists() and len(trash.items()) == was + 1
+    finally:
+        remote.current_marks, speak._mp3 = real[0], real[1]
+        jobs.ORIGIN.h, jobs.RUNNING.job = real[2], real[3]
+    return "9 marks that can't be read; 15 each of the owner's, a guest's and a removed guest's; one cover and one speech gone for good, the rest to the trash"
 
 
 def _link_parts(url: str) -> dict:
