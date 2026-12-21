@@ -21883,6 +21883,186 @@ def u_share_remove():
     return "a removed guest's 3 jobs asked to stop, a late one never started, the others untouched"
 
 
+@check("sharing, what a guest may cost the owner (core/guest.BOUNDS, bound, check, spend; app/guest_api.disk, check_room; core/jobs._phone_cap): one table "
+       "of numbers read one way, a person's own number when it is a whole one; a song or a speech too long and what can't be measured are refused; songs "
+       "brought, fetched and searched are counted by the hour, all of an ask or none, per person; everything of a guest's on the disk is added up (covers, "
+       "speech, songs held, working files, the trash) and new work is refused at the bound with nothing deleted; a guest's jobs are counted per person, not per device")
+def u_guest_bounds():
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.app import guest_api
+    from undercover.core import guest, jobs, remote, trash
+    from undercover.core.config import path
+    from undercover.frontman import history as H, songs
+    from undercover.speakeasy import speak
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), dict(guest._SPENT), jobs.JOBS, dict(jobs._MADE))
+    remote.current_marks, speak._mp3 = (lambda: {ROBIN, DANA}), (lambda wav: None)
+    guest._SPENT.clear()
+
+    def over(fn, *a, what=None, has="", **kw):
+        try:
+            fn(*a, **kw)
+        except guest.OverBound as e:
+            return (what is None or e.what == what) and has in str(e) and not guest_api._pcs(str(e))
+        return False
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        # the table, and a person's own numbers
+        assert set(guest.BOUNDS) == set(guest.OVER) == {"disk", "uploads", "upload_bytes", "fetches", "searches", "song_s", "speech_chars"} and set(guest.HOURLY) < set(guest.BOUNDS)
+        assert all(guest.bound(k) == v and isinstance(v, int) for k, v in guest.BOUNDS.items())
+        assert guest.bound("uploads", {"uploads": 3}) == 3 and guest.bound("uploads", {"uploads": 0}) == 0 and guest.bound("disk", {"uploads": 3}) == guest.BOUNDS["disk"]
+        for bad in (-1, 2.5, "3", True, None, [3], float("inf")):
+            assert guest.bound("uploads", {"uploads": bad}) == guest.BOUNDS["uploads"], bad
+        assert guest.bound("uploads", "x") == guest.bound("uploads", [("uploads", 1)]) == guest.BOUNDS["uploads"]
+        # too long, and what can't be measured
+        guest.check("song_s", 720.0), guest.check("speech_chars", 5000), guest.check("song_s", 0)
+        assert over(guest.check, "song_s", 720.5, what="song_s", has="12 minutes") and over(guest.check, "speech_chars", 5001, what="speech_chars", has="5,000")
+        assert over(guest.check, "song_s", 61, {"song_s": 60}, has="60 seconds") and not over(guest.check, "song_s", 900, {"song_s": 900})
+        for odd in (None, "600", float("nan"), -1, True, [600]):
+            assert over(guest.check, "song_s", odd, what="song_s", has="measured"), odd
+        for name in ("uploads", "nothing"):
+            try:
+                guest.check(name, 1)
+                assert False, name
+            except ValueError:
+                pass
+        # by the hour: all of an ask or none, per person, and an hour later it is new
+        t = 1_000_000.0
+        for i in range(20):
+            guest.spend(ROBIN, {"uploads": 1, "upload_bytes": 10}, now=t + i)
+        assert over(guest.spend, ROBIN, {"uploads": 1, "upload_bytes": 10}, now=t + 30, what="uploads", has="20 songs")
+        guest.spend(DANA, {"uploads": 1, "upload_bytes": 1024 ** 3 - 5}, now=t)
+        before = {k: list(v) for k, v in guest._SPENT.items()}
+        assert over(guest.spend, DANA, {"uploads": 1, "upload_bytes": 6}, now=t + 1, what="upload_bytes", has="1 GB") and guest._SPENT == before, "a refused ask was counted in part"
+        guest.spend(DANA, {"uploads": 1, "upload_bytes": 5}, now=t + 2)
+        assert over(guest.spend, DANA, {"upload_bytes": 1}, now=t + 3) and not over(guest.spend, DANA, {"upload_bytes": 0, "searches": 1}, now=t + 3)
+        guest.spend(ROBIN, {"uploads": 1, "upload_bytes": 10}, now=t + guest.HOUR + 19.5)   # (the first twenty have aged out, one by one)
+        assert over(guest.spend, ROBIN, {"uploads": 20}, now=t + guest.HOUR + 19.6) and not over(guest.spend, ROBIN, {"uploads": 19}, now=t + 2 * guest.HOUR + 30)
+        for i in range(10):
+            guest.spend(ROBIN, {"fetches": 1}, now=t)
+        assert over(guest.spend, ROBIN, {"fetches": 1}, now=t, what="fetches", has="10 songs") and not over(guest.spend, ROBIN, {"fetches": 1}, {"fetches": 11}, now=t)
+        assert over(guest.spend, ROBIN, {"searches": 61}, now=t, what="searches", has="60 times") and over(guest.spend, ROBIN, {"searches": 1}, {"searches": 0}, now=t)
+        assert over(guest.spend, ROBIN, {"searches": 1}, now=t - 5 * guest.HOUR) is False   # (a clock set back: what is counted still counts, nothing breaks)
+        for nobody in (None, "", "pc", ROBIN.upper(), 5):
+            assert over(guest.spend, nobody, {"searches": 1}, now=t), nobody
+        for bad in ({}, {"disk": 1}, {"uploads": -1}, {"uploads": 1.5}, {"uploads": True}, {"jobs": 1}, None, [("uploads", 1)]):
+            try:
+                guest.spend(ROBIN, bad, now=t)
+                assert False, bad
+            except ValueError:
+                pass
+        guest.spend(ROBIN, {"searches": 1}, now=t + 10 * guest.HOUR)
+        assert set(guest._SPENT) == {(ROBIN, "searches")}, "what aged out is still held"
+        # everything of a guest's on the disk
+        with isolated_data():
+            n = [0]
+
+            def cover(who, tag):
+                n[0] += 1
+                return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+            assert guest_api.disk(ROBIN) == 0
+            own, r1, r2, d1 = cover(None, "o"), cover(ROBIN, "r"), cover(ROBIN, "r"), cover(DANA, "d")
+            assert guest_api.disk(ROBIN) == 300 and guest_api.disk(DANA) == 150, (guest_api.disk(ROBIN), guest_api.disk(DANA))   # (a cover here: 100 + 50)
+            own_clip, r_clip = made_by(None, lambda: _fake_speech(1, speak, "o")), made_by(ROBIN, lambda: _fake_speech(2, speak, "r"))
+            clip = sum((speak.speech_dir() / r_clip[k]).stat().st_size for k in ("file", "mp3") if r_clip.get(k)) + 10   # (and its one kept sentence)
+            assert clip > 10 and guest_api.disk(ROBIN) == 300 + clip and guest_api.disk(DANA) == 150
+            src = path("cache_dir") / "tone.flac"
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+            def bring(freq, who):
+                sf.write(str(src), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+                tmp = path("cache_dir") / "drop.flac"
+                shutil.copyfile(src, tmp)
+                jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+                try:
+                    return songs.register_song(tmp, "A song.flac")
+                finally:
+                    jobs.ORIGIN.h = None
+            own_song, r_song = bring(0.05, None), bring(0.06, ROBIN)
+            size = lambda m: (path("uploads_dir") / m["file"]).stat().st_size
+            assert guest_api.disk(ROBIN) == 300 + clip + size(r_song) and guest_api.disk(DANA) == 150
+            bring(0.05, DANA)   # the owner's song, held by Dana too: in full for Dana
+            assert guest_api.disk(DANA) == 150 + size(own_song)
+            stems = path("cache_dir") / "stems" / r_song["id"] / "a_model"
+            stems.mkdir(parents=True)
+            (stems / "vocals.flac").write_bytes(b"s" * 700)
+            (path("cache_dir") / "stems" / own_song["id"] / "a_model").mkdir(parents=True)
+            (path("cache_dir") / "stems" / own_song["id"] / "a_model" / "vocals.flac").write_bytes(b"s" * 40)
+            all_r = 300 + clip + size(r_song) + 700
+            assert guest_api.disk(ROBIN) == all_r and guest_api.disk(DANA) == 150 + size(own_song) + 40, (guest_api.disk(ROBIN), all_r)
+            # the trash is theirs to fill: a thing moved there still counts, for the one whose it was
+            H.bin_cover(r1["id"])
+            speak._bin_speech(r_clip["id"])
+            H.bin_cover(own["id"])
+            in_trash = {k: sum(sz for kind, rec, sz in trash.records() if kind == k) for k in ("cover", "speech")}
+            assert in_trash["cover"] >= 300 and in_trash["speech"] >= clip - 10
+            got = guest_api.disk(ROBIN)
+            assert all_r - 10 <= got <= all_r + 4096 and guest_api.disk(DANA) == 150 + size(own_song) + 40, (got, all_r)   # (its sentences are re-made, so removed; its description rides along)
+            assert [r for k, r, _ in trash.records() if k == "speech"][0] == {"id": r_clip["id"], "by": ROBIN}
+            for nobody in (None, "", "pc", ROBIN.upper()):
+                assert guest_api.disk(nobody) == 0
+            # new work is refused at the bound, in a plain sentence, and nothing is deleted
+            listed = lambda: sorted(str(f.relative_to(path("output_dir").parent)) for k in ("output_dir", "uploads_dir", "cache_dir") for f in path(k).rglob("*") if f.is_file())
+            was = listed()
+            guest_api.check_room(ROBIN)
+            guest_api.check_room(ROBIN, {"disk": got + 1})
+            assert over(guest_api.check_room, ROBIN, {"disk": got}, what="disk", has="MB") and over(guest_api.check_room, ROBIN, {"disk": 0})
+            assert not over(guest_api.check_room, DANA, {"disk": got}) and listed() == was
+            real_disk, guest_api.disk = guest_api.disk, lambda mark: 5 * 1024 ** 3
+            try:
+                assert over(guest_api.check_room, ROBIN, what="disk", has="5 GB")
+            finally:
+                guest_api.disk = real_disk
+        # a guest's jobs: one person, whichever device asks. An owner's phone is counted by itself, as before
+        jobs.JOBS = jobs._Jobs()
+        jobs._MADE.clear()
+
+        def ask(device, who=None, kind="cover"):
+            jobs.ORIGIN.h = SimpleNamespace(remote=True, device={"id": device, "name": "p"}, afar={"label": "x", "name": "p", "owner": who is None, **({"pid": who} if who else {})})
+            try:
+                j = jobs.Job(kind, title="t")
+            finally:
+                jobs.ORIGIN.h = None
+            jobs.JOBS[j.id] = j
+            return j
+
+        def too_many(device, who=None):
+            try:
+                ask(device, who)
+            except jobs.TooManyJobs as e:
+                return str(e)
+            return ""
+        mine = [ask("r-phone", ROBIN), ask("r-laptop", ROBIN), ask("r-phone", ROBIN)]
+        said = too_many("r-tablet", ROBIN)
+        assert said.startswith(f"You have {jobs.PHONE_JOBS} jobs waiting or running already.") and "PC" not in said and "phone" not in said, said
+        assert not too_many("d-phone", DANA) and not too_many("o-phone") and not too_many("r-phone")   # (Dana, and the owner's phones, even one with a guest's device id)
+        made_by(ROBIN, lambda: [jobs.Job("cover") for _ in range(5)])   # (what a guest's running job starts for itself: never counted, as a phone's isn't)
+        for j in mine:
+            j.finish("done")
+        for _ in range(jobs.PHONE_JOBS_HOUR - 3):
+            ask("r-laptop", ROBIN).finish("done")
+        said = too_many("r-phone", ROBIN)
+        assert said.startswith(f"You have started {jobs.PHONE_JOBS_HOUR} jobs in the last hour.") and "PC" not in said, said
+        [ask("o-phone") for _ in range(jobs.PHONE_JOBS - 1)]
+        assert "This phone has" in too_many("o-phone") and "start it on the PC" in too_many("o-phone")
+    finally:
+        remote.current_marks, speak._mp3, jobs.ORIGIN.h, jobs.RUNNING.job, jobs.JOBS = real[0], real[1], real[2], real[3], real[5]
+        guest._SPENT.clear()
+        guest._SPENT.update(real[4])
+        jobs._MADE.clear()
+        jobs._MADE.update(real[6])
+    return "the table, the lengths, the hour's counts, the disk total with the trash, and a guest's jobs per person"
+
+
 @check("sharing, a guest's status and jobs (app/guest_api.py): the status has exactly its own keys and none of the owner's (the restart banner, the "
        "Storage move, a training's project, the game question, the tour, Low profile, the app folder); the count ahead is a number; a guest's jobs "
        "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs; FrontMan's Recent and "
@@ -24750,7 +24930,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

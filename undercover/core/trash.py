@@ -450,6 +450,23 @@ def items() -> list[dict]:
     return sorted(out, key=lambda i: -i["at"])
 
 
+def records() -> list[tuple]:
+    """(kind, record, bytes in the trash) of every item whose record can be read. For a total by whose a thing was:
+    a kind's own record says that, the trash doesn't know. An item that can't be read is nobody's and is left out."""
+    out = []
+    with _LOCK:
+        for name in _folders():
+            if not ID.fullmatch(name):
+                continue
+            try:
+                item = _find(name)[0]
+            except LookupError:
+                continue
+            if item is not None:
+                out.append((item["kind"], item["record"], _public(item)["size"]))
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- restoring
 def restore(item_id: str) -> dict:
     """Put one thing back where it was -> {id, kind, label, whole}. Every part's place must be free and its kind must

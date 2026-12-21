@@ -302,11 +302,15 @@ def _phone_cap(job: "Job"):
         for k in [k for k, j in _MADE.items() if now - j.created > MADE_S]:
             _MADE.pop(k)
         every = {**_MADE, **dict(JOBS)}
-        mine = [j for j in every.values() if getattr(j, "device", None) == job.device and j.kind not in UNCAPPED]
+        by = job.by   # a guest is counted as one person, whichever of their devices asked: a second phone isn't a second share
+        same = ((lambda j: getattr(j, "by", None) == by and getattr(j, "device", None)) if by is not None   # (asked from a device:
+                else (lambda j: getattr(j, "device", None) == job.device))          # what a job starts for itself was never counted)
+        mine = [j for j in every.values() if same(j) and j.kind not in UNCAPPED]
+        who, pc = ("You have", ".") if by is not None else ("This phone has", ", or start it on the PC.")
         if sum(not j.finished for j in mine) >= PHONE_JOBS:
-            raise TooManyJobs(f"This phone has {PHONE_JOBS} jobs waiting or running already. Wait for one to finish, or start it on the PC.")
+            raise TooManyJobs(f"{who} {PHONE_JOBS} jobs waiting or running already. Wait for one to finish{pc}")
         if sum(now - j.created < 3600 for j in mine) >= PHONE_JOBS_HOUR:
-            raise TooManyJobs(f"This phone has started {PHONE_JOBS_HOUR} jobs in the last hour. Wait a while, or start it on the PC.")
+            raise TooManyJobs(f"{who} started {PHONE_JOBS_HOUR} jobs in the last hour. Wait a while{pc}")
         _MADE[job.id] = job
 
 

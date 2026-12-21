@@ -2,12 +2,13 @@
 core/guest.py describes, made from the three stores a guest's things live in. Their views: each built for a guest from
 a list of the keys it has, never the owner's answer with keys taken out, so a key added for the owner tomorrow is not a
 guest's by default."""
+import os
 import re
 import time
 
 from pathlib import Path
 
-from ..core import config, guest, jobs, worklist
+from ..core import config, guest, jobs, trash, worklist
 from ..frontman import history, pipeline, songs
 from ..frontman.api import _ui_defaults
 from ..safehouse import library
@@ -22,6 +23,44 @@ def files(mark) -> frozenset:
 def may_file(mark, resolved) -> bool:
     """Whether the file a request would open (its real path, resolved by the caller) is this guest's."""
     return guest.names(files(mark), resolved)
+
+
+# -- the room a guest's things take ------------------------------------------------------------------------------------
+def _size(p: Path) -> int:
+    try:
+        if p.is_symlink():
+            return 0
+        if p.is_file():
+            return p.stat().st_size
+        if p.is_dir():
+            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink())
+    except OSError:
+        pass
+    return 0
+
+
+def disk(mark) -> int:
+    """Everything of this guest's on the disk, in bytes: their covers (in the tray, stayed or kept) with their
+    edit lists, their speech with its sentences, the songs they hold with the working files made from them, and
+    what of theirs is in the trash. A song held with others counts in full for each holder. Nobody's mark: 0."""
+    if not jobs.is_mark(mark):
+        return 0
+    parts = [*history.files_for(mark), *speak.files_for(mark), *speak.dirs_for(mark), *songs.files_for(mark),
+             *(d for i in history.finished() if guest.may(i, mark) for d in history.dirs_of(i))]
+    total = sum(_size(p) for p in {os.path.normcase(str(p)): Path(p) for p in parts}.values())
+    total += sum(int(s.get("size") or 0) for m in songs.held(mark) for s in library._stems_for(m["id"]))
+    for kind, record, size in trash.records():
+        thing = record.get("line") if kind == "cover" else record if kind == "speech" else None
+        if thing is not None and guest.may(thing, mark):
+            total += size
+    return total
+
+
+def check_room(mark, own=None):
+    """Before new work of a guest's is taken: refused (guest.OverBound, a plain sentence) once everything of theirs
+    on the disk has reached their room. Nothing is deleted; moving a thing to the trash frees nothing, since the
+    trash is theirs to fill and the owner's to empty."""
+    guest.check("disk", disk(mark), own)
 
 
 # -- a guest's views ---------------------------------------------------------------------------------------------------
