@@ -350,11 +350,15 @@ def for_guest(meta: dict, mark) -> dict:
     is plainly "Song", never someone else's name for it. Every answer that carries a song to a guest goes through
     here: the lists, a song by its id, and the answer to an upload or a fetch."""
     out = {k: meta[k] for k in SONG_KEYS if k in meta}
+    alone = holders(meta) == {mark}
     mine = _names(meta).get(mark) if jobs.is_mark(mark) else None
     if mine:
         out["name"], out["title"] = mine, Path(mine).stem if Path(mine).suffix.lower() in AUDIO_EXT else mine
-    elif holders(meta) != {mark}:
+    elif not alone:
         out["name"] = out["title"] = "Song"
+    if not alone:   # where it was fetched from is whoever fetched it's: theirs only while nobody else holds the song
+        out.pop("source_url", None)
+        out.pop("youtube_id", None)
     return out
 
 
@@ -370,14 +374,28 @@ def held(mark) -> list:
     return out
 
 
-def song_for(mark, song_id) -> dict:
-    """A song by its id for a guest, as it is described on disk: found only if they hold it. The owner's alone,
-    another guest's and one that never was answer alike. For a song, its key, preparing it and a cover of it."""
+def _held_one(mark, song_id) -> dict:
     from ..core import guest
     meta = _described(path("uploads_dir"), song_id) if isinstance(song_id, str) and re.fullmatch(r"[0-9a-f]{16}", song_id) else None
     if meta is None or not guest.holds(meta, mark):
         raise LookupError("That song isn't loaded anymore. Drop it in again.")
     return meta
+
+
+def song_for(mark, song_id) -> dict:
+    """A song by its id for a guest, in a guest's form (for_guest), to send: found only if they hold it. The owner's
+    alone, another guest's and one that never was answer alike."""
+    return for_guest(_held_one(mark, song_id), mark)
+
+
+def song_to_use(mark, song_id) -> dict:
+    """The same song to work with, never to send: its description as on disk (its file, its length), under the
+    guest's own name and title for it and without the holders and the others' names. A job, a cover's title and its
+    file names are made from this, so a guest's cover of a song held with others is never called by someone else's
+    name for the song."""
+    meta = _held_one(mark, song_id)
+    mine = for_guest(meta, mark)
+    return {**{k: v for k, v in meta.items() if k not in ("holders", "names")}, "name": mine["name"], "title": mine["title"]}
 
 
 def hold(song_id: str, name: str | None = None) -> dict:

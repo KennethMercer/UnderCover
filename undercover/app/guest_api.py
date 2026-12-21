@@ -57,12 +57,31 @@ def status(mark, who: dict, build) -> dict:
             "paused": worklist.held(), "ahead": ahead, "job": running[0].id if running else None}
 
 
+# what a guest's job waits for: one of these words, never the id or the name of the job in front (it may be the
+# owner's or another guest's). With it the sentence is ours: the engine's own names the job it waits for
+WAITS = {"the song": "Preparing the song first…", "other work": "Waiting for other work on this PC to finish.",
+         "Low profile": "Waiting for room on this PC.", "YouTube": "Waiting for YouTube."}
+
+
+def _waiting(d: dict) -> dict:
+    """A job's snapshot or event that says what it waits for, as a guest is told it."""
+    if d.get("waits_for") is None:
+        return {k: v for k, v in d.items() if k != "waits_for"}
+    w = d["waits_for"]
+    word = w if isinstance(w, str) and w in ("Low profile", "YouTube") else "the song" if d.get("stage") == "preparing" else "other work"
+    out = {**d, "waits_for": word}
+    said = [k for k in ("message", "label") if k in out] or ["label"]
+    for k in said:
+        out[k] = WAITS[word]
+    return out
+
+
 def _job(j) -> dict:
     try:
         snap = j.snapshot(log=False)
     except Exception:   # noqa: BLE001 - one odd job mustn't hide the others
         snap = {"id": j.id, "kind": j.kind, "state": j.state, "title": j.title}
-    return {k: snap[k] for k in JOB_KEYS if k in snap}
+    return _waiting({k: snap[k] for k in JOB_KEYS if k in snap})
 
 
 def job(mark, job_id):
@@ -90,7 +109,34 @@ EVENT_KEYS = ("at", "stage", "message", "label", "frac", "fraction", "final", "s
 
 def event(ev: dict) -> dict:
     """One event of a guest's own job, as it is sent to them."""
-    return {k: ev[k] for k in EVENT_KEYS if k in ev}
+    return _waiting({k: ev[k] for k in EVENT_KEYS if k in ev})
+
+
+# the rows of a guest's lists, key by key: the owner's rows are made by the same functions, and a key added to one of
+# those is not a guest's until it is added here
+RECENT_KEYS = ("id", "title", "voice", "kept", "kept_at", "recent", "created", "seconds", "options", "output", "output_name",
+               "original", "vocal", "backing", "edits", "edited_from", "backing_voice", "duet_voice", "notes")
+COVER_KEYS = ("id", "title", "voice", "kept", "kept_at", "recent", "backing_voice", "duet_voice", "created", "seconds",
+              "options", "notes", "file", "format", "size", "duration", "song_id", "song_source", "url", "original", "vocal")
+SPEECH_KEYS = ("id", "title", "text", "voice", "reader", "reader_auto", "speed", "pitch", "created", "duration", "seconds",
+               "file", "mp3", "mode", "engine", "pace", "kept", "kept_at", "recent", "directions_unknown", "directions_held",
+               "not_english", "url", "mp3_url", "size", "format")
+SONG_ROW_KEYS = ("id", "title", "duration", "key", "sample_rate", "channels", "lufs", "source", "source_url", "size", "stems",
+                 "stems_size", "stems_old_model", "covers", "cover_titles", "last_used", "used", "url", "sample", "artist")
+
+
+def _rows(rows: list, keys: tuple) -> list:
+    return [{k: r[k] for k in keys if k in r} for r in rows]
+
+
+def recent_covers(mark) -> list:
+    """GET /api/history for a guest: their own recent tray."""
+    return _rows(pipeline.history_items_for(mark), RECENT_KEYS)
+
+
+def recent_speech(mark) -> list:
+    """GET /api/speak/recent for a guest: their own recent tray."""
+    return _rows(speak.list_speech_for(mark, everything=False), SPEECH_KEYS)
 
 
 def covers_config() -> dict:
@@ -102,11 +148,11 @@ def covers_config() -> dict:
 def library_covers(mark) -> list:
     """The Library's covers for a guest: their own, each with its song's details only if it is a song they hold."""
     mine = {m["id"]: m for m in (songs.for_guest(m, mark) for m in songs.held(mark))}
-    return [library.cover_row(h, mine) for h in guest.visible(pipeline.history(), mark)]
+    return _rows([library.cover_row(h, mine) for h in guest.visible(pipeline.history(), mark)], COVER_KEYS)
 
 
 def library_speech(mark) -> list:
-    return speak.list_speech_for(mark)
+    return _rows(speak.list_speech_for(mark), SPEECH_KEYS)
 
 
 def library_songs(mark) -> list:
@@ -115,9 +161,14 @@ def library_songs(mark) -> list:
     by_song: dict = {}
     for h in guest.visible(pipeline.history(), mark):
         by_song.setdefault(Path(h["song"]).stem, []).append(h)
-    out = [library.song_row(m["id"], songs.for_guest(m, mark), by_song.get(m["id"], []), []) for m in songs.held(mark)]
+    out = []
+    for m in songs.held(mark):
+        row = library.song_row(m["id"], songs.for_guest(m, mark), by_song.get(m["id"], []), [])
+        if songs.holders(m) != {mark}:   # (the file's own date is when the song first came here: someone else's bringing)
+            row["last_used"] = row["used"] or 0.0
+        out.append(row)
     out.sort(key=lambda x: -x["last_used"])
-    return out
+    return _rows(out, SONG_ROW_KEYS)
 
 
 def library_summary(mark) -> dict:

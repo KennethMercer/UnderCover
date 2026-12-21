@@ -21910,10 +21910,26 @@ def u_guest_views():
                 assert set(on_disk["holders"]) == {"pc", ROBIN, DANA} and on_disk["names"][DANA].startswith("what Dana")
                 assert {m["id"] for m in songs.held(ROBIN)} == {o_song["id"], r_song["id"]} and {m["id"] for m in songs.held(DANA)} == {o_song["id"], d_song["id"]}
                 assert songs.held(None) == [] and songs.held("pc") == [] and songs.held(ROBIN.upper()) == []
-                shared = songs.for_guest(songs.song_for(ROBIN, o_song["id"]), ROBIN)
+                shared = songs.song_for(ROBIN, o_song["id"])
                 assert set(shared) <= set(songs.SONG_KEYS) and shared["name"] == "Mr. Blue Sky.mp3" and shared["title"] == "Mr. Blue Sky", shared
                 assert "holders" not in shared and "names" not in shared and "private" not in json.dumps(shared) and "Dana" not in json.dumps(shared) and DANA not in json.dumps(shared)
-                assert songs.for_guest(songs.song_for(ROBIN, r_song["id"]), ROBIN)["title"] == "Robin's tune"
+                assert songs.song_for(ROBIN, r_song["id"])["title"] == "Robin's tune" and songs.song_for(ROBIN, r_song["id"]) == songs.for_guest(songs.song_meta(r_song["id"]), ROBIN)
+                # where a song was fetched from is its fetcher's: a guest's only while nobody else holds the song
+                fetched = {**on_disk, "source_url": "https://example.invalid/watch?v=OWNERS", "youtube_id": "OWNERS"}
+                assert not {"source_url", "youtube_id"} & set(songs.for_guest(fetched, ROBIN)) and not {"source_url", "youtube_id"} & set(songs.for_guest(fetched, None))
+                sole = {**songs.song_meta(r_song["id"]), "source_url": "https://example.invalid/watch?v=ROBINS", "youtube_id": "ROBINS"}
+                assert songs.for_guest(sole, ROBIN)["youtube_id"] == "ROBINS" and "youtube_id" not in songs.for_guest(sole, DANA)
+                # the same song to work with: the description on disk under the guest's own name and title, without the holders and the others' names
+                use = songs.song_to_use(ROBIN, o_song["id"])
+                assert use["title"] == "Mr. Blue Sky" and use["name"] == "Mr. Blue Sky.mp3" and use["file"] == on_disk["file"] and use["duration"] == on_disk["duration"]
+                assert "holders" not in use and "names" not in use and "private" not in json.dumps(use) and "Dana" not in json.dumps(use)
+                assert songs.song_to_use(DANA, o_song["id"])["title"] == "what Dana calls it" and songs.song_to_use(DANA, d_song["id"])["title"] == "Dana's tune"
+                for mark, sid in ((ROBIN, d_song["id"]), (None, o_song["id"]), (ROBIN, "0" * 16)):
+                    try:
+                        songs.song_to_use(mark, sid)
+                        raise AssertionError(f"found to use: {mark!r} {sid!r}")
+                    except LookupError:
+                        pass
                 assert songs.for_guest({**on_disk, "names": {ROBIN: "A title. With a dot"}}, ROBIN)["title"] == "A title. With a dot"   # (a fetched song's name is its title)
                 # no name of their own on record for a song others hold too: plainly "Song", never another's name for it
                 for who in ("pc", None, ROBIN.upper(), "ef" * 8):
@@ -21935,7 +21951,20 @@ def u_guest_views():
                 o_cover = made_by(None, lambda: H.record({**_fake_cover(91, "o"), "song": str(path("uploads_dir") / o_song["file"]), "title": "The owner's cover of it"}))
                 d_cover = made_by(DANA, lambda: H.record({**_fake_cover(92, "d"), "song": str(path("uploads_dir") / r_song["file"])}))   # (a cover of a song Dana doesn't hold)
                 lc = guest_api.library_covers(ROBIN)
-                assert {x["id"] for x in lc} == {i["id"] for i in guest_visible(H.finished(), ROBIN)} and all(set(x) == set(library.covers()[0]) for x in lc)
+                assert {x["id"] for x in lc} == {i["id"] for i in guest_visible(H.finished(), ROBIN)}
+                # each row is a list of its own keys: a key the owner's row gains tomorrow is not a guest's until it is added to the list
+                assert all(set(x) == set(guest_api.COVER_KEYS) for x in lc) and set(guest_api.COVER_KEYS) <= set(library.covers()[0])
+                rc = guest_api.recent_covers(ROBIN)
+                assert [x["id"] for x in rc] == [x["id"] for x in pipeline.history_items_for(ROBIN)] and all(set(x) == set(guest_api.RECENT_KEYS) for x in rc) and set(guest_api.RECENT_KEYS) <= set(everyone[0])
+                rs = guest_api.recent_speech(ROBIN)
+                assert {x["id"] for x in rs} == {c["id"] for c in r_clips} and all(set(x) == set(guest_api.SPEECH_KEYS) for x in rs + guest_api.library_speech(ROBIN)) and set(guest_api.SPEECH_KEYS) <= set(speak.list_speech()[0])
+                real_row = library.cover_row
+                library.cover_row = lambda h, metas: {**real_row(h, metas), "added_for_the_owner": "x"}
+                try:
+                    assert "added_for_the_owner" in library.covers()[0] and all("added_for_the_owner" not in x for x in guest_api.library_covers(ROBIN))
+                finally:
+                    library.cover_row = real_row
+                assert guest_api.recent_covers(None) == [] and guest_api.recent_speech("pc") == []
                 assert next(x for x in lc if x["id"] == r_cover["id"])["song_id"] == o_song["id"]
                 dc = guest_api.library_covers(DANA)
                 assert {x["id"] for x in dc} == {danas[0]["id"], d_cover["id"]} and next(x for x in dc if x["id"] == d_cover["id"])["song_id"] is None
@@ -21943,7 +21972,11 @@ def u_guest_views():
                 assert [x["id"] for x in guest_api.library_speech(ROBIN)] == [x["id"] for x in speak.list_speech_for(ROBIN)]
                 ls = guest_api.library_songs(ROBIN)
                 row = next(x for x in ls if x["id"] == o_song["id"])
-                assert {x["id"] for x in ls} == {o_song["id"], r_song["id"]} and all(set(x) == set(library.songs()[0]) for x in ls)
+                assert {x["id"] for x in ls} == {o_song["id"], r_song["id"]} and all(set(x) == set(guest_api.SONG_ROW_KEYS) for x in ls) and set(guest_api.SONG_ROW_KEYS) <= set(library.songs()[0])
+                # "last used" of a song held with others is their own cover's time, never the file's own (when it first came here)
+                d_rows = {x["id"]: x for x in guest_api.library_songs(DANA)}
+                assert d_rows[o_song["id"]]["last_used"] == 0.0 and d_rows[o_song["id"]]["used"] is None and d_rows[d_song["id"]]["last_used"] > 0, d_rows
+                assert row["last_used"] == row["used"] > 0 and row["source_url"] is None and row["source"] == "dropped file"
                 assert row["title"] == "Mr. Blue Sky" and row["covers"] == 1 and row["cover_titles"] == [Path(r_cover["output"]).stem] and row["stems"] == [] and row["stems_size"] == 0, row
                 assert next(x for x in library.songs() if x["id"] == o_song["id"])["covers"] == 2   # (the owner's row counts every cover of it)
                 text = json.dumps(ls) + json.dumps(lc)
@@ -21966,6 +21999,22 @@ def u_guest_views():
         ev = {"at": 1.0, "stage": "convert", "message": "Singing", "frac": 0.4, "sid": "s1", "step_left": 3.0, "total_left": 9.0,
               "log": [{"i": 1, "at": 1.0, "text": "D:\\private\\x.flac"}], "engine": {"f0": "x"}, "plan": {"voice": "v"}, "result": {"output": "D:\\private"}, "voice": "v", "project": "p"}
         assert guest_api.event(ev) == {"at": 1.0, "stage": "convert", "message": "Singing", "frac": 0.4, "sid": "s1", "step_left": 3.0, "total_left": 9.0}
+        # what their job waits for: one of a few words and our own sentence, never the id or the name of the job in front
+        front = job(None, kind="train", title="OWNER-SECRET training of a voice")
+        behind = job(ROBIN, title="Robin's waiting cover")
+        behind.push(stage="queued", fraction=0, waits_for=front.id, label=f"Waiting for: {front.title}")
+        snap = next(j for j in guest_api.job_list(ROBIN) if j["id"] == behind.id)
+        assert behind.snapshot()["waits_for"] == front.id and "OWNER-SECRET" in behind.snapshot()["message"]
+        assert snap["waits_for"] == "other work" and snap["message"] == guest_api.WAITS["other work"], snap
+        told = [guest_api.event(e) for e in behind.events]
+        assert told[-1]["waits_for"] == "other work" and told[-1]["label"] == guest_api.WAITS["other work"] and "message" not in told[-1]
+        assert "OWNER-SECRET" not in json.dumps(told) + json.dumps(guest_api.job_list(ROBIN)) and front.id not in json.dumps(told) + json.dumps(guest_api.job_list(ROBIN))
+        for given, stage, word in ((front.id, "preparing", "the song"), ("Low profile", "waiting", "Low profile"), ("YouTube", "queued", "YouTube"), (True, "queued", "other work"),
+                                   (["x"], "queued", "other work"), ("anything else", "queued", "other work"), (0, "queued", "other work")):
+            e = guest_api.event({"stage": stage, "waits_for": given, "message": "Waiting for Low profile: this cover needs 9 GB of OWNER-SECRET", "label": "Waiting for: OWNER-SECRET"})
+            assert e == {"stage": stage, "waits_for": word, "message": guest_api.WAITS[word], "label": guest_api.WAITS[word]}, (given, e)
+        assert guest_api.event({"stage": "queued", "waits_for": None, "label": "Queued"}) == {"stage": "queued", "label": "Queued"}
+        assert set(guest_api.WAITS) == {"the song", "other work", "Low profile", "YouTube"}
         assert set(guest_api.EVENT_KEYS) & {"log", "engine", "plan", "result", "facts", "voice", "project", "addon", "edits", "notes", "seconds"} == set()
     finally:
         jobs.JOBS, worklist.held, jobs.ORIGIN.h = real[0], real[1], real[3]

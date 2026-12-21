@@ -333,11 +333,15 @@ What a guest is given is built for a guest, from a list of the keys it has, neve
 out (`app/guest_api.py`; nothing asks yet): the status (`STATUS_KEYS`: one word for the models, whether work is paused,
 how many jobs are ahead as a number, their own running job), their jobs and a job's live events (`JOB_KEYS`,
 `EVENT_KEYS`: no log, engine settings, graphics numbers or result), the covers page's starting values as shipped.
-Their lists are their own things: `pipeline.history_items_for`, `speak.list_speech_for`, the Library's covers, speech
-and songs and its header of counts. A song goes to a guest through `songs.for_guest` (`SONG_KEYS`): under the name
-they brought it by, with no other holder and no other name. By id a thing is found only among a guest's own
-(`guest_api.job`, `pipeline.cover_for`, `speak.speech_for`, `songs.song_for`); the owner's, another guest's and one
-that never was answer alike.
+What a guest's job waits for is one of a few words with our own sentence (`WAITS`), never the id or the name of the
+job in front. Their lists are their own things, each row a list of its own keys too (`RECENT_KEYS`, `COVER_KEYS`,
+`SPEECH_KEYS`, `SONG_ROW_KEYS`): `recent_covers`, `recent_speech`, the Library's covers, speech and songs and its
+header of counts. A song goes to a guest through `songs.for_guest` (`SONG_KEYS`): under the name they brought it by,
+with no other holder and no other name, and with where it was fetched from only while nobody else holds it. To work
+with a song (a job's title, a cover's title and file names) the gate takes `songs.song_to_use`: the description under
+the guest's own name. By id a thing is found only among a guest's own (`guest_api.job`, `pipeline.cover_for`,
+`speak.speech_for`, `songs.song_for`); the owner's, another guest's and one that never was answer alike. What
+`job`, `cover_for` and `song_to_use` return is for acting on and is never sent.
 
 ### Jobs
 
