@@ -21341,7 +21341,7 @@ def u_remote_sites():
     return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; the shell's frame vectors (tests/session_frames.json) are the bytes this end builds; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -21380,6 +21380,29 @@ def u_remote_link():
         s.respond(200, {"Content-Type": "application/octet-stream", "Content-Length": str(len(body))})
         s.write(body)
 
+    # the frames in the clear, as the shell builds them (tests/session_frames.json): the same bytes here, every type one
+    # this end knows, and each WATCH in it one this end takes
+    vec = json.loads((ROOT / "tests" / "session_frames.json").read_text(encoding="utf-8"))
+    known = {L.HELLO, L.ENROL, L.ERROR, L.READY, L.REQ, L.BODY, L.END, L.RES, L.CANCEL, L.CREDIT, L.WATCH, L.STATE}
+    assert set(vec["types"]) <= known and {f["type"] for f in vec["frames"]} <= set(vec["types"]), vec["types"]
+
+    class _NoLink:
+        def watching(self):
+            pass
+
+        def forget(self, session, tell):
+            pass
+
+    for f in vec["frames"]:
+        payload = bytes.fromhex(f["payload"])
+        assert L.frame(f["type"], f["stream"], payload).hex() == f["frame"], f"{f['name']}: this end builds other bytes"
+        if f["type"] == L.WATCH:
+            one = L.Session(_NoLink(), 1, None)
+            one.state = "open"
+            one._watch(payload)
+            assert one.state == "open" and one.watch["on"] is json.loads(payload).get("on", True), f"{f['name']}: refused here"
+        elif f["type"] == L.STATE:
+            assert set(json.loads(payload)) <= {"status", "jobs", "ask", "off"}, f"{f['name']}: a key this end never sends"
     saved = (L.POLL_LINKING, L.HANDSHAKE_S)
     paces = (L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE)
     relay = _FakeRelay()
