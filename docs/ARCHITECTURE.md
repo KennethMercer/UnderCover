@@ -988,10 +988,13 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   connection, what was done from afar lately), `POST /api/remote {on}`, `/api/remote/link` (a link and its QR; the
   address's fragment carries the PC's name, public key, the code and the hash of its secret, and a browser never sends
   a fragment to a server), `/api/remote/unlink`, `/api/remote/rights`, `/api/remote/device-code`,
-  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`.
+  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`, `/api/remote/name` (what this PC
+  is called on its people's screens: the owner's own name for it, else the machine's; the PC, or the owner from afar),
+  `/api/remote/site` (PC only).
 - **The card** (`web/index.html` `#set-remote-row` and `#remote-box`, `web/rooms.js` `loadRemote`/`renderRemote`; PC
   only, in Settings under Your phone): Link to Discord shows the link's QR and address once, with its ten minutes;
-  after that the devices with Remove, Add a device, the owner's full rights from afar, the last things done from afar,
+  after that the devices with Remove, Add a device, the owner's full rights from afar, this PC's name, the site its
+  links lead to (only when the relay lists several), the last things done from afar,
   Turn Remote off and Unlink this PC. It is hidden, and Link refused, until `core/remote.OFFERED` is flipped by the
   release that opens Remote (a PC that is linked keeps its card; a test copy always has it).
 - **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a

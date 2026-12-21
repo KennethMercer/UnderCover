@@ -615,6 +615,8 @@ function renderRemote() {
   $("#remote-add-row").hidden = !s.linked || !!out;
   $("#remote-rights-row").hidden = !s.linked;
   $("#remote-rights").setAttribute("aria-checked", String(!!s.full_rights));
+  $("#remote-name-row").hidden = !s.linked;
+  if (document.activeElement !== $("#remote-name")) $("#remote-name").value = s.name || "";
   // a relay with several sites: which one this PC's links open (one site: nothing to pick)
   const sites = s.sites || [];
   $("#remote-site-row").hidden = sites.length < 2;
@@ -636,6 +638,7 @@ $("#remote-link").onclick = remoteDo("/api/remote/link", {}, "Couldn't make a li
 $("#remote-again").onclick = () => remoteDo(RM.st && RM.st.linked ? "/api/remote/device-code" : "/api/remote/link", {}, "Couldn't make a link", RM.st && RM.st.linked)();
 $("#remote-add").onclick = remoteDo("/api/remote/device-code", {}, "Couldn't make a link", true);
 $("#remote-on").onclick = remoteDo("/api/remote", { on: true }, "Couldn't turn Remote on");
+$("#remote-name").onchange = () => remoteDo("/api/remote/name", { name: $("#remote-name").value }, "Couldn't name this PC")();
 $("#remote-site").onchange = () => remoteDo("/api/remote/site", { site: $("#remote-site").value }, "Couldn't change the site")();
 $("#remote-rights").onclick = () => remoteDo("/api/remote/rights", { on: $("#remote-rights").getAttribute("aria-checked") !== "true" }, "Couldn't change full rights")();
 confirmClick($("#remote-off"), "Turn off? Click again", async () => { await loadRemote(await api("/api/remote", { json: { on: false } })); });

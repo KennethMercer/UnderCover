@@ -117,12 +117,27 @@ def offered() -> bool:
 
 
 def pc_name() -> str:
-    """What this PC is called on a visitor's screen: said only to a device that is let in (HELLO)."""
+    """What this PC is called on a visitor's screen: said only to a device that is let in (HELLO). The owner's own
+    name for it (set_name), else the machine's."""
     import socket
+    with _LOCK:
+        given = _load().get("name")
+    if given:
+        return given
     try:
         return clean_name(socket.gethostname(), "UnderCover PC")
     except OSError:
         return "UnderCover PC"
+
+
+def set_name(name):
+    """The owner's name for this PC (40 characters, shown as text); nothing: the machine's name again."""
+    with _LOCK:
+        st = _edit()
+        new = clean_name(name) or None
+        if st.get("name") != new:
+            st["name"] = new
+            _save()
 
 
 def state_file() -> Path:
@@ -144,7 +159,8 @@ def _file_key(f: Path):
 
 def _blank() -> dict:
     return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(CATCAVE)), "pcid": None,
-            "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None, "sites": None, "site": None}
+            "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None, "sites": None, "site": None,
+            "name": None}
 
 
 def _address(v, site: bool) -> str | None:
@@ -191,6 +207,7 @@ def clean_profile(p) -> dict:
 def _clean_state(data: dict) -> dict:
     st = _blank()
     st["on"], st["full_rights"] = bool(data.get("on")), data.get("full_rights") is not False
+    st["name"] = clean_name(data.get("name")) or None
     try:
         st["profile"] = clean_profile(data.get("profile"))
     except RemoteError:
@@ -412,7 +429,7 @@ def unlink() -> dict | None:
     with _LOCK:
         st = _edit()
         old = {"pcid": st["pcid"], "secret": st["secret"], "profile": st["profile"]} if st["pcid"] else None
-        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "sites": st["sites"], "site": st["site"]}
+        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "sites": st["sites"], "site": st["site"], "name": st["name"]}
         st.clear()
         st.update(_blank())
         st.update(keep)
@@ -574,7 +591,7 @@ def public() -> dict:
         st = _load()
         now = time.time()
         return {"on": st["on"], "linked": st["owner"] is not None, "full_rights": st["full_rights"],
-                "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(),
+                "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(), "named": bool(st["name"]),
                 "site": _site(st), "sites": list(st["sites"]["list"]) if st["sites"] else [st["profile"]["site"]],
                 "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
                             "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}

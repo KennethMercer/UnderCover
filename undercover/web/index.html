@@ -798,6 +798,8 @@
         <div class="row" id="remote-add-row" hidden><button class="btn" id="remote-add" type="button">Add a device</button></div>
         <div class="setting" id="remote-rights-row" hidden data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
           <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
+        <div class="setting" id="remote-name-row" hidden data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>
+          <input type="text" id="remote-name" maxlength="40" autocomplete="off" aria-label="This PC's name"></div>
         <div class="setting" id="remote-site-row" hidden data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
           <select id="remote-site" class="select" aria-label="Where links lead"></select></div>
         <div class="rn-list" id="remote-notices"></div>

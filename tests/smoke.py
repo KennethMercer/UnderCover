@@ -17136,7 +17136,7 @@ PHONE_SAMPLES = [
     ("GET", "/api/train/voices/some-voice/improved"), ("POST", "/api/train/voices/some-voice/improved/keep"),
     ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
-    ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"),
+    ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"), ("POST", "/api/remote/name"),
 ]
 
 
@@ -21134,8 +21134,18 @@ def u_remote_gate():
             assert run(me, "POST", "/api/restart")[0] == 403, "Restart with full rights off"
             status, got, _ = run(me, "POST", "/api/remote/remove-device", {"id": two["id"]})
             assert status == 200 and got["removed"] == [two["id"]] and run(two, "GET", "/api/remote")[0] == 401
-            for p in ("/api/remote", "/api/remote/link", "/api/remote/unlink"):
+            for p in ("/api/remote", "/api/remote/link", "/api/remote/unlink", "/api/remote/site"):
                 assert run(me, "POST", p, {"on": False})[0] == 403 and remote.linked() and remote.enabled(), p
+            # the owner names the PC from afar (said on the PC); a friend doesn't; a name is text, 40 characters; nothing: the machine's again
+            machine = remote.pc_name()
+            status, got, _ = run(me, "POST", "/api/remote/name", {"name": "  The\u202e den\x07 " + "x" * 60})
+            assert status == 200 and got["name"] == remote.pc_name() == ("The den " + "x" * 60)[:40] and got["named"], got["name"]
+            assert any("named this PC" in n["what"] for n in remote_api.NOTICES)
+            assert run(friend, "POST", "/api/remote/name", {"name": "Mine now"})[0] in (401, 403) and remote.pc_name().startswith("The den")
+            remote.forget_cache()
+            assert remote.pc_name().startswith("The den"), "the name didn't outlive a restart"
+            for nothing in ("", None, 7, "\u200b"):
+                assert run(me, "POST", "/api/remote/name", {"name": nothing})[0] == 200 and remote.pc_name() == machine and not remote.public()["named"], nothing
             # at the PC the same routes need no device, and full rights come back there
             class AtPc(server._Replay):
                 afar = None
@@ -21354,6 +21364,11 @@ def u_remote_card():
     show({ ...linked, on: false, link: base.link });
     ok("off: says so and offers Turn on", !gone($("#remote-on")) && gone($("#remote-off")) && /Remote is off/.test($("#remote-status").textContent) && !gone($("#remote-unlink")));
     ok("one site: nothing to pick", gone($("#remote-site-row")));
+    ok("a linked PC shows its name, to change", !gone($("#remote-name-row")) && $("#remote-name").value === "DESK");
+    show({ ...linked, name: evil });
+    ok("... as text", $("#remote-name").value === evil && !$("#remote-box img"));
+    show({ name: "DESK" });
+    ok("... and not before it is linked", gone($("#remote-name-row")));
     show({ ...linked, site: "https://two.example", sites: ["https://one.example", "https://two.example"] });
     ok("a relay with two sites: the pick, set to this PC's", !gone($("#remote-site-row")) && $$("#remote-site option").length === 2 && $("#remote-site").value === "https://two.example"
        && $("#remote-site").selectedOptions[0].textContent === "two.example");

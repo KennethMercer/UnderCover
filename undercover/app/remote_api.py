@@ -14,6 +14,8 @@ is said on the PC about things done from afar. core/remote.py is the record, cor
     POST /api/remote/remove-person   {sub}
     POST /api/remote/may-add         {sub, on}: may this person add their own devices
     POST /api/remote/site            {site}: which of the relay's sites this PC's links lead to (PC only)
+    POST /api/remote/name            {name}: what this PC is called on its people's screens (nothing: the machine's
+                                     name); the PC, or the owner from afar
 
 Nothing done from afar can take the PC's own control away: at the PC every route here works with no device key.
 """
@@ -162,6 +164,13 @@ def _route(h, method: str, p: str):
             raise RemoteError("The site is chosen at the PC.", 403)
         remote.set_site(b.get("site") if isinstance(b.get("site"), str) and b.get("site") else None)
         doctor_log(f"Remote: this PC's links lead to {remote.site()}.")
+        return h._json(state())
+    if p == "/api/remote/name":
+        remote.set_name(b.get("name"))
+        if afar is not None:
+            announce(afar, f"named this PC {remote.pc_name()}")
+        else:
+            doctor_log("Remote: this PC was named at the PC.")
         return h._json(state())
     if p == "/api/remote/may-add":
         remote.set_may_add(str(b.get("sub") or ""), bool(b.get("on")))
