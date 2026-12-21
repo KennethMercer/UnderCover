@@ -21341,7 +21341,7 @@ def u_remote_sites():
     return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -21352,10 +21352,15 @@ def u_remote_link():
     kid, x, sign = _remote_signer()
     big = bytes(range(256)) * (5 * 4096)   # 5 MiB
     hold, heard, asked = threading.Event(), [], []
+    told = {"/api/status": {"n": 1}, "/api/jobs": [], "code": 200, "type": "application/json"}   # (pushed status asks these)
 
     def serve(req):
         s = req.stream
         asked.append((req.method, req.path, dict(req.headers), req.who["id"]))
+        if req.path in told:
+            body = json.dumps(told[req.path]).encode()
+            s.respond(told["code"], {"Content-Type": told["type"], "Content-Length": str(len(body))})
+            return s.write(body)
         if req.path == "/who":
             body = json.dumps(req.who).encode()
         elif req.path == "/echo":
@@ -21376,6 +21381,7 @@ def u_remote_link():
         s.write(body)
 
     saved = (L.POLL_LINKING, L.HANDSHAKE_S)
+    paces = (L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE)
     relay = _FakeRelay()
     with isolated_data():
         remote.forget_cache()
@@ -21424,7 +21430,7 @@ def u_remote_link():
             hello = json.loads(payload)
             relay.saw("auth", 1)
             assert kind == L.HELLO and hello == {"v": 1, "app": "9.9.9", "pc": remote.pc_name(), "person": "Test Owner", "device": "Test phone",
-                                                 "owner": True, "full": True, "groups": []} and 0 < len(hello["pc"]) <= 40, hello
+                                                 "owner": True, "full": True, "groups": [], "watch": 60} and 0 < len(hello["pc"]) <= 40, hello
             assert heard and heard[0][0] == "enrolled" and heard[0][1]["new_owner"] and remote.linked()
             me = remote.lookup(b1.public)["id"]
             # requests and answers
@@ -21484,6 +21490,91 @@ def u_remote_link():
                 if done:
                     break
             assert bytes(got) == big, "the download came through changed"
+            # ---- pushed status
+            def state(b, timeout: float = 3.0):
+                """The next STATE the PC sends this browser (None: none in time)."""
+                end = time.time() + timeout
+                while time.time() < end:
+                    try:
+                        kind, s, payload = b.frame(max(0.05, end - time.time()))
+                    except AssertionError:
+                        return None
+                    if kind == L.STATE:
+                        assert s == 0, s
+                        return json.loads(payload)
+                return None
+
+            def polls():
+                return [a for a in asked if a[1] in told]
+
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = 0.2, 0.1, 1.2
+            assert not polls() and link._watcher is None, "the PC looked at its status for a page that never asked"
+            b1.send(L.WATCH, 0, b"{}")
+            assert state(b1) == {"status": {"n": 1}, "jobs": []}, "a page that starts watching isn't told the whole state"
+            assert {a[1] for a in polls()} == set(told) - {"code", "type"} and all(a[0] == "GET" and a[2] == {} and a[3] == me for a in polls())
+            # nothing changed: nothing is said, until "still so" a while later; then only the part that changed
+            t0 = time.time()
+            assert state(b1, 4.0) == {} and 0.5 < time.time() - t0 < 3.9, time.time() - t0
+            told["/api/jobs"] = [{"id": "j1", "state": "running"}]
+            assert state(b1) == {"jobs": [{"id": "j1", "state": "running"}]}
+            told["/api/status"] = {"n": 2}
+            assert state(b1) == {"status": {"n": 2}}
+            # its own request that changed something: it hears soon, not at the next look (a read doesn't hurry anything)
+            L.STATE_EVERY, L.STATE_IDLE = 30.0, 60.0
+            time.sleep(0.5)
+            told["/api/status"] = {"n": 3}
+            assert b1.get("/who")[0] == 200 and state(b1, 0.6) is None, "a read brought the state at once"
+            sid = b1.request("POST", "/echo", b"x")
+            assert state(b1, 2.0) == {"status": {"n": 3}}, "its own change wasn't told soon"
+            # a hidden tab hears once a minute, changes included; shown again, it hears what it missed soon
+            L.STATE_EVERY, L.STATE_IDLE = 0.2, 2.0
+            b1.send(L.WATCH, 0, b'{"hidden": true}')
+            time.sleep(0.3)
+            told["/api/status"] = {"n": 4}
+            t0 = time.time()
+            assert state(b1, 5.0) == {"status": {"n": 4}} and time.time() - t0 > 0.8, time.time() - t0
+            L.STATE_IDLE = 30.0
+            time.sleep(0.3)
+            told["/api/status"] = {"n": 5}
+            b1.send(L.WATCH, 0, b'{"hidden": false}')
+            assert state(b1, 2.0) == {"status": {"n": 5}}, "a tab shown again waited for its turn"
+            L.STATE_IDLE = 1.2
+            # a part too large for a frame: the page is told to ask for it, once; two parts too large together go apart
+            told["/api/jobs"] = ["x" * (L.MAX_CHUNK + 5)]
+            assert state(b1) == {"ask": ["jobs"]}
+            assert state(b1, 4.0) == {}, "a large part that didn't change was said again"
+            told["/api/status"], told["/api/jobs"] = "s" * 40000, "j" * 40000
+            first, second = state(b1), state(b1)
+            assert [first, second] == [{"status": "s" * 40000}, {"jobs": "j" * 40000}], (str(first)[:40], str(second)[:40])
+            # it stops watching: nothing more is said or looked at, and the watcher's thread ends; watching again starts whole
+            b1.send(L.WATCH, 0, b'{"on": false}')
+            time.sleep(0.4)
+            n = len(polls())
+            told["/api/status"], told["/api/jobs"] = {"n": 6}, []
+            assert state(b1, 0.8) is None and len(polls()) == n, "it kept looking after the page stopped watching"
+            wait_for(lambda: link._watcher is None, 5, 0.05, "the watcher's thread ending")
+            b1.send(L.WATCH, 0, b'{"on": true}')
+            assert state(b1) == {"status": {"n": 6}, "jobs": []}
+            # an answer that isn't a plain 200 (the gate said no, the route failed): watching ends and the page is told;
+            # its requests go on as before
+            told["code"] = 403
+            told["/api/status"] = {"error": "no"}
+            assert state(b1) == {"off": True}
+            told["code"], told["/api/status"] = 200, {"n": 7}
+            assert state(b1, 0.8) is None and b1.get("/who")[0] == 200
+            b1.send(L.WATCH, 0, b"{}")
+            assert state(b1) == {"status": {"n": 7}, "jobs": []}
+            told["type"], told["/api/jobs"] = "text/html", ["<p>"]
+            assert state(b1) == {"off": True}, "something that isn't JSON was pushed as the state"
+            told["type"], told["/api/jobs"] = "application/json", []
+            # a WATCH it can't read, or on a stream: that session ends (and only that one)
+            for n, (sid, raw) in enumerate(((0, b'{"on": 1}'), (0, b"[]"), (0, b'{"hidden": "yes"}'), (0, b" " * 100), (7, b"{}")), 60):
+                bw = _FakeBrowser(relay, n, parts["pcid"], parts["public"], key=b1.key)
+                assert bw.open()[0] == L.HELLO and relay.saw("auth", n)
+                bw.send(L.WATCH, sid, raw)
+                relay.saw("drop", n)
+            assert b1.get("/who")[0] == 200 and state(b1, 0.5) is None
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = paces
             # a second session with the same device: known at once, no enrolling
             b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
             kind, sid, payload = b2.open()
@@ -21619,6 +21710,7 @@ def u_remote_link():
             link.stop()
             relay.close()
             L.POLL_LINKING, L.HANDSHAKE_S = saved
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = paces
             remote.forget_cache()
     return f"{sessions} sessions; 1.5 MiB up and 5 MiB down within their windows; 2 MiB in {first} relay messages; reconnects with its pass"
 
@@ -22692,6 +22784,36 @@ def u_remote_gate():
             assert status == 200 and got["linked"] and got["people"][0]["owner"] and ask.out_headers.get("Content-Type") == "application/json"
             ident = remote.identity()
             assert ident["secret"] not in card and remote.b64u(ident["key"]) not in card and "Set-Cookie" not in ask.out_headers and "Server" not in ask.out_headers
+            # pushed status: a watching page is told what its own two polls would be answered, by the same routes behind the
+            # same gate (core/remotelink.Link._tell asks them as a request does), and nothing once the device is gone
+            from undercover.core import remotelink
+
+            class _Watching:
+                def __init__(self, dev):
+                    self.device, self.state, self.sent = dev, "open", []
+                    self.watch = {"on": True, "hidden": False, "soon": False, "sent": {}, "at": 0.0, "said": 0.0}
+
+                def send(self, kind, sid, payload=b"", wait=0.0):
+                    self.sent.append((kind, sid, json.loads(payload)))
+
+                def close(self, *a, **kw):
+                    self.state = "closed"
+
+            teller = remotelink.Link(lambda req: server.RemoteHandler(req).run())
+            ws = _Watching(me)
+            teller._tell(ws, ws.watch)
+            (kind, sid, pushed), = ws.sent
+            assert (kind, sid) == (remotelink.STATE, 0) and set(pushed) == {"status", "jobs"}, pushed.keys()
+            assert pushed["status"] == run(me, "GET", "/api/status")[1] and pushed["jobs"] == run(me, "GET", "/api/jobs")[1]
+            assert pushed["status"]["client"] == "remote" and pushed["status"]["afar"]["person"] == "Test Owner" and pushed["status"]["app_folder"] is None
+            assert not any("status" in n["what"].lower() or "jobs" in n["what"].lower() for n in remote_api.NOTICES), "a pushed state was announced on the PC"
+            teller._tell(ws, ws.watch)
+            assert len(ws.sent) == 1, "the same state was pushed twice"
+            remote.set_enabled(False)
+            ws.watch["sent"].clear()
+            teller._tell(ws, ws.watch)
+            assert len(ws.sent) == 1 and ws.state == "closed", "a device was told the state with Remote off"
+            remote.set_enabled(True)
             status, got, _ = run(me, "POST", "/api/remote/device-code", {"sub": friend["sub"]})   # whatever it asks, the code is for its own account
             add = _link_parts(got["url"])
             two = remote.enrol(add["code"], _remote_proof(sign, link["pcid"], keys[1], owner["sub"]), keys[1], "Second")
