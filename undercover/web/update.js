@@ -45,7 +45,7 @@ function renderUpdate() {
   else if (o && UP.ask === "busy") btns = `<button class="btn primary" type="button" data-up="idle">Update when this finishes</button><button class="linkbtn" type="button" data-up="no">Not now</button>`;
   else if (o && UP.ask === "anyway") btns = `<small class="meta">${esc(s.error)}</small><button class="btn" type="button" data-up="anyway">Update anyway</button><button class="linkbtn" type="button" data-up="no">Not now</button>`;
   else if (o) btns = `<button class="btn primary" type="button" data-up="now">Update</button><small class="meta">UnderCover closes, installs it and starts again: about a minute.</small>`;
-  if (!o || !s.fetching) btns += `<button class="linkbtn" type="button" data-up="check"${s.checking ? " disabled" : ""}>Check now</button>`;
+  if (s.keys && (!o || !s.fetching)) btns += `<button class="linkbtn" type="button" data-up="check"${s.checking ? " disabled" : ""}>Check now</button>`;
   $("#sys-update-acts").innerHTML = btns;
 }
 

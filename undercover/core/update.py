@@ -228,6 +228,8 @@ def may_check(port: int, home_port: int) -> tuple[bool, str]:
     """Whether this server checks at all: never in test mode or on a sandbox's port."""
     if storage.ALLOWED_ROOTS is not None:
         return False, "Test mode doesn't check for updates."
+    if not RELEASE_KEYS:
+        return False, "This copy has no release key pinned, so there's nothing it could check a release against."
     if port != home_port:
         return False, "Only UnderCover on its own port checks for updates."
     return True, ""
@@ -404,25 +406,45 @@ def start(p: dict, port: int, home: Path = HOME, root: Path = ROOT, logs: Path |
                                  log=(logs or root / "logs") / f"update-{p['to']}.log", result=Path(home) / "result.json")
 
 
-def after_start(home: Path = HOME) -> dict | None:
-    """At startup: what the last update did ({from, to, ok, rolled_back, log}), said once; then its files are removed."""
+def _result(home: Path) -> dict | None:
+    """The helper's result.json (Windows PowerShell writes UTF-8 with a byte-order mark), or None while it runs."""
     try:
-        pending = json.loads((Path(home) / "pending.json").read_text(encoding="utf-8"))
+        res = json.loads((Path(home) / "result.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
-    try:
-        res = json.loads((Path(home) / "result.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        res = {}
-    out = {"from": str(pending.get("from") or ""), "to": str(pending.get("to") or ""), "ok": VERSION == pending.get("to"),
-           "rolled_back": bool(res.get("rolled_back")), "why": str(res.get("why") or "")[:200]}
+    return res if isinstance(res, dict) else {}
+
+
+def _finish(home: Path):
     try:
         clean(home)
         _drop(Path(home) / "result.json")
     except UpdateError:
         pass
+
+
+def after_start(home: Path = HOME, wait_s: float = 600.0) -> dict | None:
+    """At startup: what the last update did ({from, to, ok, rolled_back, why}), said once. Its files go only once the
+    helper has said how it ended (result.json): until then the helper may still need the running version's installer
+    to put it back (this start can come before the new version answers)."""
+    try:
+        pending = json.loads((Path(home) / "pending.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    res = _result(home)
+    out = {"from": str(pending.get("from") or ""), "to": str(pending.get("to") or ""), "ok": VERSION == pending.get("to"),
+           "rolled_back": bool((res or {}).get("rolled_back")), "why": str((res or {}).get("why") or "")[:200]}
     with _LOCK:
         _S["last"] = out
+    if res is not None:
+        _finish(home)
+    else:   # (the helper still runs: its files go when it has written its result, or after wait_s)
+        def later():
+            t0 = time.time()
+            while _result(home) is None and time.time() - t0 < wait_s:
+                time.sleep(5)
+            _finish(home)
+        threading.Thread(target=later, daemon=True, name="update-after").start()
     return out
 
 
@@ -448,7 +470,10 @@ def set_auto(on: bool):
 
 
 def check_now(force: bool = False) -> dict | None:
-    """Check now (the System room), at most once a minute; the daily check passes force."""
+    """Check now (the System room), at most once a minute; the daily check passes force. With no release key pinned
+    nothing is asked (every answer would be refused)."""
+    if not RELEASE_KEYS:
+        return None
     with _LOCK:
         if _S["checking"] or (not force and time.time() - _S["last_ask"] < CHECK_GAP_S):
             return offer()
@@ -472,9 +497,12 @@ def daily(port: int, home_port: int):
 
     def loop():
         time.sleep(random.uniform(60, 15 * 60))
+        first = True
         while True:
             st = load()
-            known = vkey(st.get("seen")) and vkey(st["seen"]) > vkey(VERSION) and offer() is None   # (after a restart)
+            # after a restart, a release already seen is asked for again once (the offer lives in memory); else daily
+            known = first and vkey(st.get("seen")) and vkey(st["seen"]) > vkey(VERSION)
+            first = False
             if st["auto"] and (known or time.time() - float(st.get("checked") or 0) >= DAY_S):
                 check_now(force=True)
             time.sleep(3600 + random.uniform(0, 600))

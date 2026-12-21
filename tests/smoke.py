@@ -19435,7 +19435,26 @@ def u_updater():
     assert sorted(x.name for x in home.iterdir()) == ["UnderCover-Setup-x.exe", "keep.exe", "state.json"], list(home.iterdir())
     # who may: tests and sandboxes never check; a source checkout never installs; the routes are the PC's, never from afar
     from undercover.core import storage as ST
-    assert U.may_check(7860, 7860)[0] == (ST.ALLOWED_ROOTS is None)   # (test mode: never)
+    assert not U.may_check(7860, 7860)[0] or (ST.ALLOWED_ROOTS is None and U.RELEASE_KEYS)   # (test mode, no key: never)
+    if not U.RELEASE_KEYS:
+        assert U.check_now(force=True) is None and not U.may_check(7860, 7860)[0]   # (nothing asked without a key)
+    # after an update: the helper's result (with Windows PowerShell's byte-order mark) is read; the installers stay
+    # until the helper has said how it ended, since it may still need the running version's to put it back
+    ah = tmp / "after"
+    ah.mkdir()
+    (ah / "pending.json").write_text(json.dumps({"from": "1.3.0", "to": "9.9.9"}), encoding="utf-8")
+    (ah / "UnderCover-Setup-1.3.0.exe").write_bytes(b"1")
+    got = U.after_start(ah, wait_s=60)
+    assert got and not got["ok"] and (ah / "UnderCover-Setup-1.3.0.exe").exists(), got   # (no result yet: kept)
+    (ah / "result.json").write_bytes(b'\xef\xbb\xbf{"ok":false,"rolled_back":true,"why":"The new version did not start."}')
+    t0 = time.time()
+    while (ah / "UnderCover-Setup-1.3.0.exe").exists() and time.time() - t0 < 15:
+        time.sleep(0.5)
+    assert not (ah / "UnderCover-Setup-1.3.0.exe").exists() and not (ah / "pending.json").exists()
+    (ah / "pending.json").write_text(json.dumps({"from": "1.3.0", "to": "9.9.9"}), encoding="utf-8")
+    (ah / "result.json").write_bytes(b'\xef\xbb\xbf{"ok":false,"rolled_back":true,"why":"The new version did not start."}')
+    got = U.after_start(ah)
+    assert got["rolled_back"] and got["why"] == "The new version did not start." and not (ah / "result.json").exists(), got
     assert not U.may_check(7862, 7860)[0]
     assert not U.can_install(ROOT)[0]   # (this checkout: git)
     for m, p in (("GET", "/api/update"), ("POST", "/api/update/install"), ("POST", "/api/update/check")):
