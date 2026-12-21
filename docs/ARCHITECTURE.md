@@ -359,6 +359,20 @@ theirs is in the trash, which is why moving a thing there frees nothing. `guest_
 the bound and deletes nothing. A guest's jobs are counted per person (`jobs._phone_cap`), not per device. A refusal
 is `guest.OverBound` with a plain sentence. The gate asks these; nothing does yet.
 
+A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
+Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and
+the owner is let in while a guest holds a place (the guest's page open longest ends, told only that the PC is full)
+(`Link.vouch`). The relay's day: the relay takes from this PC's day for everything a let-in page causes, so one
+count per guest (`Link._charge`) holds all of it: a message sent for their page (`_sender`), a message that
+arrives from it whatever is in it (`_relay_data`), `LET_IN` for each page let in (held equal to the relay's
+`CLIENT_COST` by a check) and one for the note that drops it; by the relay's day (UTC), in memory. A page ended
+here is still the guest's to pay for until the relay has the note: its number is remembered (`Link._ended`) and
+what arrives for it is counted and never fed. At 1,000 for a
+guest or 4,000 for all guests their open pages end then, and nothing more is answered, watched or let in for a
+guest until the day turns (`Link.spent`); the sentence says how long that is. The queue: a guest's bytes
+waiting for the connection have their own share (1 MiB, all guests 2 MiB), and the owner's body waits only for the
+owner's own bytes, so it is never queued behind more than the guests' share (`Link._full`, `room`).
+
 A removed guest's work stops: after every Remote route that writes (a person removed, a device removed with everyone
 it invited, the PC unlinked, and any way added later), `remote_api._drop_work` (in `handle`, after Remote's lock is
 let go: the order is a list's lock, then Remote's, never the other way) asks every job made for someone who is no

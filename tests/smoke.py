@@ -22063,6 +22063,272 @@ def u_guest_bounds():
     return "the table, the lengths, the hour's counts, the disk total with the trash, and a guest's jobs per person"
 
 
+@check("sharing, a guest's share of the connection (core/remotelink.py vouch, spent, _full, room): a guest has two places and their oldest page ends for a "
+       "newer one, guests together six of the eight, and the owner is let in while a guest holds a place; what the relay takes from the PC's day because of a "
+       "guest is counted (a message out, a message in, a page let in, a page dropped), and at a guest's share or all guests' their pages end and nothing more "
+       "is answered, watched or let in, said with how long until it starts again; a guest's bytes waiting for the "
+       "connection have their own share and never hold the owner's answer back")
+def u_remote_shares():
+    import threading
+    from types import SimpleNamespace
+    from undercover.core import relaywire, remote
+    from undercover.core import remotelink as L
+    OWNER, ROBIN, DANA, SAM, LEE = "11111111-2222-3333-4444-555555555555", "robin-sub", "dana-sub", "sam-sub", "lee-sub"
+    if time.time() % 86400 > 86400 - 15:   # (the counts are by the relay's day: not across its turn)
+        time.sleep(16)
+    served = []
+    link = L.Link(lambda req: served.append(req.path))
+    real_valid = remote.still_valid
+    n = [0]
+
+    def sess(sub, state="open"):
+        n[0] += 1
+        s = L.Session(link, n[0], None)
+        s.device = {"id": f"d{n[0]}", "sub": sub, "owner": sub == OWNER, "name": "a page", "label": "someone", "full": sub == OWNER, "groups": []}
+        s.key, s.transport = b"k" * 32, SimpleNamespace(seal=lambda b: b)
+        if state == "open":
+            s.state = "open"
+        link._sessions[s.n] = s
+        return s
+
+    def come(sub):   # as Session._open does: the answer, and the session listed as open when it is let in
+        s = sess(sub, state="proving")
+        why = link.vouch(s)
+        if why:
+            s.close(error=why)
+        else:
+            s.state = "open"
+        return s, why
+
+    def told(s):   # what the session was told as it ended
+        return [json.loads(i[2][L.HEAD:])["error"] for i in link._queue if i[0] == "data" and i[1] == s.n and i[2][0] == L.ERROR]
+    notes = lambda: [json.loads(i[1]) for i in link._queue if i[0] == "note"]
+    is_open = lambda: sorted(s.n for s in link._sessions.values() if s.state == "open")
+
+    def fresh():
+        for s in list(link._sessions.values()):
+            s.state = "closed"
+        link._sessions.clear()
+        link._queue.clear()
+        link._waiting, link._queued, link._day = 0, 0, ("", {})
+        link._waiting_g.clear()
+        link._ended.clear()
+    try:
+        assert sess(OWNER).guest is None and sess(ROBIN).guest == ROBIN and L.Session(link, 99, None).guest is None
+        assert (L.GUEST_SESSIONS, L.GUESTS_SESSIONS, L.SESSIONS) == (2, 6, 8) and L.GUESTS_DAY * 2 <= 8000 and L.GUEST_DAY < L.GUESTS_DAY and L.GUEST_QUEUE <= L.GUESTS_QUEUE < L.OUT_QUEUE
+        # places. The owner alone: eight, and a ninth is told the PC is full (as before)
+        fresh()
+        mine = [come(OWNER) for _ in range(8)]
+        assert all(why == "" for _, why in mine) and len(is_open()) == 8
+        ninth, why = come(OWNER)
+        assert why == L.FULL and ninth.state == "closed" and len(is_open()) == 8 and told(ninth) == [L.FULL]
+        # a guest: two pages; a third ends their oldest, and says why
+        fresh()
+        r1, r2 = come(ROBIN)[0], come(ROBIN)[0]
+        d1 = come(DANA)[0]
+        r3, why = come(ROBIN)
+        assert why == "" and r1.state == "closed" and told(r1) == [L.ELSEWHERE] and is_open() == [r2.n, d1.n, r3.n], (why, is_open())
+        assert [x for x in notes() if x["s"] in (r1.n, r3.n)][-2:] == [{"t": "drop", "s": r1.n}, {"t": "auth", "s": r3.n}], notes()
+        # guests together: six. A seventh page of a guest's is told the PC is full, with two places still free for the owner
+        d2, s1, s2 = come(DANA)[0], come(SAM)[0], come(SAM)[0]
+        assert len(is_open()) == 6
+        lee, why = come(LEE)
+        assert why == L.FULL and lee.state == "closed" and len(is_open()) == 6
+        o1, o2 = come(OWNER), come(OWNER)
+        assert o1[1] == o2[1] == "" and len(is_open()) == 8
+        # the owner is always let in while a guest holds a place: the guest's page open longest ends
+        o3, why = come(OWNER)
+        assert why == "" and o3.state == "open" and r2.state == "closed" and told(r2) == [L.FULL] and r2.n not in is_open() and len(is_open()) == 8, (why, is_open())
+        for _ in range(5):
+            assert come(OWNER)[1] == ""
+        assert [s.guest for s in link._sessions.values() if s.state == "open"] == [None] * 8 and come(OWNER)[1] == L.FULL
+        # the relay's day: counted where a message is sent, for a guest only
+        fresh()
+        robin, dana, own = come(ROBIN)[0], come(DANA)[0], come(OWNER)[0]
+        link._queue.clear()
+        assert link._day[1] == {ROBIN: L.LET_IN, DANA: L.LET_IN} and robin.vouched and own.vouched, link._day   # (a page let in: what the relay takes for it)
+        cfg = (ROOT / "remote" / "worker" / "config.js").read_text(encoding="utf-8")
+        num = lambda name: int(re.search(rf"export const {name} = (\d+);", cfg).group(1))
+        assert "export const CLIENT_COST = 2 + PRE_MSGS + PRE_PC_MSGS;" in cfg and L.LET_IN == 2 + num("PRE_MSGS") + num("PRE_PC_MSGS"), "the relay takes another number for a page let in"
+        link._day = ("", {})
+
+        class Ws:
+            closed = False
+
+            def __init__(self):
+                self.sent = []
+
+            def send(self, b):
+                self.sent.append(b)
+        ws = Ws()
+        link._ws = ws
+        sender = threading.Thread(target=link._sender, args=(ws,), daemon=True)
+        sender.start()
+        try:
+            for i in range(3):
+                robin.send(L.BODY, 1, b"x" * 100)
+                wait_for(lambda: len(ws.sent) == i + 1, 5, 0.01, "a guest's frame going out")
+            assert link._day[1] == {ROBIN: 3} and link._day[0] == time.strftime("%Y-%m-%d", time.gmtime()), link._day
+            own.send(L.BODY, 1, b"y" * 100)
+            wait_for(lambda: len(ws.sent) == 4, 5, 0.01, "the owner's frame going out")
+            dana.send(L.BODY, 1, b"z" * 100)
+            wait_for(lambda: len(ws.sent) == 5, 5, 0.01, "another guest's frame going out")
+            assert link._day[1] == {ROBIN: 3, DANA: 1}, link._day
+            wait_for(lambda: link._waiting == 0, 5, 0.01, "the waiting count going back to nothing")
+            assert link._waiting_g == {}, link._waiting_g
+        finally:
+            link._ws = None
+            with link._cv:
+                link._cv.notify_all()
+            sender.join(5)
+        # at a guest's share nothing more is answered, watched or let in; another guest and the owner go on
+        said = re.compile(re.escape(L.DAY_SPENT) + r" It starts again in (under an hour|about \d+ hours?)\.")   # (how long, not "tomorrow": the relay's day is UTC)
+        spent_told = lambda s: len(told(s)) >= 1 and all(said.fullmatch(t) for t in told(s))
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        link._day = (today, {ROBIN: L.GUEST_DAY - 20})
+        assert not link.spent(ROBIN) and not link.spent(DANA) and not link.spent(None)
+        remote.still_valid = lambda dev_id, key=None: {"id": dev_id, "name": "a page", "sub": "x", "label": "someone", "owner": False, "full": False, "groups": [], "pid": None}
+        req = json.dumps({"m": "GET", "p": "/api/status"}).encode()
+        robin._request(1, req)
+        wait_for(lambda: served == ["/api/status"], 5, 0.01, "a guest inside their share being answered")
+        long_answer, other = L.Stream(robin, 7, 0), come(ROBIN)[0]   # an answer of Robin's on its way, and their other page (let in: LET_IN more)
+        link.room(long_answer)
+        assert link._day[1] == {ROBIN: L.GUEST_DAY - 20 + L.LET_IN}
+        # what arrives from a let-in page is taken from the PC's day too, whatever is in it: one a relay message. A page that only
+        # sends (frames that ask for nothing) is ended at the share, with no request made
+        fed = []
+        robin.feed = other.feed = own.feed = fed.append
+        nothing = lambda s: relaywire.with_session(s.n, relaywire.batches([b"a frame that asks for nothing"] * 3)[0])
+        link._queue.clear()
+        for _ in range(11):
+            link._relay_data(nothing(robin))
+        assert len(fed) == 33 and link._day[1] == {ROBIN: L.GUEST_DAY - 1} and robin.state == other.state == "open", link._day
+        for _ in range(50):
+            link._relay_data(nothing(own))
+        assert len(fed) == 33 + 150 and link._day[1] == {ROBIN: L.GUEST_DAY - 1} and own.state == "open", "the owner's page was counted"
+        link._relay_data(nothing(robin))
+        assert robin.state == other.state == "closed" and spent_told(robin) and spent_told(other), (robin.state, other.state, told(robin), told(other))
+        assert link.spent(ROBIN) and not link.spent(DANA) and len(fed) == 33 + 150 and dana.state == own.state == "open"
+        was = link._day[1][ROBIN]
+        link._relay_data(nothing(robin))   # its page is gone here, and the relay doesn't know yet: nothing is fed, and it is still counted
+        assert len(fed) == 33 + 150 and link._day[1][ROBIN] == was + 1 and link._ended.get(robin.n) == ROBIN and link._ended.get(other.n) == ROBIN, link._ended
+        # and each place that sends for a guest asks for itself: an answer on its way, a request, a new page
+        try:
+            link.room(L.Stream(other, 8, 0))
+            assert False, "a guest's answer went on past their share of the day"
+        except L.Gone:
+            pass
+        robin._request(2, req)
+        assert served == ["/api/status"], served
+        was = dict(link._day[1])
+        back, why = come(ROBIN)
+        assert said.fullmatch(why) and back.state == "closed" and link._day[1] == was, "a page that wasn't let in was counted"
+        watcher = come(DANA)[0]
+        link._day = (today, {DANA: L.GUEST_DAY})
+        link._queue.clear()
+        link._tell(watcher, {"on": True, "said": {}, "sent": {}})
+        assert watcher.state == "closed" and spent_told(watcher) and served == ["/api/status"]
+        own._request(1, req)
+        wait_for(lambda: len(served) == 2, 5, 0.01, "the owner being answered whatever guests have used")
+        # all guests together, and the day turning
+        link._day = (today, {ROBIN: 990, DANA: 990, SAM: 990, "someone removed": L.GUESTS_DAY - 3 * 990})
+        assert link.spent(LEE) and link.spent(SAM) and not link.spent(None) and said.fullmatch(come(LEE)[1]) and come(OWNER)[1] == ""
+        link._day = ("2000-01-01", {ROBIN: 10 ** 6})
+        assert not link.spent(ROBIN)
+        link._charge(ROBIN)
+        assert link._day == (today, {ROBIN: 1})
+        # coming in again and again: each page let in is LET_IN and each one that gives way one more, so it ends at the share
+        fresh()
+        let_in = 0
+        while True:
+            page, why = come(ROBIN)
+            if why:
+                break
+            let_in += 1
+            assert let_in <= L.GUEST_DAY, "a guest came in without end"
+        assert said.fullmatch(why) and 2 < let_in < L.GUEST_DAY // L.LET_IN and link._day[1] == {ROBIN: L.LET_IN * let_in + (let_in - 2)}, (let_in, link._day)
+        assert L.GUEST_DAY - L.LET_IN <= link._day[1][ROBIN] < L.GUEST_DAY and come(DANA)[1] == "" and come(OWNER)[1] == ""
+        # a page the PC ends is forgotten here at once, and the relay goes on passing what it sends until our note arrives:
+        # that is counted too, so ending one's own page with a frame that can't be read and sending a burst behind it buys nothing
+        fresh()
+        page, mine = come(ROBIN)[0], come(OWNER)[0]
+        page.transport = mine.transport = None   # (nothing sealed can be opened: the frame ends the page, as any fault in one does)
+        link._relay_data(nothing(page))
+        assert page.state == "closed" and page.n not in link._sessions and link._day[1] == {ROBIN: L.LET_IN + 2} and link._ended == {page.n: ROBIN}, (link._day, link._ended)
+        for _ in range(500):
+            link._relay_data(nothing(page))
+        assert link._day[1] == {ROBIN: L.LET_IN + 502}, link._day
+        again = come(ROBIN)[0]
+        for _ in range(L.GUEST_DAY):
+            link._relay_data(nothing(page))
+        assert again.state == "closed" and spent_told(again) and said.fullmatch(come(ROBIN)[1]), "what a page sent after it was ended here wasn't the guest's to pay"
+        link._relay_data(nothing(mine))   # the owner's page ended the same way: not remembered, never counted
+        link._relay_data(nothing(mine))
+        assert mine.state == "closed" and mine.n not in link._ended and set(link._day[1]) == {ROBIN}
+        # remembered until the relay has done with the number or gives it out anew; a page the relay closed is not; the newest stay
+        link._relay_note(json.dumps({"t": "close", "s": page.n}), None, b"")
+        assert page.n not in link._ended
+        link._day = ("", {})
+        a, b_, c = come(DANA)[0], come(DANA)[0], come(SAM)[0]
+        a.close(tell=False)   # (as when the relay said so: it sends nothing more for it)
+        b_.close()
+        assert list(link._ended) == [again.n, b_.n], link._ended
+        from undercover.core import noise
+        link._relay_note(json.dumps({"t": "open", "s": b_.n}), noise.private_key(), b"a prologue")
+        assert b_.n not in link._ended and link._sessions[b_.n].state == "handshake" and not link._sessions[b_.n].vouched
+        kept, L.ENDED_KEPT = L.ENDED_KEPT, 3
+        try:
+            gone = []
+            for _ in range(5):
+                gone.append(come(SAM)[0])
+                gone[-1].close()
+            assert list(link._ended) == [s.n for s in gone[-3:]], (list(link._ended), [s.n for s in gone])
+        finally:
+            L.ENDED_KEPT = kept
+        assert L.ENDED_KEPT == 256
+        fresh()
+        full = [come(sub)[1] for sub in (ROBIN, ROBIN, DANA, DANA, SAM, SAM)]
+        was = dict(link._day[1])
+        assert full == [""] * 6 and come(LEE)[1] == L.FULL and link._day[1] == was and LEE not in was   # (told the PC is full: never let in, never counted)
+        # the queue: a guest's bytes have their own share, and never hold the owner's answer back
+        fresh()
+        robin, dana, own = come(ROBIN)[0], come(DANA)[0], come(OWNER)[0]
+        robin.send(L.BODY, 1, b"x" * 1000)
+        own.send(L.BODY, 1, b"y" * 500)
+        assert link._waiting_g == {ROBIN: 1000 + L.HEAD} and link._waiting == 1500 + 2 * L.HEAD and not link.full() and not link.full(ROBIN)
+        with link._cv:
+            link._waiting_g[ROBIN] += L.GUEST_QUEUE
+            link._waiting += L.GUEST_QUEUE
+        assert link.full(ROBIN) and not link.full(DANA) and not link.full(), "one guest's waiting bytes held another's, or the owner's"
+        with link._cv:
+            link._waiting_g[DANA] = L.GUESTS_QUEUE - L.GUEST_QUEUE
+            link._waiting += L.GUESTS_QUEUE - L.GUEST_QUEUE
+        assert link.full(DANA) and link.full(SAM) and not link.full(), "all guests' share is full and a guest's body didn't wait, or the owner's did"
+        with link._cv:   # (as much as the whole cap waiting, all of it guests': the owner's body still goes)
+            link._waiting_g[DANA] += L.OUT_QUEUE
+            link._waiting += L.OUT_QUEUE
+        assert link._waiting > L.OUT_QUEUE and not link.full() and link.full(ROBIN)
+        went = []
+        link.room(L.Stream(own, 3, 0))
+        waiter = threading.Thread(target=lambda: (link.room(L.Stream(robin, 3, 0)), went.append(1)), daemon=True)
+        waiter.start()
+        time.sleep(0.2)
+        assert not went, "a guest's body didn't wait for its share"
+        with link._cv:
+            link._waiting -= sum(link._waiting_g.values())
+            link._waiting_g.clear()
+            link._cv.notify_all()
+        waiter.join(5)
+        assert went == [1]
+        with link._cv:   # the owner's own bytes past the cap: the owner's body waits, as before
+            link._waiting += L.OUT_QUEUE + 1
+        assert link.full() and link.full(ROBIN)
+    finally:
+        remote.still_valid = real_valid
+        fresh()
+    return "places (2 a guest, 6 for guests, the owner always in), the day's count and its end, the queue's shares"
+
+
 @check("sharing, a guest's status and jobs (app/guest_api.py): the status has exactly its own keys and none of the owner's (the restart banner, the "
        "Storage move, a training's project, the game question, the tour, Low profile, the app folder); the count ahead is a number; a guest's jobs "
        "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs; FrontMan's Recent and "
@@ -23018,7 +23284,7 @@ def u_remote_link():
             # the browser grants, goes on once the connection has taken some, and ends if it takes nothing for too long
             wait_for(lambda: link._waiting == 0, 5, 0.05, "the count of waiting bytes going back to nothing")
             import types
-            held, went = L.Stream(types.SimpleNamespace(link=link, state="open"), 99, 0), []
+            held, went = L.Stream(types.SimpleNamespace(link=link, state="open", guest=None), 99, 0), []
             with link._cv:
                 link._waiting += L.OUT_QUEUE + 1
             writer = threading.Thread(target=lambda: (link.room(held), went.append(1)), daemon=True)
@@ -24443,7 +24709,7 @@ def u_remote_gate():
 
             class _Watching:
                 def __init__(self, dev, key):
-                    self.device, self.key, self.state, self.sent = dev, key, "open", []
+                    self.device, self.key, self.state, self.sent, self.guest = dev, key, "open", [], None
                     self.watch = {"on": True, "hidden": False, "soon": False, "sent": {}, "at": 0.0, "said": 0.0}
 
                 def send(self, kind, sid, payload=b"", wait=0.0):
@@ -24945,7 +25211,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
