@@ -28,8 +28,11 @@
 //   or {t:"err", id, msg} at any point (a network failure). The shim sends {t:"credit", id, n} for answer bytes the
 //   page has consumed.
 // - Cancel, either way: {t:"cancel", id}.
-// - Pushed status, shell to frame: {t:"state", status, jobs}. For 10 s after one, a GET of exactly /api/status or
-//   /api/jobs is answered from it with no traffic.
+// - Pushed status, shell to frame: {t:"state", status, jobs, fresh, ask}. For fresh ms after one (10 s if it has no
+//   fresh; 0 drops it), a GET of exactly /api/status or /api/jobs is answered from it with no traffic. A part that is
+//   undefined isn't known: while the state is fresh, that GET reaches the PC once and its answer is given again until
+//   the part is named in ask (the PC's "it changed, too large to push"), which lets one more through. Nothing else
+//   polls while the state is fresh: the PC says when something changed.
 // - Polls: without a fresh pushed state, those two GETs still reach the PC only now and then (every relay message
 //   counts against the account's day): /api/jobs every POLL_JOBS_BUSY while the last answer shows a job running or
 //   queued and every POLL_JOBS_IDLE otherwise, /api/status every POLL_STATUS, and never while the page is hidden
@@ -46,7 +49,7 @@
   const W = window, D = document;
   const CHUNK = 65536, FIRST_GRANT = 1 << 20, STORE_CAP = 256 * 1024, BLOB_CAP = 200 * 1024 * 1024;
   const BODY_CAP = 2 * 1024 * 1024 * 1024, XHR_CAP = 256 * 1024 * 1024, ES_CAP = 4 * 1024 * 1024, CSS_CAP = 2 * 1024 * 1024;
-  const SEED_CAP = 1024 * 1024, STATE_FRESH = 10000;
+  const SEED_CAP = 1024 * 1024, STATE_FRESH = 10000, STATE_MAX = 3615000;
   const ES_FLOOR = 3000, ES_SHORT = 10000, ES_QUICK = 5;   // an EventSource waits at least 3 s; 5 streams under 10 s in a row end it
   const POLL_JOBS_BUSY = 15000, POLL_JOBS_IDLE = 60000, POLL_STATUS = 60000;   // ms between polls that reach the PC
   const POLL_FLOOR = 50, POLL_CEILING = 3600000, POLL_CAP = 4 * 1024 * 1024;   // a seed's intervals are held inside these
@@ -159,7 +162,12 @@
       for (const [m, tr] of queue.splice(0)) port.postMessage(m, tr);
       return;
     }
-    if (d.t === "state") { state = { status: d.status, jobs: d.jobs, at: Date.now() }; return; }
+    if (d.t === "state") {
+      const fresh = typeof d.fresh === "number" && Number.isFinite(d.fresh) ? Math.min(Math.max(d.fresh, 0), STATE_MAX) : STATE_FRESH;
+      state = fresh > 0 ? { status: d.status, jobs: d.jobs, at: Date.now(), fresh } : null;
+      if (Array.isArray(d.ask)) for (const k of d.ask) if (ASK.has(k)) polls.get(ASK.get(k)).asked = true;
+      return;
+    }
     if (!isInt(d.id)) return;
     const c = calls.get(d.id);
     if (!c) return;
@@ -233,7 +241,7 @@
     calls.set(id, c);
     if (spec.m === "GET" && !spec.stat && !spec.raw && polls.has(spec.p)) {
       c.local = true;
-      const s = state && Date.now() - state.at < STATE_FRESH ? (spec.p === "/api/status" ? state.status : state.jobs) : undefined;
+      const s = pushed() ? (spec.p === "/api/status" ? state.status : state.jobs) : undefined;
       if (s !== undefined) {   // answered from the pushed state, with no traffic
         let text;
         try { text = JSON.stringify(s); } catch (e) { text = "null"; }
@@ -259,7 +267,8 @@
   }
 
   // ------------------------------------------------------------ polls: /api/status and /api/jobs, kept and throttled
-  const polls = new Map([["/api/status", {}], ["/api/jobs", {}]]);   // path -> {last: {s, h, body}, at, job, dirty, busy}
+  const polls = new Map([["/api/status", {}], ["/api/jobs", {}]]);
+  const ASK = new Map([["status", "/api/status"], ["jobs", "/api/jobs"]]);   // a pushed part's name -> its poll (never a path built from it)   // path -> {last: {s, h, body}, at, job, dirty, busy}
   const running = j => !!j && typeof j === "object" && !j.final && !["done", "error", "cancelled", "paused", "lost"].includes(j.state);
   function busyIn(bytes) {   // the jobs answer shows one running or queued (jobs.js's isRunning)
     try {
@@ -269,21 +278,25 @@
     } catch (e) { return false; }
   }
   function stale() { for (const q of polls.values()) q.dirty = true; }
+  function pushed() { return !!state && Date.now() - state.at < state.fresh; }   // the PC tells us when things change
   function due(p) {
     const q = polls.get(p);
-    if (q.dirty || !q.last) return true;
+    if (!q.last || q.asked) return true;
+    if (pushed()) return false;   // (a write of the page's own is pushed within a second: no poll needed for it)
+    if (q.dirty) return true;
     if (D.hidden) return false;
     const wait = p === "/api/status" ? every.status : q.busy ? every.jobs_busy : every.jobs_idle;
     return Date.now() - q.at >= wait;
   }
   function go(p) {   // one poll to the PC -> a promise of {s, h, body}
-    const q = polls.get(p), at = Date.now();
-    q.dirty = false; q.at = at;
+    const q = polls.get(p), at = Date.now(), asked = q.asked;
+    q.dirty = q.asked = false; q.at = at;
     const job = collect({ m: "GET", p, h: {}, raw: true }, POLL_CAP).then(r => {
       const last = { s: r.s, h: r.h, body: concat(r.chunks), at };
       if (!q.last || q.last.at <= at) { q.last = last; q.busy = p === "/api/jobs" && busyIn(last.body); }
+      if (asked && r.s !== 200) q.asked = true;   // (an asked part that didn't come is asked for again at the next poll)
       return last;
-    });
+    }, e => { if (asked) q.asked = true; throw e; });
     q.job = job;
     const done = () => { if (q.job === job) q.job = null; };
     job.then(done, done);
@@ -292,10 +305,10 @@
   function poll(p, c) {
     const q = polls.get(p);
     let job;
-    if (q.job && !q.dirty) job = q.job;   // one is on its way: share it
+    if (q.job && (!q.dirty || pushed())) job = q.job;   // one is on its way: share it (pushed, one at a time even if asked again)
     else if (due(p)) {
       job = go(p);
-      for (const o of polls.keys()) if (o !== p && !polls.get(o).job && due(o)) go(o).catch(() => {});   // the other, in the same tick
+      if (!pushed()) for (const o of polls.keys()) if (o !== p && !polls.get(o).job && due(o)) go(o).catch(() => {});   // the other, in the same tick
     } else job = Promise.resolve(q.last);
     job.then(r => answer(c, r.s, r.h, r.body), e => fail(c, (e && e.message) || "network error", false));
   }

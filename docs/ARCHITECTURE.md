@@ -950,6 +950,11 @@ the browser's shell; sharing with friends comes next.
   passes only allow-listed headers and content types back to it, and serves the frame only files inside its own
   version folder (judged after the browser's own resolving). `versions.json` has a `min`: a PC older than it is
   asked to update.
+  With a PC that pushes its status (`WATCH`, `STATE`), the shell keeps each session's latest status and jobs and the
+  shim answers the page's polls of `/api/status` and `/api/jobs` from them while they are fresh (the PC's `watch` plus
+  15 s). A part the PC says is too large is fetched once for each time it says so. A stale push, a `STATE` that
+  doesn't read or the PC's `off` sends the page back to polls, which reach the PC only now and then (and never from a
+  hidden tab).
 
 The relay's rules run against stand-ins for Cloudflare's objects in `remote/tests`; `tests/smoke.py` runs them when
 Node 20+ or Deno is installed.

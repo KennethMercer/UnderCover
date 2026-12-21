@@ -70,7 +70,7 @@ async function sessionBasics() {
   eq(pc.ws.url, `wss://relay.test/relay/c/${pcid}`, "the relay address");
   eq(pc.ws.protocols, ["undercover.v1", "ticket.t.i.k"], "the ticket rides in the subprotocols");
   const who = await s.hello;
-  eq(who, { app: "1.2.1", pc: "DESK-7", person: "Sam", device: "Phone", owner: true, full: true, groups: [] }, "the hello");
+  eq(who, { app: "1.2.1", pc: "DESK-7", person: "Sam", device: "Phone", owner: true, full: true, groups: [], watch: 0 }, "the hello");
   eq([...pc.deviceKey], [...device.pub], "the PC learns this device's key");
   await until(() => pc.of(S.READY).length === 1, "READY");
   eq(pc.frames[0].type, S.READY, "READY is the first sealed frame, at once");
@@ -254,6 +254,56 @@ async function sessionEnrolAndEndings() {
 }
 
 
+// Pushed status: WATCH only to a PC that offers it, STATE read strictly and handed on, a bad one handed on as null
+// (the session goes on; the shell stops trusting pushes)
+async function sessionWatch() {
+  const base = { v: 1, app: "1.2.2", pc: "DESK-7", person: "Sam", device: "Phone", owner: true, full: true, groups: [] };
+  for (const [w, want] of [[undefined, 0], [0, 0], [60, 60], [3600, 3600], [3601, 0], ["60", 0], [1.5, 0], [-1, 0]]) {
+    const { open } = await pcKit({ hello: { ...base, watch: w } });
+    const s = open();
+    eq((await s.hello).watch, want, `HELLO's watch ${JSON.stringify(w)}`);
+    s.close();
+  }
+  {   // an older PC: nothing is sent
+    const { pc, open } = await pcKit({ hello: base });
+    const s = open();
+    await s.hello;
+    eq(s.watch(), false, "no WATCH to a PC that didn't offer it");
+    await tick(40);
+    eq(pc.of(S.WATCH).length, 0, "nothing went");
+    s.close();
+  }
+  const { pc, open } = await pcKit({ hello: { ...base, watch: 60 } });
+  const s = open();
+  await s.hello;
+  const states = [];
+  s.onState = v => states.push(v);
+  ok(s.watch() && s.watch({ hidden: true }) && s.watch({ on: false }) && s.watch({ on: false, hidden: true }), "WATCH sent");
+  await until(() => pc.of(S.WATCH).length === 4, "four WATCHes");
+  eq(pc.of(S.WATCH).map(f => [f.id, dec.decode(f.body)]), [[0, "{}"], [0, '{"hidden":true}'], [0, '{"on":false}'], [0, '{"on":false}']], "WATCH: stream 0, only what isn't the default");
+  const big = "x".repeat(20000);   // larger than other JSON the session reads, still one frame
+  await pc.sendMany([[S.STATE, 0, j({ status: { a: 1 }, jobs: [] })], [S.STATE, 0, j({})], [S.STATE, 0, j({ jobs: [{ id: big }], ask: ["status"] })],
+                     [S.STATE, 0, j({ ask: ["jobs", "jobs"], extra: 1 })], [S.STATE, 0, j({ off: true })], [S.STATE, 0, j({ status: null })]]);
+  await until(() => states.length === 6, "six STATEs");
+  eq(states[0], { status: { a: 1 }, jobs: [] }, "a whole state");
+  eq(states[1], {}, "still so");
+  eq([states[2].jobs[0].id.length, states[2].ask], [20000, ["status"]], "a large part, and a part too large");
+  eq(states[3], { ask: ["jobs"] }, "an ask, once each; an unknown key left out");
+  eq(states[4], { off: true }, "off");
+  eq(states[5], { status: null }, "a part that is null is still a part");
+  for (const bad of [enc.encode("[]"), enc.encode("{"), j({ ask: "jobs" }), j({ ask: ["log"] }), j({ off: 1 }), j({ off: false }), enc.encode("7")]) {
+    await pc.sendMany([[S.STATE, 0, bad]]);
+    await until(() => states.length === 7, "a STATE that didn't read");
+    eq(states.pop(), null, "unreadable: " + dec.decode(bad).slice(0, 30));
+  }
+  s.onState = null;
+  await pc.sendMany([[S.STATE, 0, j({ jobs: [] })], [S.STATE, 3, j({})]]);
+  await tick(20);
+  eq([s.state, states.length], ["open", 6], "no listener: dropped; a STATE off stream 0 is dropped too, as a late frame");
+  s.close();
+  return "offered or not, WATCH's shape, STATE read strictly";
+}
+
 // The plaintext frames session.js builds, as bytes (tests/session_frames.json): the PC's end (core/remotelink.py) is
 // checked against the same file, so both ends agree on the layout without trusting each other's code.
 async function sessionFrames(load) {
@@ -261,7 +311,7 @@ async function sessionFrames(load) {
   const hex = b => [...b].map(x => x.toString(16).padStart(2, "0")).join("");
   const unhex = s => Uint8Array.from(s.match(/../g) || [], x => parseInt(x, 16));
   for (const f of v.frames) eq(hex(S.frame(f.type, f.stream, unhex(f.payload))), f.frame, f.name);
-  eq([S.HELLO, S.ENROL, S.ERROR, S.READY, S.REQ, S.BODY, S.END, S.RES, S.CANCEL, S.CREDIT], v.types, "the type numbers");
+  eq([S.HELLO, S.ENROL, S.ERROR, S.READY, S.REQ, S.BODY, S.END, S.RES, S.CANCEL, S.CREDIT, S.WATCH, S.STATE], v.types, "the type numbers");
   return `${v.frames.length} frames`;
 }
 
@@ -295,4 +345,5 @@ export const SHELL_CHECKS = [
   ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],
   ["the session: windows both ways", sessionWindows],
   ["the session: enrolment, refusals and endings", sessionEnrolAndEndings],
+  ["the session: pushed status (WATCH, STATE)", sessionWatch],
 ];

@@ -7,7 +7,8 @@ told to resolve the site, the sign-in service and example.invalid to this server
 Nothing here reaches the network or the app's data folders.
 
 The stand-in PC speaks the real session protocol (core/noise.py as the responder, core/relaywire.py batches, frames as
-core/remotelink.py builds them): the handshake, HELLO, one ENROL, streams with windows both ways.
+core/remotelink.py builds them): the handshake, HELLO, one ENROL, streams with windows both ways, and pushed status
+(HELLO's "watch", WATCH, one STATE with the whole state).
 
   python tests/remote_e2e.py --check          the checks; the last line starts with PASS or FAIL
   python tests/remote_e2e.py --check --shots DIR
@@ -60,6 +61,7 @@ OFF_HOST = "undercover.example"   # the same files served without our headers, w
 CODE = "TESTCODE"
 
 HELLO, ENROL, ERROR, READY, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x04, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
+WATCH, STATE = 0x20, 0x21
 HEAD = 5
 MAX_CHUNK = noise.MAX_MSG - noise.TAG - HEAD   # 65514 body bytes in one frame
 OUT_WINDOW = 2 << 20     # what the stand-in PC may send on a stream before the browser grants more
@@ -358,7 +360,7 @@ class PcSession:
         self.streams: dict[int, PcStream] = {}
         self.last = 0
         self.key: bytes | None = None
-        self.record = {"enrolled": False, "hello": None, "enrol_asked": False}
+        self.record = {"enrolled": False, "hello": None, "enrol_asked": False, "watches": []}
         with world.lock:
             world.sessions.append(self.record)
 
@@ -415,6 +417,19 @@ class PcSession:
         if kind == READY and sid == 0 and not body:   # a known device's first sealed frame
             w.readies += 1
             return
+        if kind == WATCH and sid == 0 and not w.forward:   # pushed status: the whole state at once, as the PC does
+            try:
+                wt = json.loads(body.decode("utf-8"))
+            except ValueError:
+                wt = None
+            if not isinstance(wt, dict) or any(type(wt.get(k, True)) is not bool for k in ("on", "hidden")):
+                w.errors.append(f"a WATCH this PC couldn't read: {body[:64]!r}")
+                return self.close()
+            first = not any(x.get("on", True) for x in self.record["watches"])
+            self.record["watches"].append(wt)
+            if wt.get("on", True) and first:
+                self.send(STATE, 0, jbytes({"status": {**w.status(), "pushed": True}, "jobs": []}))
+            return
         if kind == REQ:
             return self._request(sid, body)
         s = self.streams.get(sid)
@@ -465,6 +480,8 @@ class PcSession:
         self.state = "open"
         hello = {"v": 1, "app": self.w.version, "pc": "TESTPC", "person": "Tester", "device": self.w.devices[self.key],
                  "owner": True, "full": True, "groups": []}
+        if not self.w.forward:   # (forwarding to a sandbox, the stand-in has no status of its own to push)
+            hello["watch"] = 60
         self.record["hello"] = hello
         try:
             self.send(HELLO, 0, jbytes(hello))
@@ -1023,6 +1040,13 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
     run.ok(all(n in nav for n in ("FrontMan", "DoubleAgent", "SpeakEasy", "SafeHouse")), "the page's nav rendered: " + nav)
     where = page.js("[location.protocol + location.pathname, origin]", ctx)
     run.ok(where == ["about:srcdoc", "null"], "the frame is the srcdoc, with an opaque origin", where)
+    watches = w.sessions[-1]["watches"]
+    run.ok(watches[:1] == [{}], "the browser asked for pushed status (WATCH {}) from a PC that offered it", watches)
+    polls = lambda: sum(1 for m, p, _ in w.served if m == "GET" and p == "/api/status")
+    before = polls()
+    pushed = page.js("fetch('/api/status').then(r => r.json()).then(j => j.pushed === true && j.client === 'remote')", ctx)
+    run.ok(pushed is True and polls() == before, "the frame's GET /api/status was answered from the pushed state, with no traffic",
+           (pushed, before, polls()))
     if shots:
         time.sleep(1.0)
         png = base64.b64decode(page.cdp.call("Page.captureScreenshot", {"format": "png"}, session=page.s)["data"])
@@ -1036,6 +1060,7 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
                   " if (Date.now() - t0 > 15000) return res('still ' + a.currentSrc); setTimeout(tick, 50); })(); })", ctx, timeout=30)
     run.ok(isinstance(src, str) and src.startswith("blob:"), "new Audio() plays from a blob: URL (currentSrc; the shim keeps .src as the page set it)", src)
     run.ok(("GET", "/api/test/audio.wav", 200) in w.served, "the audio came through the tunnel")
+    run.ok(polls() == before, "while pushed, the page's own status polls never reached the PC", (before, polls()))
     try:
         page.js("location = 'https://example.invalid/?x'; 'sent'", ctx, timeout=5)
     except (RuntimeError, TimeoutError):
