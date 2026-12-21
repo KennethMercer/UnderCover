@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UnderCover</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='5' fill='%230a0908'/><path d='M3 7.5a1.5 1.5 0 0 1 1.5-1.5H9l1.8 1.8h8.7A1.5 1.5 0 0 1 21 9.3V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z' fill='%23ece7de'/><g stroke-width='2.2' stroke-linecap='round'><path d='M7.5 16.5v-2.5' stroke='%237a4f1a'/><path d='M10.5 16.5v-5' stroke='%2366293a'/><path d='M13.5 16.5v-3.5' stroke='%231f3b54'/><path d='M16.5 16.5v-4' stroke='%2335383b'/></g></svg>">
+<meta name="theme-color" content="#0a0908">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="speakeasy.css">
+<link rel="stylesheet" href="look.css">
+<link rel="stylesheet" id="uc-theme-css"><!-- a theme's token sheet (themes.js; set before first paint below) -->
+<link rel="stylesheet" href="winamp.css">
+<script src="theme-boot.js"></script>
+</head>
+<body data-module="frontman">
+<div class="drop-overlay" id="drop-overlay" hidden><div>Drop a song to load it, or a voice (.ucvoice, .zip or .pth) to install it</div></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="g-frontman" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="11" rx="4"/><path d="M10 7h4M10 10h4"/><path d="M12 14v5M9 21h6"/></symbol>
+  <symbol id="g-doubleagent" viewBox="0 0 24 24"><path d="M3 15a9 9 0 0 1 18 0M8 15a4 4 0 0 1 8 0v5"/><path d="M12 15v7"/></symbol>
+  <symbol id="g-speakeasy" viewBox="0 0 24 24"><path d="M6 7h14v9h-6l-3 3v-3H6z" opacity=".4"/><path d="M3 4h14v9h-6l-3 3v-3H3z"/></symbol>
+  <symbol id="g-safehouse" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/><circle cx="12" cy="14" r="1.5"/><path d="M12 15.5V18"/></symbol>
+  <symbol id="g-up" viewBox="0 0 24 24"><path d="M7 10.5V20H4.5a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1z"/><path d="M7 10.5 10.6 3.6c1.4 0 2.6 1.2 2.4 2.6L12.5 9.5h5.7a2 2 0 0 1 2 2.4l-1.3 6.5A2 2 0 0 1 16.9 20H7"/></symbol>
+  <symbol id="g-down" viewBox="0 0 24 24"><g transform="rotate(180 12 12)"><path d="M7 10.5V20H4.5a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1z"/><path d="M7 10.5 10.6 3.6c1.4 0 2.6 1.2 2.4 2.6L12.5 9.5h5.7a2 2 0 0 1 2 2.4l-1.3 6.5A2 2 0 0 1 16.9 20H7"/></g></symbol>
+  <symbol id="g-lowprofile" viewBox="0 0 24 24"><path d="M9.3 5.3c0-2 1.1-3 2.7-3s2.7 1 2.7 3"/><path d="M6.6 5.7c2.6.8 8.2.8 10.8 0"/><path d="M10.1 6.1c.2 1.6.9 2.6 1.9 2.6s1.7-1 1.9-2.6" fill="currentColor" fill-opacity=".55" stroke="none"/><path d="M6.3 21.7 7 12.2c.2-1.8 1.2-2.9 2.6-3.3l.5-2.5M17.7 21.7 17 12.2c-.2-1.8-1.2-2.9-2.6-3.3l-.5-2.5"/><path d="M6.3 21.7 7 12.2c.2-1.8 1.2-2.9 2.6-3.3l.5-2.5h3.8l.5 2.5c1.4.4 2.4 1.5 2.6 3.3l.7 9.5z" fill="currentColor" fill-opacity=".3" stroke="none"/><path d="M9.6 8.9 12 12.6l2.4-3.7"/><path d="M7.3 15.6c3.1.5 6.3.5 9.4 0"/></symbol>
+  <symbol id="g-deep" viewBox="0 0 24 24"><circle cx="7.6" cy="7.5" r="4.4"/><circle cx="16.4" cy="7.5" r="4.4"/><path transform="translate(0 4.2)" d="M12 15.3C10.6 13.4 8.2 12.8 6.3 13.2 4.8 13.5 3.6 14.4 2.2 14c1 2.6 3.4 3.9 5.6 3.4 1.6-.4 3-.8 4.2.2 1.2-1 2.6-.6 4.2-.2 2.2.5 4.6-.8 5.6-3.4-1.4.4-2.6-.5-4.1-.8-1.9-.4-4.3.2-5.7 2.1z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="g-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="g-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="g-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="g-file" viewBox="0 0 24 24"><path d="M3 7a1.5 1.5 0 0 1 1.5-1.5H9l2 2h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><path d="M8 13h8M8 16h5"/></symbol>
+  <symbol id="r-library" viewBox="0 0 24 24"><path d="M5 4v16M10 4v16M14 5l5 14"/></symbol>
+  <symbol id="r-storage" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="6" rx="1.5"/><rect x="3" y="13" width="18" height="6" rx="1.5"/><path d="M7 8h.01M7 16h.01"/></symbol>
+  <symbol id="r-addons" viewBox="0 0 24 24"><path d="M9 4v3H5v4h3a2 2 0 0 1 0 4H5v4h4v-3a2 2 0 0 1 4 0v3h4v-4h3V11h-3V7h-4V4z"/></symbol>
+  <symbol id="r-running" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+  <symbol id="r-system" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+  <symbol id="r-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="top-in">
+    <div class="suite" id="suite-logo" title="UnderCover">
+      <svg class="logo ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a1.5 1.5 0 0 1 1.5-1.5H9l2 2h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><path d="M8 16v-2" stroke="var(--c-frontman)"/><path d="M11 16v-5" stroke="var(--c-doubleagent)"/><path d="M14 16v-3" stroke="var(--c-speakeasy)"/><path d="M17 16v-4" stroke="var(--c-safehouse)"/></svg>
+      <span class="suite-name">UnderCover</span>
+    </div>
+    <nav class="mods" role="tablist" aria-label="Modules">
+      <a class="mod" role="tab" href="#frontman" id="tab-frontman" data-tab="frontman" aria-selected="true"><svg class="ico" aria-hidden="true"><use href="#g-frontman"/></svg><span>FrontMan</span></a>
+      <a class="mod" role="tab" href="#doubleagent" id="tab-doubleagent" data-tab="doubleagent" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#g-doubleagent"/></svg><span>DoubleAgent</span><span class="badge" id="da-badge" hidden></span></a>
+      <a class="mod" role="tab" href="#speakeasy" id="tab-speakeasy" data-tab="speakeasy" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#g-speakeasy"/></svg><span>SpeakEasy</span></a>
+      <a class="mod" role="tab" href="#safehouse" id="tab-safehouse" data-tab="safehouse" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#g-safehouse"/></svg><span>SafeHouse</span></a>
+    </nav>
+    <div class="chips">
+      <button class="chip chip-btn train" id="chip-train" hidden aria-label="Training progress: open DoubleAgent"></button>
+      <span class="chip lp-chip" id="lp-chip" hidden><button class="lp-btn" id="lp-toggle" type="button" role="switch" aria-checked="false" title="Low profile: half the card, in bursts"><svg class="ico" aria-hidden="true"><use href="#g-lowprofile"/></svg><span class="lp-label">Low profile</span><span class="lp-half" aria-hidden="true">½</span></button><button class="lp-more" id="lp-more" type="button" aria-expanded="false" aria-controls="lp-pop" aria-label="Low profile settings" data-deep>▾</button></span>
+      <button class="chip chip-btn deep-btn" id="deep-toggle" type="button" aria-pressed="false" title="Deep Cover: show every number, score and setting"><svg class="ico" aria-hidden="true"><use href="#g-deep"/></svg><span>Deep Cover</span></button>
+    </div>
+  </div>
+</header>
+
+<div class="lp-pop" id="lp-pop" hidden role="dialog" aria-labelledby="lp-h">
+  <div class="lp-h"><svg class="ico" aria-hidden="true"><use href="#g-lowprofile"/></svg><b id="lp-h">Low profile</b><button class="switch" id="lp-switch" type="button" role="switch" aria-checked="false" aria-label="Low profile"></button></div>
+  <p>Keeps UnderCover to half the graphics card and works in bursts, so a game gets the card most of the time. Covers and training take longer while it's on.</p>
+  <div class="lp-sep"></div>
+  <div class="lp-row"><div class="lp-k"><b>Memory it may use</b><span id="lp-limit-out"></span></div><input type="range" id="lp-limit" min="1" max="24" step="1" aria-label="Memory limit in GB"><div class="lp-ends"><span>1 GB</span><span id="lp-limit-top"></span></div></div>
+  <div class="lp-row"><div class="lp-k"><b>Works</b><span id="lp-burst-out"></span></div><input type="range" id="lp-burst" min="25" max="75" step="1" aria-label="Share of the time it works"><div class="lp-ends"><span>less</span><span>more</span></div></div>
+  <div class="lp-row lp-auto"><span><b>On by itself for games</b><small>When a game starts</small></span><button class="switch" id="lp-auto" type="button" role="switch" aria-checked="false" aria-label="On by itself for games"></button></div>
+</div>
+<div class="workbar-wrap">
+  <div class="workbar" id="workbar" hidden role="status" aria-live="polite">
+    <span class="who" id="wb-who"></span>
+    <div class="wb-main" id="wb-main" tabindex="0" role="link" aria-label="Open DoubleAgent"><span id="wb-text"></span><div class="bar" id="wb-bar" hidden><i></i></div></div>
+    <div class="wb-btns"><button class="linkbtn" id="wb-more" type="button" hidden></button><button class="btn" id="wb-pause" type="button">Pause</button><button class="btn primary" id="wb-resume" type="button" hidden>Resume</button><button class="linkbtn" id="wb-forget" type="button" hidden title="Forget the paused work instead of resuming it">Dismiss</button><button class="linkbtn" id="wb-open" type="button" title="Open SafeHouse's Running room">Running</button></div>
+  </div>
+</div>
+
+<div class="wrap">
+  <div id="wa-main" aria-hidden="true">
+    <div class="wa-title"><span>WINAMP</span><button class="wa-x" type="button" tabindex="-1" title="Back to the normal look">×</button></div>
+    <div class="wa-body">
+      <div class="wa-lcd"><div class="wa-time"><span class="wa-state">■</span><span id="wa-time">00:00</span></div><canvas id="wa-vis"></canvas></div>
+      <div class="wa-info">
+        <div class="wa-marquee"><span id="wa-song">UnderCover</span></div>
+        <div class="wa-meta"><b>320</b> kbps <b>44</b> kHz <span class="wa-lights"><span class="wa-st" data-m="frontman">FM</span><span class="wa-st" data-m="doubleagent">DA</span><span class="wa-st" data-m="speakeasy">SE</span><span class="wa-st" data-m="safehouse">SH</span></span></div>
+      </div>
+    </div>
+    <div class="wa-transport"><button type="button" tabindex="-1" data-a="prev" title="Previous cover">⏮</button><button type="button" tabindex="-1" data-a="play" title="Play">▶</button><button type="button" tabindex="-1" data-a="pause" title="Pause">⏸</button><button type="button" tabindex="-1" data-a="stop" title="Stop">⏹</button><button type="button" tabindex="-1" data-a="next" title="Next cover">⏭</button><span class="wa-brand">UNDERCOVER</span></div>
+  </div>
+  <div id="wa-toast" aria-hidden="true"></div>
+
+  <div class="uc-updated" id="deep-first" hidden role="status">Deep Cover: every number, score and setting, on every page. Nothing changes until you do. <button class="linkbtn" id="deep-first-ok" type="button">Got it</button></div>
+  <div class="uc-updated" id="ph-alert" hidden role="status"></div>
+  <!-- a phone paired on the home Wi-Fi before the one link (1.2.1): one tap moves it over (app.js; s.move) -->
+  <div class="uc-updated" data-phone id="ph-move" hidden role="status"><span id="ph-move-say">UnderCover has a new link for this phone.</span> <button class="linkbtn" id="ph-move-go" type="button">Switch</button></div>
+  <!-- the phone in 1.2 (phonealerts.js): shown once at the link, on a phone; the look chat places and styles them -->
+  <div class="phone-box" data-phone id="ph-install" hidden>
+    <p><b>Keep UnderCover on your home screen.</b> Then it opens like an app.</p>
+    <p class="meta" id="ph-install-ios" hidden>Tap Share, then Add to Home Screen, and open UnderCover from that icon from now on. If the icon asks for a code, make one on the PC (Type a code instead) and type it there.</p>
+    <p class="meta" id="ph-install-android" hidden>Tap the browser's menu (⋮), then Install app or Add to Home screen.</p>
+    <div class="row"><button class="btn" id="ph-install-ok" type="button">Done</button></div>
+  </div>
+  <div class="phone-box" data-phone id="ph-alerts" hidden>
+    <p><b>A nudge when a job finishes?</b> While UnderCover is open on this phone, or was a moment ago, it can show a notification. It never goes through anyone else, so a locked phone won't get one.</p>
+    <div class="row"><button class="btn" id="ph-alerts-yes" type="button">Yes, nudge me</button><button class="linkbtn" id="ph-alerts-no" type="button">Not now</button></div>
+  </div>
+  <div class="uc-updated" id="uc-updated" hidden role="status">UnderCover was updated: <button class="linkbtn" id="uc-updated-go" type="button">Reload</button></div>
+  <section class="wn gp-ask" id="gp-ask" hidden role="alert" aria-labelledby="gp-k">
+    <div class="wn-head"><span class="wn-k" id="gp-k">Game on</span></div>
+    <p class="gp-q" id="gp-q"></p>
+    <div class="row"><button class="btn lp-primary" id="gp-low" type="button" hidden><svg class="ico" aria-hidden="true"><use href="#g-lowprofile"/></svg>Low profile</button><button class="btn" id="gp-pause" type="button">Pause while I play</button><button class="btn" id="gp-both" type="button">Keep both running</button><button class="linkbtn" id="gp-never" type="button">Don't ask for this game</button></div>
+  </section>
+  <section class="wn" id="wn" hidden aria-labelledby="wn-k">
+    <div class="wn-head"><span class="wn-k" id="wn-k">What's new</span><span class="meta" id="wn-when"></span></div>
+    <div class="wn-body" id="wn-body"></div>
+    <div class="row"><button class="btn" id="wn-ok" type="button">Got it</button><button class="linkbtn" id="wn-all" type="button">Every change, in SafeHouse</button></div>
+  </section>
+  <dialog class="confirm-dlg" id="replace-dlg" aria-labelledby="replace-q">
+    <form method="dialog">
+      <h3 id="replace-q">Replace this voice?</h3>
+      <p id="replace-say"></p>
+      <div class="row dlg-btns">
+        <button class="btn" type="button" id="replace-yes">Replace my voice</button>
+        <button class="btn primary" type="button" id="replace-wait">Let them wait side by side</button>
+        <button class="linkbtn" type="button" id="replace-no">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="alert" id="err" hidden role="alert">
+    <div><b id="err-title">Something went wrong</b><p id="err-msg"></p></div>
+    <div class="alert-btns"><button class="btn primary" id="err-action" hidden></button><button class="icon-btn" id="err-x">Dismiss</button></div>
+  </div>
+
+  <div class="view" id="view-covers">
+  <div class="modhead"><div class="modmark"><svg class="ico" aria-hidden="true"><use href="#g-frontman"/></svg></div>
+    <div><h1>FrontMan</h1><p>Any song, sung in any of your voices.</p></div></div>
+
+  <section class="panel oneshot" id="oneshot">
+    <div class="row spread"><h2 id="os-h">Make a cover in one go</h2>
+      <span class="row" id="os-run-meta" hidden><span class="mono meta" id="os-elapsed"></span><button class="linkbtn" id="os-cancel">Cancel</button></span>
+      <span class="meta" id="os-alt" hidden></span></div>
+    <div id="os-idle">
+      <div class="row">
+        <input class="big" type="text" id="os-text" autocomplete="off" placeholder="Pink Pony Club as Plankton" aria-label="What cover to make">
+        <button class="btn primary go" id="os-go">Make it</button>
+      </div>
+      <div class="row spread os-sub">
+        <div class="ex" id="os-ex"><button type="button">Pink Pony Club as Plankton</button><button type="button">Freek-a-Leek as Obama</button><button type="button">Hello by Adele as Peter Griffin</button></div>
+      </div>
+      <!-- the plan line and the way to set it up by hand read as one line while idle; oneshot.js rewrites #os-plan, never its sibling -->
+      <div class="os-line"><p class="meta" id="os-plan">Name a song and a voice, and UnderCover does the rest.</p>
+        <p class="meta os-else">Your own file or exact settings? <button class="linkbtn" id="build-toggle" type="button" aria-expanded="false" aria-controls="build">Set it up yourself &#8250;</button></p></div>
+      <div class="first-ready" id="first-ready" hidden><p>Downloading missing AI models, <span id="first-ready-size">about 1.3 GB</span>.</p>
+        <div class="bar indet" id="first-ready-bar"><i></i></div></div>
+      <div id="auto-choices" hidden></div>
+    </div>
+    <div id="os-running" hidden>
+      <div class="plan">
+        <div class="pstep" data-s="song"><span class="k">1 · Song</span><b></b><small></small><div class="bar"><i></i></div></div>
+        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><div class="bar"><i></i></div></div>
+        <div class="pstep" data-s="cover"><span class="k">3 · Cover</span><b></b><small></small><div class="bar"><i></i></div></div>
+      </div>
+      <p class="meta" id="os-foot"></p>
+    </div>
+  <div class="build" id="build" hidden>
+  <div class="rn-lbl build-h"><b>Set it up yourself</b><small>your own file, a search, the exact voice</small></div>
+  <section class="setup">
+    <div class="panel">
+      <h2>1 · Song</h2>
+      <div class="search sfield" role="search"><svg class="ico" aria-hidden="true"><use href="#g-search"/></svg><input id="yt-q" type="search" autocomplete="off" placeholder="Song and artist, or paste a YouTube link" aria-label="Search YouTube for a song"><button class="btn" id="yt-go" type="button">Search</button></div>
+      <div class="yt" id="yt-list" hidden></div>
+      <div class="or" id="drop-or">or use your own file</div>
+      <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a song file">
+        <div id="drop-empty">
+          <strong>Drop a song here</strong>
+          <p class="meta">or click to choose a file: mp3, wav, flac, m4a, ogg</p>
+        </div>
+        <div id="drop-loaded" hidden>
+          <div class="song-row"><strong id="song-name"></strong><button class="linkbtn" id="song-replace">Replace</button></div>
+          <div id="song-meta"></div>
+          <div class="song-wave"><button class="play" id="song-play" type="button" aria-label="Play the song">▶</button>
+            <canvas class="wave seekable" id="wave-song" aria-label="The song's waveform, click to seek"></canvas>
+            <span class="mono meta" id="song-pos"></span></div>
+          <audio id="a-song" preload="none"></audio>
+          <div class="cached" id="song-cached" hidden>✓ Stems already separated. This cover skips the separation step.</div>
+        </div>
+        <div id="drop-uploading" hidden>
+          <div class="song-row"><strong id="up-name"></strong><span class="mono meta" id="up-pct"></span></div>
+          <div class="bar"><i id="up-bar"></i></div>
+          <p class="meta" id="up-note">Uploading…</p>
+        </div>
+      </div>
+      <input type="file" id="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac" hidden>
+    </div>
+
+    <div class="panel">
+      <h2>2 · Voice</h2>
+      <div class="search sfield" role="search"><svg class="ico" aria-hidden="true"><use href="#g-search"/></svg><input id="q" type="search" autocomplete="off" placeholder="Search your voices, find new ones, or paste a link" aria-label="Search your voices or find new ones"><button class="btn" id="q-go" type="button">Search</button></div>
+      <div class="voices" id="voices" aria-label="Installed voices"></div>
+      <!-- a duet (frontman/duets.py): who sings, how they share it, who sings the backing -->
+      <div class="fm-duet" id="fm-duet-box">
+        <div class="singers">
+          <span class="q" id="fm-duet-q">Sing it with someone?</span>
+          <button class="addvoice" id="fm-duet-add" type="button" aria-expanded="false" aria-controls="fm-duet">+ Second singer</button>
+          <span class="duetchips" id="fm-duet-chips"></span>
+        </div>
+        <div class="voices picker" id="fm-duet" role="listbox" aria-label="Second singer" hidden></div>
+        <div class="ctls" id="fm-duet-way-box" hidden>
+          <div class="ctl">
+            <span class="lab" id="fm-duet-way-l">How do they share it?</span>
+            <div class="seg" id="fm-duet-way" role="group" aria-labelledby="fm-duet-way-l">
+              <button type="button" data-v="turns">Take turns</button>
+              <button type="button" data-v="lines" hidden>Line by line</button>
+              <!-- "I'll choose" (Deep Cover: draw the split on the song) comes back with its editor, after 1.2 -->
+            </div>
+            <p class="meta" id="fm-duet-note"></p>
+            <div class="strip" id="fm-duet-strip" aria-hidden="true" hidden></div>
+            <div class="legend" id="fm-duet-legend" hidden></div>
+            <p class="deepline" id="fm-duet-deep" data-deep hidden></p>
+          </div>
+          <div class="ctl">
+            <span class="lab" id="fm-duet-backing-l">Backing vocals</span>
+            <div class="seg" id="fm-duet-backing" role="group" aria-labelledby="fm-duet-backing-l">
+              <button type="button" data-v="singers"><span class="wide">Their own voices</span><span class="short">Their own</span></button>
+              <button type="button" data-v="other"><span class="wide">The other singer</span><span class="short">The other</span></button>
+              <button type="button" data-v="original"><span class="wide">The original</span><span class="short">Original</span></button>
+            </div>
+            <p class="meta" id="fm-duet-backing-note"></p>
+          </div>
+        </div>
+      </div>
+      <div class="online-h" id="online-h" hidden></div>
+      <div class="voices" id="online" hidden></div>
+    </div>
+  </section>
+
+  <details class="adv" id="adv" data-deep>
+    <summary><span><b>Advanced settings</b></span><span id="adv-sum"></span></summary>
+    <div class="adv-grid">
+      <h3 class="adv-h">Pitch<span>where the new voice sings</span></h3>
+      <div class="field">
+        <label class="toggle"><input type="checkbox" id="fit"><span>Fit pitch to the voice<br><span class="meta">Picks the octave and key that keep the melody inside the voice's range. Works with voices trained in UnderCover (their range is measured).</span></span></label>
+      </div>
+      <div class="field" data-pitch>
+        <span class="flabel">Voice octave</span>
+        <div class="seg" id="octave">
+          <button type="button" data-v="-2">−2</button>
+          <button type="button" data-v="-1">−1</button>
+          <button type="button" data-v="0">Same</button>
+          <button type="button" data-v="1">+1</button>
+          <button type="button" data-v="2">+2</button>
+        </div>
+        <p>Moves only the new voice by whole octaves, so it stays in key. Female singer → male voice: try −1. Male singer → female voice: try +1.</p>
+      </div>
+      <div class="field" data-pitch>
+        <label for="key">Song key <output id="key-o"></output></label>
+        <input type="range" id="key" min="-6" max="6" step="1">
+        <div class="ticks"><span>−6</span><span>−3</span><span>0</span><span>+3</span><span>+6</span></div>
+        <p>Transposes the whole song, music included, to suit the voice's range. ±1 to ±3 sounds most natural.</p>
+      </div>
+      <div class="field">
+        <label for="pitch_correction">Pitch correction <output id="pitch_correction-o"></output></label>
+        <input type="range" id="pitch_correction" min="0" max="1" step="0.1">
+        <p id="pc-note">Pulls the singing toward the notes of the song's key. A little (0.3–0.5) tidies wobbly notes; full is the robotic autotune sound.</p>
+        <label class="toggle"><input type="checkbox" id="pitch_cleanup"><span>Fix pitch glitches<br><span class="meta">Repairs octave cracks and blips from the pitch tracker (about half as many cracks).</span></span></label>
+      </div>
+      <h3 class="adv-h">Voice<span>how much it sounds like the voice</span></h3>
+      <div class="field">
+        <label for="index_ratio">Voice likeness (index) <output id="index_ratio-o"></output></label>
+        <input type="range" id="index_ratio" min="0" max="1" step="0.05">
+        <p>Higher sounds more like the target voice, but can blur words. Has no effect if the voice has no index.</p>
+      </div>
+      <div class="field">
+        <label for="protect">Protect consonants <output id="protect-o"></output></label>
+        <input type="range" id="protect" min="0" max="0.5" step="0.01">
+        <p>Keeps breaths and "s"/"t" sounds natural. Slide right to turn it off.</p>
+      </div>
+      <div class="field">
+        <label for="volume_envelope">Vocal dynamics <output id="volume_envelope-o"></output></label>
+        <input type="range" id="volume_envelope" min="0" max="1" step="0.05">
+        <div class="ticks"><span>original singer's</span><span>new voice's own</span></div>
+        <p>Whose loudness rises and falls the new vocal follows.</p>
+      </div>
+      <h3 class="adv-h">Separation<span>pulling the vocal out of the song</span></h3>
+      <div class="field">
+        <span class="flabel">Separation quality</span>
+        <div class="seg" id="quality">
+          <button type="button" data-v="fast">Fast<small>~12× realtime</small></button>
+          <button type="button" data-v="high">High<small>~6× realtime</small></button>
+          <button type="button" data-v="max">Max<small>~3× realtime</small></button>
+        </div>
+        <p>How carefully vocals are pulled out of the song. Each level is cached separately.</p>
+      </div>
+      <div class="field">
+        <label class="toggle"><input type="checkbox" id="karaoke"><span>Lead vocal only<br><span class="meta">Keep the original backing vocals; convert only the lead.</span></span></label>
+        <label class="toggle"><input type="checkbox" id="dereverb"><span>Remove reverb first<br><span class="meta">A dry vocal converts more cleanly. Try with a little reverb added back.</span></span></label>
+      </div>
+      <h3 class="adv-h">Backing vocals<span></span></h3>
+      <div class="field">
+        <label for="backing_voice">Backing vocals</label>
+        <select id="backing_voice" class="select"><option value="">Original singer</option></select>
+        <div id="backing-opts" class="field" hidden>
+          <span class="flabel">Backing voice octave</span>
+          <div class="seg" id="backing_octave">
+            <button type="button" data-v="-2">−2</button>
+            <button type="button" data-v="-1">−1</button>
+            <button type="button" data-v="0">Same</button>
+            <button type="button" data-v="1">+1</button>
+            <button type="button" data-v="2">+2</button>
+          </div>
+        </div>
+        <label for="backing_db">Backing level <output id="backing_db-o"></output></label>
+        <input type="range" id="backing_db" min="-12" max="6" step="1">
+        <p id="backing-note">A second voice sings the backing vocals. It follows one note at a time, so big stacked harmonies come out thinner.</p>
+      </div>
+      <h3 class="adv-h">Finish<span>the final mix</span></h3>
+      <div class="field">
+        <span class="flabel">Reverb on the new vocal</span>
+        <div class="seg" id="reverb">
+          <button type="button" data-v="auto">Auto</button>
+          <button type="button" data-v="0">Off</button>
+          <button type="button" data-v="0.15">Light</button>
+          <button type="button" data-v="0.3">Medium</button>
+        </div>
+        <p>Auto puts back the amount "Remove reverb first" took out, and adds none otherwise.</p>
+        <label class="toggle"><input type="checkbox" id="polish"><span>Polish the new vocal<br><span class="meta">Matches its tone to the original singer's, softens harsh "s" sounds, light compression.</span></span></label>
+        <span class="flabel">Export format</span>
+        <div class="seg" id="format">
+          <button type="button" data-v="mp3">MP3 320k</button>
+          <button type="button" data-v="flac">FLAC</button>
+          <button type="button" data-v="wav">WAV</button>
+        </div>
+      </div>
+      <div class="field adv-foot"><button class="linkbtn" id="reset">Reset to defaults</button></div>
+    </div>
+  </details>
+
+  <!-- the versions first (Deep Cover), the convert card below: you try, then you convert -->
+  <section class="panel" id="preview" hidden data-deep>
+    <div class="hist-head"><h2>Preview</h2><button class="linkbtn" id="preview-close">Close</button></div>
+    <div class="prev-top">
+      <span class="flabel">Compare</span>
+      <div class="seg" id="preview-kind">
+        <button type="button" data-v="octave">Voice octave</button>
+        <button type="button" data-v="key">Song key</button>
+        <button type="button" data-v="correction">Pitch correction</button>
+        <button type="button" data-v="polish">Polish</button>
+      </div>
+      <button class="btn primary" id="preview-go">Render previews</button>
+    </div>
+    <p class="meta" id="preview-status">Renders 15 seconds of the song (the part with the most singing) a few ways, so you can pick by ear. The first preview of a new song takes about a minute (it separates the song once); after that, a few seconds each.</p>
+    <div class="bar" id="preview-bar" hidden><i></i></div>
+    <div class="prev-grid" id="preview-list"></div>
+  </section>
+
+  <div class="go">
+    <div class="summary" id="summary">Drop a song and pick a voice.</div>
+    <div class="go-btns">
+      <button class="btn" id="preview-btn" disabled data-deep>Preview</button>
+      <button class="convert" id="convert" disabled>Convert</button>
+    </div>
+  </div>
+  </div>
+  </section>
+
+  <div class="sr-only" id="sr-live" aria-live="polite"></div>
+  <section class="panel" id="progress" hidden>
+    <h2 id="progress-h">Working</h2>
+    <div class="stages">
+      <div class="stage" data-s="separating"><span class="ico"></span>
+        <div><div class="stage-name"><span class="sname">Separating vocals</span><small class="mono" data-deep>Roformer</small></div><div class="bar"><i></i></div></div>
+        <span class="eta" data-deep>—</span></div>
+      <div class="stage" data-s="converting"><span class="ico"></span>
+        <div><div class="stage-name"><span class="sname">Converting the vocal</span><small class="mono" data-deep>RVC · RMVPE</small></div><div class="bar"><i></i></div></div>
+        <span class="eta" data-deep>—</span></div>
+      <div class="stage" data-s="mixing"><span class="ico"></span>
+        <div><div class="stage-name"><span class="sname">Mixing &amp; loudness match</span><small class="mono" data-deep>ffmpeg</small></div><div class="bar"><i></i></div></div>
+        <span class="eta" data-deep>—</span></div>
+    </div>
+    <div class="progress-foot"><span id="elapsed" class="mono"></span><button class="linkbtn" id="cancel">Cancel</button></div>
+  </section>
+
+  <section class="panel" id="result" hidden>
+    <h2 id="result-h">Your cover</h2>
+    <div class="player">
+      <button class="play" id="play" aria-label="Play">▶</button>
+      <div class="ab" role="group" aria-label="Compare with the original">
+        <button type="button" aria-pressed="true" data-ab="cover">Cover</button><button type="button" aria-pressed="false" data-ab="orig">Original</button>
+      </div>
+      <div class="player-main">
+        <canvas class="wave seekable" id="wave-res" aria-label="Waveform, click to seek"></canvas>
+        <div class="song-row"><span class="mono meta" id="pos">0:00 / 0:00</span>
+          <div class="player-ctrls">
+          <div class="vol">
+            <button type="button" class="mute" id="mute" aria-label="Mute">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path id="vol-waves" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path id="vol-x" d="M16 9l6 6M22 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" hidden/></svg>
+            </button>
+            <input type="range" id="volume" min="0" max="1" step="0.01" aria-label="Volume">
+          </div></div></div>
+      </div>
+    </div>
+    <div class="result-actions">
+      <div class="times" id="times" data-deep></div>
+      <div class="btns">
+        <button class="btn" id="keep" type="button" aria-pressed="false" data-kept="false">Send to SafeHouse</button>
+        <button class="btn" id="open-folder" data-deep data-pc>Show in folder</button>
+        <a class="btn" id="dl-vocal" href="#" data-deep>Download vocal only</a>
+        <a class="btn primary" id="dl-cover" href="#">Download</a>
+      </div>
+    </div>
+    <div class="ear" id="ear-cover" hidden></div>
+    <audio id="a-cover" preload="auto"></audio>
+    <audio id="a-orig" preload="auto"></audio>
+  </section>
+
+  <!-- shaping a cover: its edit list (shape.js); PC only -->
+  <section class="panel shape" id="shape" hidden data-pc aria-label="Shaping a cover"></section>
+  <p class="sr-only" id="shape-say" role="status" aria-live="polite" data-pc></p>
+
+  <section class="panel">
+    <div class="hist-head"><div><h2>Recent covers</h2><small class="meta" id="hist-note">The latest 15 stay here; older ones roll off unless sent to SafeHouse.</small></div><span class="row-gap"><button class="linkbtn" id="hist-library">See all in SafeHouse</button><button class="linkbtn" id="open-output" data-deep data-pc>Open output folder</button></span></div>
+    <div class="hist" id="hist"><p class="meta">Loading…</p></div>
+  </section>
+  </div>
+
+  <div class="view" id="view-train" hidden>
+    <div class="modhead"><div class="modmark"><svg class="ico" aria-hidden="true"><use href="#g-doubleagent"/></svg></div>
+      <div><h1>DoubleAgent</h1><p>Finds a person's voice, trains it, and keeps making it better.</p></div></div>
+
+    <section class="da-start" id="da-start">
+      <div class="rn-lbl"><b>A new voice</b><small>Name a person. UnderCover finds clips of them, keeps only their voice, trains it, and adds it to your voices.</small></div>
+      <div class="da-cmd">
+        <input type="text" id="da-person" autocomplete="off" placeholder="Who should it sound like?" aria-label="Who should it sound like">
+        <span class="seg" id="da-mode" role="group" aria-label="Kind of audio"><button type="button" data-v="speaking" aria-pressed="true">Speaking</button><button type="button" data-v="singing" aria-pressed="false">Singing</button></span>
+        <button class="btn primary" id="da-train" type="button">Train the voice</button>
+      </div>
+      <div class="da-under"><span>e.g. Johnny Cash, or Audrey Hepburn</span><span class="da-time"><span id="da-train-eta"></span><button class="linkbtn" id="da-tonight" type="button">Train tonight</button>: ready in the morning, while the PC is free.</span></div>
+    </section>
+
+    <section class="da-work" id="da-work" hidden aria-live="polite"></section>
+    <section class="da-outcome" id="da-outcome" hidden></section>
+
+
+    <section class="panel" id="da-voices">
+      <div class="row spread"><h2>Your voices</h2><span class="meta" id="da-voices-say" hidden></span></div>
+      <div class="vfilters" id="da-filters" hidden></div>
+      <div class="vcards" id="da-cards"><p class="meta">Loading…</p></div>
+      <button class="linkbtn" id="da-more" type="button" hidden></button>
+    </section>
+
+
+    <div class="da-steps" id="da-steps" data-deep>
+    <section class="panel" id="tr-head">
+      <div class="row spread">
+        <h2>Step by step <span class="deepmark"><svg class="ico" aria-hidden="true"><use href="#g-deep"/></svg>Deep Cover</span></h2>
+        <div class="row"><select id="tr-pick" aria-label="Training project"></select><button class="btn" id="tr-new">New voice</button></div>
+      </div>
+      <p class="meta" id="tr-intro">Name a person and DoubleAgent finds clips of them, keeps only their voice, and trains a voice model you can use in FrontMan.</p>
+    </section>
+
+    <nav class="steps" id="tr-steps" aria-label="Training steps" hidden>
+      <div class="step" data-step="1"><b>1 · Find clips</b><span></span></div>
+      <div class="step" data-step="2"><b>2 · Confirm the voice</b><span></span></div>
+      <div class="step" data-step="3"><b>3 · Review samples</b><span></span></div>
+      <div class="step" data-step="4"><b>4 · Train</b><span></span></div>
+    </nav>
+
+    <section class="panel" id="tr-find">
+      <div class="row spread"><h2>1 · Who should it sound like?</h2><span class="meta">Clips are kept in <span class="mono">cache/training</span></span></div>
+      <div class="row">
+        <input type="search" id="tr-person" class="grow" autocomplete="off" placeholder="A person's name, e.g. Johnny Cash" aria-label="Person's name">
+        <div class="seg" id="tr-mode" role="group" aria-label="Kind of audio">
+          <button type="button" data-v="speaking">Speaking</button><button type="button" data-v="singing">Singing</button><button type="button" data-v="both">Both</button>
+        </div>
+        <button class="btn primary" id="tr-search">Find clips</button>
+      </div>
+      <p class="meta" id="tr-find-hint">Searches YouTube for interviews, speeches and podcasts (or live and isolated vocals for singing). Untick anything that looks wrong.</p>
+      <div class="sources" id="tr-sources"></div>
+      <button class="linkbtn" id="tr-sources-more" type="button" hidden></button>
+      <div class="row" id="tr-add" hidden data-deep>
+        <input type="text" id="tr-link" class="grow" placeholder="Paste a YouTube link (video or playlist) to add a source" aria-label="Link to add">
+        <button class="btn" id="tr-link-add">Add</button>
+        <button class="btn" id="tr-file-add">Add recordings…</button>
+        <input type="file" id="tr-file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.opus" multiple hidden>
+      </div>
+      <div class="row" id="tr-auto-row" hidden>
+        <button class="btn primary" id="tr-auto">Do it all for me</button>
+        <span class="meta">Prepares the ticked sources (and more if there isn't 10 min of voice yet), confirms the main voice, trains (~40 min) and adds it to your voices. You can still step in at any point.</span>
+      </div>
+      <div class="row" id="tr-prepare-row" hidden data-deep>
+        <button class="btn" id="tr-prepare">Download &amp; prepare</button>
+        <span class="meta" id="tr-prepare-note"></span>
+      </div>
+      <div id="tr-prep-progress" hidden>
+        <div class="row spread"><span id="tr-prep-label" class="meta"></span><span class="row"><span class="mono meta" id="tr-prep-pct"></span><button class="linkbtn" id="tr-prep-cancel">Cancel</button></span></div>
+        <div class="bar"><i id="tr-prep-bar"></i></div>
+      </div>
+    </section>
+
+    <section class="panel" id="tr-ref" hidden>
+      <h2>2 · Is this the right voice?</h2>
+      <p class="meta">The voice heard most across your sources. Every phrase is compared with it, so other people (interviewers, the crowd) get left out.</p>
+      <div class="ref" id="tr-ref-main"></div>
+      <div id="tr-speakers"></div>
+    </section>
+
+    <section class="panel" id="tr-samples" hidden>
+      <div class="row spread"><h2>3 · Training samples</h2>
+        <div class="seg" id="tr-filter" role="group" aria-label="Show" data-deep>
+          <button type="button" data-v="kept">Kept</button><button type="button" data-v="out">Left out</button><button type="button" data-v="all">All</button>
+        </div>
+      </div>
+      <div class="tr-meter-row">
+        <div class="tr-meter-box">
+          <div class="row spread"><b id="tr-minutes"></b><span class="meta" id="tr-target"></span></div>
+          <div class="meter"><i id="tr-meter"></i><span class="target" id="tr-meter-target"></span></div>
+        </div>
+        <p class="meta" id="tr-leftout" data-deep></p>
+      </div>
+      <div class="samples" id="tr-list" data-deep></div>
+      <p class="meta">Drop recordings anywhere on this page to add them as a source, then press Download &amp; prepare.</p>
+    </section>
+
+    <section class="tr-train" id="tr-train" hidden>
+      <div class="panel">
+        <h2>4 · Train</h2>
+        <div class="fields">
+          <label class="field">Voice name<input type="text" id="tr-name" autocomplete="off"><small>"-uc" marks voices trained in UnderCover</small></label>
+          <label class="field" data-deep>Training length<select id="tr-length">
+            <option value="auto">Auto (~45 min with preparation; stops early when it stops improving)</option>
+            <option value="quick">Quick test (~5 min)</option>
+            <option value="long">Long (~80 min)</option></select></label>
+          <label class="field" data-deep>Sample rate<select id="tr-sr">
+            <option value="40000">40 kHz (recommended)</option><option value="48000">48 kHz</option><option value="32000">32 kHz</option></select>
+            <small>Matches the RVC v2 base models (downloaded once, ~215 MB)</small></label>
+          <div class="field" data-deep><span>Starting point</span><span class="meta">RVC v2 base (official)</span></div>
+        </div>
+        <p class="meta">Covers you start while a voice trains are made right away; training waits for them. Pause any time and resume later.</p>
+        <div class="row"><button class="btn primary big" id="tr-start">Start training</button><button class="linkbtn" id="tr-tonight" type="button">Train tonight</button><span class="meta" id="tr-start-note"></span></div>
+        <p class="meta" id="tr-queued" role="status" hidden><b>Queued for tonight</b> <span id="tr-queued-say"></span> <button class="linkbtn" id="tr-unqueue" type="button">Remove</button></p>
+      </div>
+      <div class="panel" id="tr-run" hidden>
+        <div class="row spread"><h2 id="tr-run-h">Training…</h2><div class="row"><button class="btn" id="tr-pause">Pause</button><button class="btn" id="tr-stop">Stop &amp; keep best</button></div></div>
+        <div class="bar"><i id="tr-bar"></i></div>
+        <div class="stats">
+          <div class="stat" data-deep><small>Epoch</small><b id="tr-epoch">0</b></div>
+          <div class="stat"><small>Time left</small><b id="tr-eta">—</b></div>
+          <div class="stat" data-deep><small>Speed</small><b id="tr-speed">—</b></div>
+          <div class="stat" data-deep><small>Data</small><b id="tr-data">—</b></div>
+        </div>
+        <svg class="chart" id="tr-chart" data-deep viewBox="0 0 400 150" preserveAspectRatio="none" role="img" aria-label="Loss chart"></svg>
+        <div class="legend" data-deep><span><i style="background:var(--accent)"></i>mel loss (training)</span><span><i style="background:var(--wave-alt)"></i>held-out samples</span><span>lower = closer to the real voice</span></div>
+      </div>
+    </section>
+
+    <section class="panel" id="tr-listen" hidden>
+      <div class="row spread"><h2>Listen as it learns</h2><span class="meta">A held-out phrase rebuilt by each save, next to the real voice</span></div>
+      <div class="checks" id="tr-checks"></div>
+    </section>
+
+    <section class="panel" id="tr-done" hidden></section>
+    </div>
+  </div>
+
+  <div class="view" id="view-library" hidden>
+    <div class="modhead"><div class="modmark"><svg class="ico" aria-hidden="true"><use href="#g-safehouse"/></svg></div>
+      <div><h1>SafeHouse</h1><p>Everything you keep, room by room.</p></div></div>
+    <div class="rooms" role="tablist" aria-label="Rooms">
+      <button class="room" role="tab" type="button" data-room="library" aria-selected="true"><svg class="ico" aria-hidden="true"><use href="#r-library"/></svg>Library</button>
+      <button class="room" role="tab" type="button" data-room="running" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#r-running"/></svg>Running <small id="room-n-running"></small><i class="pip" id="room-pip-running" hidden title="The overnight queue is set to run"></i></button>
+      <button class="room" role="tab" type="button" data-room="storage" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#r-storage"/></svg>Storage <small id="room-n-storage"></small></button>
+      <button class="room" role="tab" type="button" data-room="addons" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#r-addons"/></svg>Add-ons <small id="room-n-addons"></small></button>
+      <button class="room" role="tab" type="button" data-room="system" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#r-system"/></svg>System</button>
+      <button class="room" role="tab" type="button" data-room="settings" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#r-settings"/></svg>Settings</button>
+    </div>
+    <div class="sh-room" id="room-library">
+    <div class="lib-filters">
+    <div class="tabs small" id="lib-kfilter" role="group" aria-label="Kept or recent">
+      <button class="tab" type="button" data-v="kept" aria-pressed="true">Kept <b id="lib-n-kept"></b></button>
+      <button class="tab" type="button" data-v="recent" aria-pressed="false">Recent <b id="lib-n-recent"></b></button></div>
+    <div class="cats" id="lib-cats" role="group" aria-label="Show"></div>
+    </div>
+    <div class="lib-tools">
+      <input type="search" id="lib-q" autocomplete="off" aria-label="Search the library">
+      <button class="btn" type="button" id="lib-import" title="A voice exported from UnderCover as one file">Import a voice pack…</button>
+      <input type="file" id="lib-import-file" accept=".ucvoice" hidden>
+      <select id="lib-sort" aria-label="Sort" data-deep></select>
+      <select id="lib-filter" aria-label="Filter" hidden data-deep></select>
+    </div>
+    <section class="lib">
+      <div class="panel items" id="lib-list" aria-label="Items"></div>
+      <aside class="panel detail" id="lib-detail" aria-live="polite"></aside>
+    </section>
+    </div>
+
+    <div class="sh-room" id="room-storage" hidden>
+    <div class="roomhead"><h3>Storage</h3><p>What UnderCover keeps, where it lives, and what can go.</p></div>
+    <section class="panel">
+      <div class="lib-storage">
+        <div class="lib-storage-main">
+          <div class="stack" id="st-stack" role="img" aria-label="Storage by group" data-deep></div>
+          <div class="legend" id="st-legend" data-deep></div>
+          <div data-deep><div class="stack thin" id="lib-stack" role="img" aria-label="Storage by type"></div>
+            <div class="legend" id="lib-legend"></div></div>
+        </div>
+        <div class="lib-total"><b id="lib-total">…</b><span class="meta" id="lib-free"></span></div>
+      </div>
+    </section>
+    <!-- two groups (consult 5): each feature is one row with what it's for and its number, until opened; one row open at a time -->
+    <section class="panel grp" id="st-make"><h3 class="grp-h">Make room</h3>
+      <button class="frow" id="lib-clean-btn" type="button" data-open="lib-clean" aria-expanded="false" data-pc data-find="clean, clean up, delete, remove, free space, space, disk, stems, previews, cache, junk"><b>Clean up</b><span class="what">stems, previews, old working files</span><span class="num" id="st-n-clean"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="lib-clean" hidden>
+        <p class="meta">Frees space without touching your covers, songs or voices (unless you tick those).</p>
+        <div class="clean" id="lib-clean-list"></div>
+        <div class="row"><button class="btn primary" id="lib-clean-go">Free space</button><button class="linkbtn" id="lib-clean-close">Close</button>
+          <span class="meta">Can't be undone; anything here is made again when it's needed.</span></div>
+      </div>
+      <button class="frow" type="button" data-open="smaller" aria-expanded="false" data-find="smaller, shrink, compress, space, disk, size, delete"><b>Make it smaller</b><span class="what">voices and projects, checked to sound the same</span><span class="num" id="sm-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="smaller" hidden><div class="vt-body" id="sm-body"></div></div>
+      <button class="frow" type="button" data-open="aside" aria-expanded="false" data-find="set aside, moved, missing voices, restore, put back"><b>Set aside</b><span class="what" id="as-what">voices UnderCover moved out of the way</span><span class="num" id="as-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="aside" hidden><div class="vt-body" id="as-body"></div></div>
+    </section>
+    <section class="panel grp" id="st-keep"><h3 class="grp-h">Keep it safe</h3>
+      <button class="frow" type="button" data-open="vault" aria-expanded="false" data-find="backup, back up, vault, copy, safe, another drive, external drive, restore, files"><b>Vault</b><span class="what">a copy of what can't be downloaded again, on another drive</span><span class="num" id="vt-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="vault" hidden><div class="vt-body" id="vt-body"><p class="meta">Loading…</p></div></div>
+      <button class="frow" type="button" data-open="st-places-wrap" aria-expanded="false" data-find="files, folder, folders, where are my files, location, move, drive, storage, path, space"><b>Where your files live</b><span class="what">UnderCover's folders, and where to move them</span><span class="num" id="st-drive"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="st-places-wrap" hidden><div class="places" id="st-places"></div><p class="meta">Logs and settings stay with the app.</p></div>
+    </section>
+    </div>
+
+    <div class="sh-room" id="room-running" hidden>
+    <div class="roomhead"><h3>Running</h3><p>What runs now, what waits for tonight, and what just finished.</p></div>
+    <div class="rn-now-box" id="rn-now"></div>
+    <section class="panel rn-sec">
+      <div class="rn-lbl"><b>Tonight</b><small id="rn-total"></small>
+        <span class="end" id="rn-when"><span class="at-ctl"><button class="btn" id="rn-at" type="button" aria-pressed="false">Starts at</button><input type="time" id="rn-at-time" value="23:00" aria-label="Start time"></span><button class="linkbtn" id="rn-go" type="button" aria-pressed="false">Start now</button>
+          <button class="linkbtn" id="rn-stop" type="button" hidden>Don't start more</button></span></div>
+      <div class="rn-list" id="rn-list"></div>
+      <div class="rn-opts" id="rn-opts">
+        <label class="toggle"><input type="checkbox" id="rn-finish"><span>Finish by <input type="time" id="rn-finish-time" value="07:00" aria-label="Finish by"><br><span class="meta">A job that wouldn't finish in time waits for the next night.</span></span></label>
+        <label class="toggle"><input type="checkbox" id="rn-awake"><span>Keep the PC awake<br><span class="meta">Only while voice work runs.</span></span></label>
+      </div>
+      <div class="rn-more"><button class="linkbtn" type="button" data-qadd="improve">Add a voice to improve</button><button class="linkbtn" type="button" data-qadd="new">Train a new voice</button></div>
+    </section>
+    <section class="panel rn-sec">
+      <div class="rn-lbl"><b>Recent</b><small>The last five finished, and how they ended.</small></div>
+      <div class="rn-list" id="rn-recent"></div>
+    </section>
+    <section class="panel" id="q-report" hidden>
+      <div class="row spread"><div><h2>While you were out</h2><p class="meta" id="q-report-when"></p></div><button class="linkbtn" id="q-dismiss" type="button">Dismiss</button></div>
+      <div class="qreport" id="q-report-list"></div>
+    </section>
+    <section class="panel" id="q-panel" data-deep>
+      <div class="row spread">
+        <div><h2>Add to tonight <span class="deepmark"><svg class="ico" aria-hidden="true"><use href="#g-deep"/></svg>Deep Cover</span></h2><p class="meta">The pickers, and each job's steps. Start, Finish by and Keep the PC awake are in Tonight above.</p></div>
+      </div>
+      <div class="qpick">
+        <div class="seg" id="q-mode" role="tablist" aria-label="Add to the queue">
+          <button type="button" data-v="improve" aria-pressed="true">Improve my voices</button>
+          <button type="button" data-v="new" aria-pressed="false">New voices</button>
+          <button type="button" data-v="cadence" aria-pressed="false">Cadence</button>
+        </div>
+        <div id="q-improve">
+          <p class="meta">More singing (their album tracks first) or more speech, every clip checked again, a fresh training. The new voice waits beside the old one: you hear both, blind, and keep the one you like.</p>
+          <div class="vpick" id="q-cands"></div>
+          <div class="row spread"><span class="meta" id="q-sel-sum">Tick the voices to improve.</span><button class="btn primary" id="q-add-sel" type="button" disabled>Add to the queue</button></div>
+          <details class="qother" id="q-other" hidden data-deep><summary class="meta">Voices that can't be improved</summary><p class="meta" id="q-cands-off"></p></details>
+        </div>
+        <div id="q-cadence" hidden>
+          <p class="meta">Teaches a voice how the person talks (their pace and pauses), for SpeakEasy. It transcribes their clips, measures
+            how they speak and picks the clip that reads most like them: minutes, not hours. The new reading waits for your ear: you hear both and keep the one you like.</p>
+          <div class="vpick" id="q-cad-cands"></div>
+          <div class="row spread"><span class="meta" id="q-cad-sum">Tick the voices.</span><button class="btn primary" id="q-cad-add" type="button" disabled>Add to the queue</button></div>
+        </div>
+        <div id="q-new" hidden>
+          <div class="search"><input id="q-name" type="search" autocomplete="off" placeholder="Type a singer or a person, e.g. Adele" aria-label="Person or artist"></div>
+          <div class="qsugg" id="q-sugg" aria-live="polite"></div>
+        </div>
+      </div>
+      <div class="qlist" id="q-list"></div>
+    </section>
+    </div>
+
+    <div class="sh-room" id="room-system" hidden>
+    <div class="roomhead"><h3>System</h3><p>The machine UnderCover runs on, and the parts it loaded.</p></div>
+    <div class="alert" id="sys-alert" hidden><div><b>No graphics card available</b><p id="sys-alert-p"></p></div>
+      <div class="alert-btns"><button class="btn" type="button" data-restart data-pc>Restart UnderCover</button></div></div>
+    <div class="rn-list">
+      <div class="sys" data-find="gpu, video card, vram, memory, amd, nvidia, radeon, driver"><span><b>Graphics card</b><small id="sys-gpu">Checking…</small></span><span class="dotw now" id="sys-gpu-st">checking</span></div>
+      <div class="sys" data-find="engines, ai, models, warm, loading"><span><b>Models</b><small id="sys-models">Loading…</small></span><span class="dotw now" id="sys-models-st">loading</span></div>
+      <div class="sys" data-find="youtube, yt-dlp, ytdlp, download, downloads failing, update, check for a fix"><span><b>YouTube downloader</b><small>Finds songs and clips. YouTube changes often; an update usually fixes downloads that start failing.</small>
+        <small id="lib-ytdlp-st"></small><span class="kv2" id="lib-ytdlp" data-deep></span>
+        <label class="check" data-deep data-pc><input type="checkbox" id="lib-ytdlp-auto"><span>Update by itself when YouTube starts refusing videos</span></label></span>
+        <button class="btn" id="lib-ytdlp-go" type="button" data-pc>Check for a fix</button></div>
+      <div class="sys" id="sys-about" data-find="version, about, update, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span></span>
+        <button class="linkbtn" id="sys-logs" type="button" data-deep data-pc>Open logs</button></div>
+    </div>
+    <section class="rn-sec" id="sys-news" data-find="changes, changelog, release notes, updates, new">
+      <div class="rn-lbl"><b>What's new</b><small>What each update changed, newest first.</small></div>
+      <div class="rn-list" id="sys-news-list"></div>
+      <button class="linkbtn" id="sys-news-more" type="button" hidden></button>
+    </section>
+    <section class="rn-sec" id="sys-sweep" data-find="doctor, fix, repair, broken, problem, not working, check, diagnostics">
+      <div class="rn-lbl"><b>Sweep</b><small id="sys-doctor-sum">The Doctor checks UnderCover's own parts and fixes the safe things. It never touches your songs, voices, covers or speech.</small></div>
+      <div class="rn-list" id="sys-doctor"></div>
+      <div class="row"><button class="btn" id="sys-doctor-full" type="button">Check everything</button>
+        <button class="linkbtn" id="sys-bundle" type="button" data-pc>Save a diagnostics file…</button><span class="meta" id="sys-doctor-when" data-deep></span></div>
+      <div class="sys-bundle" id="sys-bundle-box" hidden>
+        <p><b>What goes in the file</b> <span class="meta" id="sys-bundle-size"></span></p>
+        <ul class="sys-bundle-list" id="sys-bundle-list"></ul>
+        <p class="meta" id="sys-bundle-note"></p>
+        <p class="meta" id="sys-bundle-kept"></p>
+        <label class="meta"><input type="checkbox" id="sys-bundle-nonames"> Leave names out</label>
+        <div class="row"><a class="btn primary" id="sys-bundle-save" href="/api/doctor/bundle.zip" download>Save it</a>
+          <button class="linkbtn" id="sys-bundle-cancel" type="button">Cancel</button></div>
+      </div>
+    </section>
+    <div class="row sys-btns" data-pc data-find-name="Restart or quit" data-find="restart, quit, stop, close, exit, shut down, start again"><button class="btn" type="button" data-restart>Restart UnderCover</button>
+      <button class="btn danger" id="lib-quit" type="button" title="Stops UnderCover on this PC (started by double-click, it has no window to close)">Quit UnderCover</button>
+      <span class="meta" id="sys-quit-say">Quit stops it on this PC. Start it again from the Start menu.</span></div>
+    </div>
+
+    <div class="sh-room" id="room-settings" hidden>
+    <div class="roomhead"><h3>Settings</h3><p>The few things UnderCover lets you change about itself.</p></div>
+    <!-- Find a setting (findset.js): one box for Settings, System and Add-ons, moved to the top of the open room; every row of the three
+         carries its find-words in data-find (its name and small text count too) -->
+    <div class="sf" id="sh-find-wrap" role="search">
+      <div class="sfield sf-box"><svg class="ico" aria-hidden="true"><use href="#g-search"/></svg><input id="sh-find" type="search" autocomplete="off" spellcheck="false" placeholder="Find a setting" aria-label="Find a setting in SafeHouse"><button class="sf-x" id="sh-find-x" type="button" aria-label="Clear" hidden>×</button></div>
+      <p class="meta sf-n" id="sh-find-n" role="status" hidden></p>
+    </div>
+    <div class="sf-more" id="sh-find-more"></div>
+    <div class="rn-list">
+      <div class="setting" data-find="dark mode, light mode, night, colours, colors, appearance, brightness"><span><b>Look</b><small>Follow Windows, or pick one.</small></span>
+        <span class="seg" id="set-look" role="group" aria-label="Look"><button type="button" data-v="system" aria-pressed="true">Follow Windows</button><button type="button" data-v="dark" aria-pressed="false">Dark</button><button type="button" data-v="light" aria-pressed="false">Light</button></span></div>
+      <div class="setting" data-find="expert, advanced, details, numbers, logs, glasses, pro"><span><b>Deep Cover</b><small>Shows every number, score, setting and log. The glasses in the top bar switch it too.</small></span>
+        <button class="switch" id="set-deep" type="button" role="switch" aria-checked="false" aria-label="Deep Cover"></button></div>
+      <div class="setting" id="set-theme-row" data-deep data-find="colours, colors, fonts, type, skin, import, export, make your own"><span><b>Theme</b><small>A grading of the look and its type. A theme is one file you can share: a friend's comes in through Import.</small></span>
+        <span class="row set-theme-btns"><button class="btn" id="set-theme-make" type="button">Make one…</button><button class="btn" id="set-theme-import" type="button">Import…</button>
+          <a class="linkbtn" id="set-theme-export" href="#" download hidden>Export</a><button class="linkbtn" id="set-theme-remove" type="button" hidden>Remove</button>
+          <input type="file" id="set-theme-file" accept=".uctheme,.zip" hidden></span>
+        <div class="theme-cards" id="set-themes"></div>
+        <div class="theme-maker" id="theme-maker" hidden></div></div>
+      <div class="setting" id="set-tour-row" data-find="tour, tutorial, help, guide, start over, how to, getting started"><span><b>First assignment</b><small>The four-step tour: a first cover, keeping it, SafeHouse, and starting a voice of your own.</small></span>
+        <button class="btn" id="set-tour-replay" type="button">Replay</button></div>
+      <div class="setting" id="set-ear-row" hidden data-find="thumbs, likes, ratings, taste, favourites, favorites, forget thumbs"><span><b>Your ear</b><small id="set-ear-say"></small></span>
+        <button class="linkbtn quiet" id="set-ear-forget" type="button" data-pc hidden>Forget my thumbs</button>
+        <div class="ear-deep" id="set-ear-deep" data-deep></div></div>
+      <!-- Your phone (1.2.1, one link): the look chat's hooks are #phone-step, #phone-asks, #phone-pairing, #phone-devices,
+           #phone-link and the footer's link buttons; app/phone_api.state() is what it shows -->
+      <div class="setting" id="set-phone-row" data-pc data-find="away from home, away, remote, outside, mobile, android, iphone, tailscale, phone link, qr, pair, connect, link"><span><b>Your phone</b><small id="set-phone-say">Use UnderCover from your phone, at home or away. One link works for both.</small></span>
+        <button class="btn" id="phone-setup" type="button">Set up</button></div>
+      <div class="phone-box" id="phone-box" hidden data-pc data-find-with="set-phone-row">
+        <p class="meta" id="phone-step" hidden></p>
+        <div class="row" id="phone-shared" hidden><button class="btn" id="phone-reaccount" type="button">Sign in with another account</button>
+          <button class="btn" id="phone-recheck" type="button">Check again</button></div>
+        <p class="meta" id="phone-private-note" hidden>Devices on your tailnet can reach programs on this PC while Private is on.</p>
+        <div class="row"><a class="btn" id="phone-signin" target="_blank" rel="noopener noreferrer" hidden>Sign in on this PC</a>
+          <button class="linkbtn" id="phone-signin-phone" type="button" hidden>Sign in on my phone instead</button></div>
+        <div class="phone-qr" id="phone-signin-qr" hidden></div>
+        <p class="meta" id="phone-account" hidden></p>
+        <div class="row"><a class="btn" id="phone-approve" target="_blank" rel="noopener noreferrer" hidden>Approve</a></div>
+        <p class="meta" id="phone-ct" data-deep hidden>Approving lists this PC's link name (a random uc-… name, nothing about you) in the public certificate logs every HTTPS site appears in.</p>
+        <div class="rn-list" id="phone-asks"></div>
+        <div class="row" id="phone-ready" hidden><button class="btn" id="phone-pair" type="button">Connect a phone</button></div>
+        <div class="phone-pairing" id="phone-pairing" hidden>
+          <div class="phone-qr" id="phone-qr"></div>
+          <p id="phone-point">Point your phone's camera at this.</p>
+          <p id="phone-typed" hidden>On the phone, open <b class="mono" id="phone-url"></b> and type <b class="mono" id="phone-code"></b>.</p>
+          <p class="meta"><span id="phone-left"></span> · <button class="linkbtn" id="phone-short" type="button">Type a code instead</button> · <button class="linkbtn" id="phone-pair-x" type="button">Cancel</button></p>
+          <p class="meta" id="phone-wrong" hidden></p>
+        </div>
+        <div class="rn-list" id="phone-devices"></div>
+        <p class="meta" id="phone-link" hidden></p>
+        <div class="rn-list" id="phone-checks"></div>
+        <div class="setting" data-deep id="set-away-private-row" data-find="tailscale, vpn, private, serve, tailnet"><span><b>Private: my phone runs Tailscale</b><small>Only devices signed in to your Tailscale reach UnderCover, and nothing is on the public internet. The phone needs the Tailscale app, signed in to the same account. Off: a public link that only your connected phones can use, with nothing to install.</small></span>
+          <button class="switch" id="set-away-private" type="button" role="switch" aria-checked="false" aria-label="Private: my phone runs Tailscale"></button></div>
+        <p class="meta phone-foot"><button class="linkbtn" id="phone-off" type="button">Turn off the phone link</button><span id="phone-all-wrap" hidden> · <button class="linkbtn" id="phone-all" type="button">Remove all phones</button></span><span data-deep> · <button class="linkbtn" id="away-forget" type="button">Forget this PC's Tailscale sign-in</button></span></p>
+      </div>
+      <div class="setting" data-phone data-find="away from home, away, remote, outside, mobile, android, iphone, tailscale, phone link, qr, pair, connect, link"><span><b>Your phone</b><small id="set-phone-me">This phone is connected. Phones are added and removed on the PC.</small></span></div>
+    </div>
+    </div>
+
+    <div class="sh-room" id="room-addons" hidden>
+    <div class="roomhead"><h3>Add-ons</h3>
+      <p>The parts UnderCover is built from. <b>Included</b> ones come with it. <b>Optional</b> ones have their own licence, so
+        they're never installed unless you choose to add them. Everything keeps working without them.</p></div>
+    <div class="filters" id="ad-filters" role="group" aria-label="Show"></div>
+    <div class="addons" id="ad-list"></div>
+    </div>
+  </div>
+
+  <div class="view" id="view-speakeasy" hidden>
+    <div class="modhead"><div class="modmark"><svg class="ico" aria-hidden="true"><use href="#g-speakeasy"/></svg></div>
+      <div><h1>SpeakEasy</h1><p>Type it, and hear it in any of your voices.</p></div></div>
+
+    <div class="se-grid">
+      <section class="panel">
+        <div class="row spread"><h2>1 · What should they say?</h2><span class="mono meta" id="se-count">0 words</span></div>
+        <textarea class="se-text" id="se-text" aria-label="Text to speak" placeholder="Type or paste what they should say."></textarea>
+        <div class="row spread"><span class="se-hint">Paste or type as much as you like (a whole chapter is fine), or drop a .txt file.</span><button class="linkbtn" id="se-clear" type="button">Clear</button></div>
+        <details class="se-tags-hint" id="se-tags-hint"><summary>Directions</summary>
+          <p class="meta">Put one in square brackets where it belongs. It's followed, never read out.</p>
+          <ul class="meta">
+            <li><code>[pause]</code> or <code>[pause 2s]</code>: a silence right there</li>
+            <li><code>[louder]</code> or <code>[softer]</code>: that sentence a step louder or softer</li>
+            <li><code>[higher]</code> or <code>[lower]</code>: that sentence a step higher or lower</li>
+          </ul>
+          <p class="meta" data-deep>A pause up to 5 s; louder or softer 4 dB; higher or lower 2 semitones, kept in the voice's range; one step each, no stacking. A tag it doesn't know is read as nothing and named under the result; so are the speech engine's own ([laugh], [sigh], [whispering] ...), which aren't used yet. Pace isn't a direction: a stretched reading sounds slurred.</p>
+          <button class="linkbtn" id="se-tags-hide" type="button">Hide this</button>
+        </details>
+      </section>
+
+      <section class="panel">
+        <div class="row spread"><h2>2 · Who says it?</h2><span class="meta" id="se-vcount"></span></div>
+        <input class="se-search" id="se-q" type="search" autocomplete="off" placeholder="Search your voices" aria-label="Search voices">
+        <div class="se-vlist" id="se-voices" role="listbox" aria-label="Voices"><p class="meta">Loading…</p></div>
+        <div class="se-newv">
+          <div class="row spread"><b>Someone who isn't here?</b><span class="meta">DoubleAgent builds the voice</span></div>
+          <div class="row"><input id="se-newname" placeholder="Peter Griffin" aria-label="Person's name"><button class="btn" id="se-newgo" type="button">New voice</button>
+            <button class="linkbtn" id="se-newnight" type="button">Tonight</button></div>
+          <p class="meta" id="se-newnote">DoubleAgent finds clips of them, trains the voice and learns how they talk<span id="se-new-eta-wrap" hidden>, about <span id="se-new-eta"></span></span>.
+            It then appears here and in FrontMan. <button class="linkbtn" id="se-newsteps" type="button">Step by step in DoubleAgent</button></p>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <h2>3 · How</h2>
+      <div class="se-opts">
+        <div class="se-field" data-deep><label id="se-pace-lab">Pause between sentences</label>
+          <div class="seg" id="se-pace" role="group" aria-labelledby="se-pace-lab">
+            <button type="button" data-p="faster" aria-pressed="false">Shorter</button>
+            <button type="button" data-p="natural" aria-pressed="true">Natural</button>
+            <button type="button" data-p="slower" aria-pressed="false">Longer</button></div>
+          <p id="se-pace-note">Natural is the person's own pauses. Shorter and Longer change only the gap between sentences (a Reader voice also reads a little faster or slower). Nothing is stretched afterwards.</p>
+          <p class="meta" id="se-pace-deep" data-deep></p></div>
+        <div class="se-field" id="se-reader-field" data-deep><label for="se-reader">Reader <output id="se-reader-out">auto</output></label>
+          <select class="se-search" id="se-reader"></select>
+          <p>The built-in reader that speaks first; your voice model then makes it sound like the person. Auto picks the closest.</p></div>
+        <div class="se-field" data-deep><label for="se-nudge">Pitch <output id="se-nudge-out">auto</output></label>
+          <input type="range" id="se-nudge" min="-6" max="6" step="0.5" value="0">
+          <p id="se-pitch-note">Set from the voice's speaking pitch; nudge it if they sound too high or low.</p></div>
+        <div class="se-field" id="se-cad-field"><label class="se-toggle"><input type="checkbox" id="se-cad" aria-label="Speak the way they really do"><span id="se-cad-say">Speak the way they really do</span></label>
+          <p id="se-cad-note">Their own pace and pauses, learned from their clips.</p>
+          <p class="meta" id="se-cad-deep" data-deep></p>
+          <p class="meta" id="se-engine-deep" data-deep hidden></p></div>
+      </div>
+    </section>
+
+    <div class="se-go">
+      <div><span id="se-summary">Pick a voice and type something.</span></div>
+      <button class="convert" id="se-generate" type="button" disabled>Generate</button>
+    </div>
+
+    <section class="panel" id="se-now" hidden>
+      <div class="row spread"><h2>Now speaking</h2><span class="row"><span class="mono meta" id="se-progress"></span><button class="linkbtn" id="se-stop" type="button">Stop</button></span></div>
+      <div class="player">
+        <button class="play" id="se-play" type="button" aria-label="Play">▶</button>
+        <div>
+          <div class="se-track" id="se-track" role="slider" tabindex="0" aria-label="Played, ready and still being made"><i class="played"></i><i class="ready"></i><i class="making"></i></div>
+          <div class="se-ttime"><span id="se-time">0:00</span><span id="se-left"></span></div>
+        </div>
+      </div>
+      <div class="se-reading" id="se-reading"></div>
+      <div class="ear" id="se-ear" hidden></div>
+      <div class="row"><a class="btn" id="se-wav" aria-disabled="true" data-deep>Download FLAC</a><a class="btn" id="se-mp3" aria-disabled="true">Download MP3</a><button class="btn" id="se-keep" type="button" aria-pressed="false" data-kept="false" hidden>Send to SafeHouse</button><span class="meta" id="se-dl-note">downloads unlock when the last sentence is made</span></div>
+    </section>
+
+    <section class="panel">
+      <div class="row spread"><h2>Recent</h2><button class="linkbtn" id="se-all" type="button">Show all in SafeHouse</button></div>
+      <div class="se-recent" id="se-recent"><p class="meta">Loading…</p></div>
+      <p class="meta" id="se-recent-note">The latest 15 stay here; older ones roll off unless sent to SafeHouse.</p>
+    </section>
+  </div>
+</div>
+
+<div class="scrim" id="q-scrim" hidden></div>
+<aside class="drawer" id="q-drawer" hidden role="dialog" aria-modal="true" aria-labelledby="qd-h">
+  <div class="row spread"><h2 id="qd-h">Running</h2><button class="linkbtn" id="qd-close" type="button">Close</button></div>
+  <div class="glance" id="qd-glance"></div>
+  <button class="btn" type="button" id="qd-open">Open in SafeHouse</button>
+</aside>
+
+<script src="app.js"></script>
+<script src="jobs.js"></script>
+<script src="phonealerts.js"></script>
+<script src="train.js"></script>
+<script src="oneshot.js"></script>
+<script src="library.js"></script>
+<script src="rooms.js"></script>
+<script src="findset.js"></script>
+<script src="vault.js"></script>
+<script src="smaller.js"></script>
+<script src="aside.js"></script>
+<script src="themes.js"></script>
+<script src="work.js"></script>
+<script src="lowprofile.js"></script>
+<script src="firstrun.js"></script>
+<script src="doubleagent.js"></script>
+<script src="speakeasy.js"></script>
+<script src="ear.js"></script>
+<script src="shell.js"></script>
+<script src="whatsnew.js"></script>
+<script src="winamp.js"></script>
+<script src="shape.js"></script>
+</body>
+</html>

@@ -39,6 +39,8 @@ from .pipeline import ENGINE, cancel_presep as _cancel_presep, history_items
 from .songs import register_song, song_meta
 
 UCFG = CONFIG["ui"]
+COVER_STEPS = {"separating": "Separate the voice from the music", "converting": "Sing it in the new voice",
+               "mixing": "Mix the cover"}   # a cover's steps on the job sheet, in order
 
 
 def handle(h, method: str, p: str) -> bool:
@@ -189,15 +191,19 @@ def _start_cover(h, body: dict):
         est = estimate(song, opts)
         clock = Countdown(est)
         t0 = time.perf_counter()
+        job.plan_steps([{"key": k, "label": COVER_STEPS[k], "est_s": est.get(k)} for k in COVER_STEPS])   # (the job sheet)
 
         def progress(stage, frac, msg):
             if job.cancel:
                 raise Cancelled()
             if stage == "done":
                 return
+            if stage in COVER_STEPS:
+                job.step(stage)
             left = clock.left(stage, frac)
             job.push(stage=stage, frac=round(frac, 3), message=msg, elapsed=round(time.perf_counter() - t0, 1),
-                     **({"stage_left": left[0], "total_left": left[1]} if left else {}))
+                     **({"stage_left": left[0], "total_left": left[1]} if left else {}),
+                     **({"step_frac": round(frac, 3)} if stage in COVER_STEPS else {}))
 
         job.push(stage="queued", frac=0, message="Starting", estimate=est, elapsed=0)
         res = ENGINE.make_cover(song, opts, progress=progress, title=meta["title"])

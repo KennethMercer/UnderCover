@@ -88,10 +88,14 @@ class Symmetric {
 }
 
 async function dh(priv, pub) {
+  let out;
   try {
     const p = await subtle.importKey("raw", pub, { name: "X25519" }, false, []);
-    return new Uint8Array(await subtle.deriveBits({ name: "X25519", public: p }, priv, 256));
-  } catch { throw new NoiseError("a bad public key"); }   // includes the all-zero secret of a low-order point
+    out = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: p }, priv, 256));
+  } catch { throw new NoiseError("a bad public key"); }   // Chromium and Deno refuse a low-order point here
+  // not every browser does: an all-zero secret means a low-order point, refused here whatever the engine did
+  if (out.every(b => b === 0)) throw new NoiseError("a bad public key");
+  return out;
 }
 
 // A new key pair: the device's static key (non-extractable, kept in IndexedDB by the shell) or an ephemeral one.

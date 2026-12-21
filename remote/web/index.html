@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; font-src 'self' data:; connect-src 'self' wss://undercover.catcave.gg https://trufuzbpuagdbhcnuqnr.supabase.co; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>UnderCover</title>
 <meta name="description" content="UnderCover makes covers and speech in the voices you choose, right on your PC. It's free software for Windows.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="site.css">
 <script src="site.js" defer></script>
+<script type="module" src="remote.js"></script>
 </head>
 <body>
 <header class="top">
@@ -18,6 +19,32 @@
 </header>
 
 <main>
+<p class="note offsite" id="offsite" hidden>UnderCover Remote works only at <a href="https://undercover.catcave.gg/">undercover.catcave.gg</a>. Open it there to reach your PC.</p>
+
+<section id="app" class="app" hidden aria-label="UnderCover Remote">
+  <p class="note" id="auth-error" hidden></p>
+  <div id="linking" class="panel linking" hidden>
+    <h2>A link from your PC</h2>
+    <p id="linking-what"></p>
+    <p class="small">You'll sign in with Discord so the PC can confirm it's you. The link can be used once and expires shortly.</p>
+    <div class="go"><button class="btn primary" id="link-go" type="button">Continue</button><button class="btn" id="link-cancel" type="button">Not now</button></div>
+  </div>
+  <div id="signed-out" hidden>
+    <h2>UnderCover Remote</h2>
+    <p>Use your UnderCover from anywhere, or one a friend has shared with you. Everything between you and the PC is end-to-end encrypted.</p>
+    <div class="go"><button class="btn primary" id="sign-in" type="button">Sign in with Discord</button></div>
+  </div>
+  <div id="signed-in" hidden>
+    <h2>Your PCs</h2>
+    <ul class="pcs" id="pcs"></ul>
+    <div id="no-pcs" class="panel" hidden>
+      <p><b>No PCs on this browser yet.</b> On your PC, open UnderCover, go to SafeHouse, then Settings. Under UnderCover Remote, choose <b>Link to Discord</b>. If a friend shared theirs, open the link they sent you.</p>
+      <p class="small">Don't have UnderCover yet? <a href="#install">Install it</a> on a Windows PC with a graphics card.</p>
+    </div>
+    <p class="small account">Signed in as <span id="who"></span>. <button class="linkish" id="sign-out" type="button">Sign out</button> · <button class="linkish" id="forget-browser" type="button">Forget this browser</button></p>
+  </div>
+</section>
+
 <section class="hero">
   <h1>Make covers and speech in the voices you choose, right on your own PC.</h1>
   <p class="lead">Everything runs on your computer, powered by your graphics card. No account is required, and what you make stays on your machine. UnderCover is free software for Windows.</p>
@@ -96,5 +123,24 @@
 </main>
 
 <footer><p>Use only voices you have the right to use, and disclose that a recording is synthetic when you share it.</p></footer>
+<div id="pc" class="pc-view" hidden>
+  <div class="pc-bar" id="pc-bar" data-state="busy">
+    <button class="btn" id="pc-back" type="button">&larr; Your PCs</button>
+    <b id="pc-name"></b>
+    <span class="pc-state" id="pc-state" role="status"></span>
+    <button class="btn" id="pc-retry" type="button" hidden>Try again</button>
+  </div>
+  <div class="pc-link" id="pc-link" hidden>
+    <span>The PC's page wants to open a link to <b id="pc-link-host"></b>.</span>
+    <a class="btn" id="pc-link-go" href="#" target="_blank" rel="noopener noreferrer">Open it</a>
+    <button class="btn" id="pc-link-no" type="button">No</button>
+  </div>
+  <div class="pc-gone" id="pc-gone" role="status">
+    <h2>Not connected</h2>
+    <p id="pc-gone-why"></p>
+    <div class="go"><button class="btn primary" id="pc-gone-retry" type="button">Try again</button><button class="btn" id="pc-gone-back" type="button">Your PCs</button></div>
+  </div>
+  <div class="pc-frame" id="pc-frame"></div>
+</div>
 </body>
 </html>
