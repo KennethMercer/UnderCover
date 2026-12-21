@@ -970,7 +970,11 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   every change, so a site it took off can't be handed back. A proof of who someone is has `typ` `uc-enrol`; neither
   passes as the other. Link and Add a device links lead to the list's first site, or to the owner's pick from it
   (`POST /api/remote/site`, at the PC only; the card shows the pick when there is more than one site). With no list
-  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log.
+  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log. So the
+  relay's signing key also says where links lead, and a kept list is only ever its key's: it is stored with the kid
+  that signed it and the relay it was asked of, and is dropped (with its number) when the profile no longer pins that
+  kid or names that relay, at Unlink, and with another host. Addresses are taken in one written form (`remote._address`:
+  a host name in lower case, no default port, no last slash), and a list's sites must be written that way already.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
   called, or that it must enrol; a known device answers READY, and it is vouched for, listed and marked as used on
