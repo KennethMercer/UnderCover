@@ -99,8 +99,11 @@ def _drop_work():
     are asked to stop. What they finished stays on the PC, the owner's to keep or delete."""
     gone = jobs.drop_strays()
     if gone:
-        doctor_log(f"Remote: {len(gone)} job{'s' if len(gone) != 1 else ''} of someone no longer on this PC "
-                   f"{'were' if len(gone) != 1 else 'was'} stopped ({', '.join(gone)}).")
+        try:   # (it runs after the route has answered: a log that can't be written must not follow that answer with an error)
+            doctor_log(f"Remote: {len(gone)} job{'s' if len(gone) != 1 else ''} of someone no longer on this PC "
+                       f"{'were' if len(gone) != 1 else 'was'} stopped ({', '.join(gone)}).")
+        except Exception:   # noqa: BLE001 - the jobs were asked; only the line about it is lost
+            pass
 
 
 def handle(h, method: str, p: str) -> bool:

@@ -343,6 +343,12 @@ the guest's own name. By id a thing is found only among a guest's own (`guest_ap
 `speak.speech_for`, `songs.song_for`); the owner's, another guest's and one that never was answer alike. What
 `job`, `cover_for` and `song_to_use` return is for acting on and is never sent.
 
+The sentence a guest's job carries is decided the same way (`guest_api._said`). Ended: ours for how it ended (`ENDS`),
+and the end wins over a wait it ended in; of the engine's own sentences only those in `SAID` go out, word for word,
+since a job that ends itself calls its sentence plain even when it names a folder, a drive or the graphics card.
+Waiting: ours (`WAITS`). Running: the engine's, unless it names something of the PC's (a path in any shape, one of
+its folders by name), then "Working…".
+
 A removed guest's work stops: after every Remote route that writes (a person removed, a device removed with everyone
 it invited, the PC unlinked, and any way added later), `remote_api._drop_work` (in `handle`, after Remote's lock is
 let go: the order is a list's lock, then Remote's, never the other way) asks every job made for someone who is no

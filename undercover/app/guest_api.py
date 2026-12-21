@@ -2,6 +2,7 @@
 core/guest.py describes, made from the three stores a guest's things live in. Their views: each built for a guest from
 a list of the keys it has, never the owner's answer with keys taken out, so a key added for the owner tomorrow is not a
 guest's by default."""
+import re
 import time
 
 from pathlib import Path
@@ -80,12 +81,57 @@ def _waiting(d: dict) -> dict:
     return out
 
 
+# how a guest's job ended, in our own words. The engine's last sentence is written for the owner: it may name a folder
+# on the PC, a drive, the graphics card, or a step only the owner can take, and a job that ends itself calls its own
+# sentence one written for people. So a guest reads ENDS, and of the engine's own sentences only those in SAID: ones it
+# writes for people about their own work, word for word. A sentence added to the engine tomorrow is not a guest's
+# until it is added here
+ENDS = {"done": "Done.", "cancelled": "Cancelled.", "paused": "Paused on this PC. It goes on when the PC's owner resumes it.",
+        "error": "That didn't work on this PC. Try again in a while."}
+SAID = frozenset({"That audio file couldn't be read. Try converting it to mp3, wav or flac first.",
+                  "Downloaded the song but couldn't read it as audio."})
+WORKING = "Working…"
+# a path, as text: a backslash, a drive ("C:"), or a folder written the other way ("/home/someone/")
+_PATH = re.compile(r"\\|(?<![A-Za-z0-9])[A-Za-z]:|(?<![\w.:/])[~/][\w.~-]+/")
+
+
+def _pcs(text) -> bool:
+    """Whether a sentence names something of the PC's: a path in any shape, or one of its own folders or the
+    owner's home by name. Anything that isn't a sentence at all counts too."""
+    if not isinstance(text, str) or len(text) > 300 or _PATH.search(text):
+        return True
+    low = text.lower()
+    try:
+        own = [str(v) for v in (config.CONFIG.get("paths") or {}).values()] + [str(Path.home())]
+    except Exception:   # noqa: BLE001 - not knowing the folders: the shapes above still hold
+        own = []
+    return any(len(o) > 3 and o.lower() in low for o in own)
+
+
+def _said(d: dict) -> dict:
+    """A job's snapshot or event with the sentence a guest reads. Ended: ours for how it ended (the end wins over
+    a wait it ended in), or the engine's own when it is one of SAID. Waiting: ours (_waiting). Otherwise the
+    engine's, about the guest's own work as it runs, unless it names something of the PC's."""
+    end = d.get("state") if d.get("state") in ENDS else None
+    if end is None:
+        out = _waiting(d)
+        for k in ("message", "label"):
+            if out.get(k) is not None and _pcs(out[k]):
+                out[k] = WORKING
+        return out
+    out = {k: v for k, v in d.items() if k != "waits_for"}
+    own = next((out[k] for k in ("message", "label") if isinstance(out.get(k), str) and out[k] in SAID), None)
+    for k in [k for k in ("message", "label") if k in out] or ["message"]:
+        out[k] = own if end == "error" and own else ENDS[end]
+    return out
+
+
 def _job(j) -> dict:
     try:
         snap = j.snapshot(log=False)
     except Exception:   # noqa: BLE001 - one odd job mustn't hide the others
         snap = {"id": j.id, "kind": j.kind, "state": j.state, "title": j.title}
-    return _waiting({k: snap[k] for k in JOB_KEYS if k in snap})
+    return _said({k: snap[k] for k in JOB_KEYS if k in snap})
 
 
 def job(mark, job_id):
@@ -113,7 +159,7 @@ EVENT_KEYS = ("at", "stage", "message", "label", "frac", "fraction", "final", "s
 
 def event(ev: dict) -> dict:
     """One event of a guest's own job, as it is sent to them."""
-    return _waiting({k: ev[k] for k in EVENT_KEYS if k in ev})
+    return _said({k: ev[k] for k in EVENT_KEYS if k in ev})
 
 
 # the rows of a guest's lists, key by key: the owner's rows are made by the same functions, and a key added to one of

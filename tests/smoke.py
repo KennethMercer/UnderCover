@@ -22165,6 +22165,47 @@ def u_guest_views():
         assert "OWNER-SECRET" in paused_job.snapshot()["message"] and snap["stage"] == "waiting" and snap["message"] == guest_api.WAITS["Low profile"] and "waits_for" not in snap
         assert "OWNER-SECRET" not in json.dumps([guest_api.event(e) for e in paused_job.events]) + json.dumps(guest_api.job_list(ROBIN)) and "tray" not in json.dumps(guest_api.job_list(ROBIN))
         assert set(guest_api.WAITS) == {"the song", "other work", "Low profile", "YouTube"}
+        # how a job ended: our sentence. The engine's own goes out only when it is one of SAID (about the guest's own work, word
+        # for word); a job that ends itself with a sentence naming a folder, a drive or the card is not believed to be plain
+        from undercover.core import config
+        there = str(Path(config.CONFIG["paths"]["cache_dir"]))   # (read as text only: nothing here opens it)
+        ends = {"a path": f"[WinError 2] The system cannot find the file specified: '{there}\\stems\\x.flac'",
+                "a drive": "Only 1.2 GB free on drive C:. Free some space (Library → Clean up) and try again.",
+                "the card": "OWNER-SECRET graphics card: the driver stopped answering. Restart UnderCover.",
+                "a refusal about someone's thing": "That voice isn't one of yours."}
+        for why, text in ends.items():
+            j = job(ROBIN, title=f"Robin's cover that fails with {why}")
+            j.push(stage="converting", message="Singing")
+            j.finish("error", message=text)
+            assert j.snapshot()["message"] == text and j.events[-1].get("plain") is True   # (the engine calls it plain)
+            snap = next(x for x in guest_api.job_list(ROBIN) if x["id"] == j.id)
+            last = guest_api.event(j.events[-1])
+            assert snap["state"] == "error" and snap["message"] == last["message"] == guest_api.ENDS["error"], (why, snap["message"], last)
+        src = "".join(f.read_text(encoding="utf-8") for f in (ROOT / "undercover").rglob("*.py") if f.parent.name in ("core", "frontman", "speakeasy"))
+        for text in sorted(guest_api.SAID):
+            assert f'"{text}"' in src, f"a sentence let through to guests is no longer one the engine writes: {text}"
+            j = job(ROBIN, title="Robin's cover of a file that isn't audio")
+            j.finish("error", message=text)
+            assert next(x for x in guest_api.job_list(ROBIN) if x["id"] == j.id)["message"] == guest_api.event(j.events[-1])["message"] == text
+            assert guest_api.event({"state": "done", "final": True, "message": text})["message"] == guest_api.ENDS["done"]   # (an error's sentence, on an error only)
+        assert len(guest_api.SAID) == 2 and set(guest_api.ENDS) == {"done", "cancelled", "paused", "error"} and not any(guest_api._pcs(v) for v in [*guest_api.ENDS.values(), *guest_api.SAID, *guest_api.WAITS.values(), guest_api.WORKING])
+        for state in ("done", "cancelled", "paused"):   # the end wins over the wait it ended in
+            j = job(ROBIN, title=f"Robin's cover that is {state}")
+            j.push(stage="waiting", message=held_by)
+            j.finish(state, message=f"Saved to {there}\\out.flac" if state == "done" else "Voice work is paused (top of the page). Resume starts it." if state == "paused" else "Cancelled.")
+            snap = next(x for x in guest_api.job_list(ROBIN) if x["id"] == j.id)
+            assert snap["state"] == state and snap["message"] == guest_api.ENDS[state] and "waits_for" not in snap, snap
+            assert guest_api.event(j.events[-1])["message"] == guest_api.ENDS[state]
+        assert guest_api.event({"state": "cancelled", "final": True, "stage": "queued", "waits_for": "aa" * 6, "label": "Waiting for: OWNER-SECRET"}) == {"state": "cancelled", "final": True, "stage": "queued", "label": "Cancelled."}
+        assert guest_api.event({"state": "error", "final": True}) == {"state": "error", "final": True, "message": guest_api.ENDS["error"]}
+        # while it runs: the engine's own sentence about their work, unless it names something of the PC's
+        for text in ("Singing", "Separating the vocal (2 of 5)", "Step 3/5", "Reading mp3/wav audio", "Take 2: the chorus", "Fetching https://example.com/watch?v=x"):
+            assert guest_api.event({"stage": "converting", "message": text, "label": text}) == {"stage": "converting", "message": text, "label": text}, text
+        for text in (f"Reading {there}", there.upper() + " is full", r"Writing C:\Users\someone\x.flac", "Writing D:/music/x.flac", "Reading /home/someone/x.flac", "Reading ~/music/x.flac",
+                     r"\\server\share\x", "drive E: is slow", "x" * 301, ["a", "list"], {"a": "dict"}, 7):
+            assert guest_api.event({"stage": "converting", "message": text, "label": text}) == {"stage": "converting", "message": guest_api.WORKING, "label": guest_api.WORKING}, text
+        told = json.dumps(guest_api.job_list(ROBIN)) + json.dumps([guest_api.event(e) for x in list(jobs.JOBS.values()) if x.by == ROBIN for e in x.events])
+        assert there not in told and "OWNER-SECRET" not in told and "drive C" not in told and "top of the page" not in told and "isn't one of yours" not in told
         assert set(guest_api.EVENT_KEYS) & {"log", "engine", "plan", "result", "facts", "voice", "project", "addon", "edits", "notes", "seconds"} == set()
     finally:
         jobs.JOBS, worklist.held, jobs.ORIGIN.h = real[0], real[1], real[3]
