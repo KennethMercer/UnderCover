@@ -21779,6 +21779,11 @@ def u_share_remove():
         assert r_wait.cancel and r_run.cancel and r_made.cancel and not own.cancel and not d_wait.cancel and not r_done.cancel and r_done.state == "done"
         assert len(logged) == 1 and "3 jobs" in logged[0] and all(j.id in logged[0] for j in (r_wait, r_run, r_made)) and "SECRET-TITLE" not in logged[0] and "Robin" not in logged[0], logged
         remote_api._drop_work()   # (asked again: they are asked again, nothing else changes)
+        import inspect
+        routes = inspect.getsource(remote_api._route)   # both ways a person stops being one ask it, after Remote's record has changed
+        assert routes.index("remote.remove_person(") < routes.index("_drop_work()", routes.index("remote.remove_person(")) < routes.index('"/api/remote/site"')
+        assert routes.index("remote.unlink()") < routes.index("_drop_work()") < routes.index('"/api/remote/rights"') and routes.count("_drop_work()") == 2
+        assert "_LOCK" not in inspect.getsource(remote_api._drop_work) and "_LOCK" not in routes   # (never under Remote's lock)
         assert not own.cancel and not d_wait.cancel
         # one that reaches the worker anyway (made in the instant between) never starts, cancel flag or not
         ran = []
