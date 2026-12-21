@@ -22,7 +22,7 @@ function updateLine(s) {
   if (o && s.armed) return `${esc(o.version)} goes in once ${s.waiting_for ? `\u201c${esc(s.waiting_for)}\u201d` : "the work being made"} is done.`;
   if (o) return `<b>UnderCover ${esc(o.version)} is ready.</b> <a href="${esc(o.notes)}" target="_blank" rel="noopener">What's new</a>`;
   if (last && !last.ok) return last.rolled_back ? `The update to ${esc(last.to)} didn't take. ${upWhy(last.why)}${esc(s.version)} is back, as it was.`
-    : `The update to ${esc(last.to)} didn't finish. ${upWhy(last.why)}Download it from its release page to finish by hand.`;
+    : `The update to ${esc(last.to)} didn't finish. ${upWhy(last.why)}Download it from its ${last.page ? `<a href="${esc(last.page)}" target="_blank" rel="noopener">release page</a>` : "release page"} to finish by hand.`;
   if (s.checking) return "Checking for updates…";
   if (s.error) return esc(s.error);
   if (last?.ok) return `Updated to ${esc(s.version)}.`;
@@ -86,9 +86,12 @@ function updateStrip() {
   if (s.handing) return { text: `Updating to ${s.handing}. Back in about a minute.` };
   if (s.offer && !s.armed && !s.fetching && !s.by_hand && s.can_install) return { text: `UnderCover ${s.offer.version} is ready`, notes: s.offer.notes, go: true };
   if (s.last?.ok && store.get(UP_SAID, null) !== s.version && $("#wn").hidden) return { text: `Updated to ${s.version}`, notes: "room" };
+  if (s.last && !s.last.ok && !s.offer && store.get(UP_SAID, null) !== upFailKey(s))   // (once, like "Updated to"; the row says the rest)
+    return { text: `The update to ${s.last.to} didn't ${s.last.rolled_back ? "take" : "finish"}`, notes: "room", label: "What happened" };
   return null;
 }
-function updateSaid() { if (UP.st?.last?.ok) store.set(UP_SAID, UP.st.version); }   // (the strip's "Updated to" goes)
+const upFailKey = s => `not-${s.last.to}-${s.last.from}`;
+function updateSaid() { const l = UP.st?.last; if (l) store.set(UP_SAID, l.ok ? UP.st.version : upFailKey(UP.st)); }   // (the strip's "Updated to" goes)
 $("#wb-up-notes").onclick = e => {
   e.stopPropagation();
   const s = UP.st, o = s?.offer;

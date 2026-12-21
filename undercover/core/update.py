@@ -435,6 +435,8 @@ def after_start(home: Path = HOME, wait_s: float = 600.0) -> dict | None:
     res = _result(home)
     out = {"from": str(pending.get("from") or ""), "to": str(pending.get("to") or ""), "ok": VERSION == pending.get("to"),
            "rolled_back": bool((res or {}).get("rolled_back")), "why": str((res or {}).get("why") or "")[:200]}
+    if VERSION_RX.fullmatch(out["to"]):
+        out["page"] = f"{REPO}/releases/tag/v{out['to']}"   # (to finish by hand: the release's own page)
     with _LOCK:
         _S["last"] = out
     if res is not None:

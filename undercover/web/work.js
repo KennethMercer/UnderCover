@@ -85,6 +85,7 @@ function renderBar() {
     state = "update";
   }
   $("#wb-up-notes").hidden = state !== "update" || !up.notes;
+  if (state === "update") $("#wb-up-notes").textContent = up.label || "What's new";
   $("#wb-up-go").hidden = state !== "update" || !up.go;
   bar.hidden = !text;
   document.documentElement.style.setProperty("--wb-h", text ? $(".workbar-wrap").offsetHeight + "px" : "0px");
@@ -95,7 +96,7 @@ function renderBar() {
   $("#wb-who").innerHTML = `${glyph(owner)}${MOD_NAME[owner]}`;
   $("#wb-text").textContent = text;
   // the strip while Low profile is on (lowprofile.js): the mark and "Working at a low profile" before the time; the short form on a phone, where the line never wraps
-  const low = typeof lowProfileOn === "function" && lowProfileOn() ? `<span class="lp-wbmark">${glyph("lowprofile")}${matchMedia("(max-width: 520px)").matches ? "Low profile" : "Working at a low profile"}</span>${jobLine(main) ? " · " : ""}` : "";
+  const low = main && typeof lowProfileOn === "function" && lowProfileOn() ? `<span class="lp-wbmark">${glyph("lowprofile")}${matchMedia("(max-width: 520px)").matches ? "Low profile" : "Working at a low profile"}</span>${jobLine(main) ? " · " : ""}` : "";
   if (main) $("#wb-text").innerHTML = `<span class="wb-t">${esc(jobName(main))}</span>${low || jobLine(main) || tail ? `<span class="wb-l">${low}${esc((jobLine(main) || "") + tail)}</span>` : ""}`;   // two lines on a phone
   $("#wb-more").hidden = run.length < 2;
   $("#wb-more").textContent = run.length > 1 ? `+${run.length - 1} more` : "";
@@ -106,6 +107,7 @@ function renderBar() {
   $("#wb-pause").hidden = state === "held" || state === "update" || !pausable;
   $("#wb-resume").hidden = !w.held;
   $("#wb-forget").hidden = !w.held || !(w.resume || []).length;
+  $("#wb-open").hidden = state === "update";   // (nothing runs: the Running room would be empty)
   $("#wb-main").dataset.goto = main ? owner : state === "update" ? "safehouse" : "doubleagent";
   $("#wb-main").title = main ? `Open ${MOD_NAME[owner]}` : "";
   $("#wb-main").setAttribute("aria-label", `Open ${MOD_NAME[main || state === "update" ? owner : "doubleagent"]}`);   // (a focus stop: the keyboard follows a running job to its page)
