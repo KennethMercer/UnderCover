@@ -302,6 +302,12 @@ def holders(meta: dict) -> set:
     return {h for h in got if h == OWNER or jobs.is_mark(h)}
 
 
+def _held_by(meta: dict) -> set:
+    """Who holds a song that is here, when someone comes to hold it too: a list with nothing in it that counts was
+    the owner's before it is anyone else's, as every other damaged description is."""
+    return holders(meta) or {OWNER}
+
+
 def _plain(name) -> str:
     """A name someone gave a song, as it is kept: what prints, on one line, 200 characters."""
     return "".join(c for c in str(name or "") if c.isprintable())[:200].strip()
@@ -334,7 +340,7 @@ def hold(song_id: str, name: str | None = None) -> dict:
     with _bringing(song_id):
         meta = json.loads((up / f"{song_id}.json").read_text(encoding="utf-8"))
         if who and isinstance(meta, dict) and who not in holders(meta):
-            meta = {**meta, "names": {**_names(meta), who: _plain(name or meta.get("title"))}, "holders": sorted(holders(meta) | {who})}
+            meta = {**meta, "names": {**_names(meta), who: _plain(name or meta.get("title"))}, "holders": sorted(_held_by(meta) | {who})}
             fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
     return meta
 
@@ -362,7 +368,7 @@ def register_song(tmp: Path, name: str, sha256_hex: str | None = None, extra: di
         old = _described(up, song_id)
         if old is not None and who != OWNER:
             Path(tmp).unlink(missing_ok=True)
-            meta = {**old, "names": {**_names(old), who: name}, "holders": sorted(holders(old) | {who})}
+            meta = {**old, "names": {**_names(old), who: name}, "holders": sorted(_held_by(old) | {who})}
             fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
             return meta
         # its file: the one its description names, else one that is here with nothing readable beside it, else the
@@ -394,7 +400,7 @@ def register_song(tmp: Path, name: str, sha256_hex: str | None = None, extra: di
         info["duration"] = round(seconds, 3)
         meta = {"id": song_id, "name": name, "title": Path(name).stem, "file": dest.name, **info,
                 "lufs": round(lufs(dest), 1), "peaks": peaks, "url": file_url(dest), **(extra or {})}
-        held = (holders(old) if old else {OWNER} if there or before else set()) | {who}
+        held = (_held_by(old) if old else {OWNER} if there or before else set()) | {who}
         names = _names(old) if old else {}
         if old and OWNER not in holders(old):   # (the first name was a guest's: it stays theirs beside the owner's)
             names = {**{h: _plain(old.get("name")) for h in holders(old)}, **names}

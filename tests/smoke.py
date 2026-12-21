@@ -21301,6 +21301,16 @@ def u_share_marks():
                 got = bring("Mine, they say.wav", DANA)
                 assert got["id"] == sid and songs.holders(got) == {songs.OWNER, DANA}, "a guest took a song whose description was lost"
                 assert got["file"] == f"{sid}.flac" and files(sid) == [f"{sid}.flac"], (lost[:20], files(sid))
+            for nobodys in (["x", 7], [""], [None]):   # a holders list with nothing in it that counts: the owner's first, too
+                (path("uploads_dir") / f"{sid}.json").write_text(json.dumps({**first, "holders": nobodys}), encoding="utf-8")
+                assert songs.holders(songs.song_meta(sid)) == set()
+                got = bring("Mine, they say.wav", DANA)
+                assert songs.holders(got) == {songs.OWNER, DANA} and got["name"] == "Mine.flac", (nobodys, got.get("holders"))
+                (path("uploads_dir") / f"{sid}.json").write_text(json.dumps({**first, "holders": nobodys}), encoding="utf-8")
+                jobs.ORIGIN.h = guest(ROBIN)
+                got = songs.hold(sid, "found")
+                jobs.ORIGIN.h = None
+                assert songs.holders(got) == {songs.OWNER, ROBIN}, (nobodys, got.get("holders"))
             (path("uploads_dir") / f"{sid}.flac").unlink()   # its file gone and its description left: still not a guest's alone
             got = bring("Mine, they say.wav", ROBIN)
             assert got["id"] == sid and songs.holders(got) == {songs.OWNER, ROBIN} and got["file"] == f"{sid}.wav" and files(sid) == [f"{sid}.wav"], (got.get("holders"), files(sid))
