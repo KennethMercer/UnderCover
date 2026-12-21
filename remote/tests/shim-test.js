@@ -52,11 +52,13 @@
     });
     document.body.appendChild(frame);
     const pushState = () => { if (!over) pc.postMessage({ t: "state", status: { client: "remote", pushed: true }, jobs: [{ id: "j1" }] }); };
-    let clearAt = 0, statusN = 0, jobsN = 0;
+    let clearAt = 0, statusN = 0, jobsN = 0, jobFails = 0, failJobs = 0;
 
     window.addEventListener("message", e => {
       if (e.source !== frame.contentWindow || !e.data) return;
-      if (e.data.t === "clear-state") { clearAt = Date.now(); pc.postMessage({ t: "state" }); return; }   // a state with nothing in it: the polls go by their rules
+      if (e.data.t === "clear-state") { clearAt = Date.now(); pc.postMessage({ t: "state", fresh: 0 }); return; }   // no pushed state: the polls go by their rules
+      if (e.data.t === "fail-jobs") { failJobs = 1; return; }   // the next /api/jobs answers 503
+      if (e.data.t === "push") { pc.postMessage(Object.assign({ t: "state" }, e.data.state)); return; }   // as the shell passes on a STATE
       if (e.data.t !== "page-done") return;
       pageResult = e.data;
       setTimeout(judge, 700);   // past the storage debounce
@@ -102,7 +104,7 @@
         case "/api/missing": return send(id, 404, { "content-type": "application/json" }, [json({ error: "no" })]);
         case "/api/broken": return pc.postMessage({ t: "err", id, msg: "tunnel down" });
         case "/api/status": return send(id, 200, { "content-type": "application/json" }, [json({ n: ++statusN })]);
-        case "/api/jobs": jobsN++; return send(id, 200, { "content-type": "application/json" }, [json([{ id: "j1", state: jobsN === 1 ? "running" : "done", n: jobsN }])]);
+        case "/api/jobs": if (failJobs) { failJobs--; jobFails++; return send(id, 503, { "content-type": "application/json" }, [json({ error: "busy" })]); } jobsN++; return send(id, 200, { "content-type": "application/json" }, [json([{ id: "j1", state: jobsN === 1 ? "running" : "done", n: jobsN }])]);
         case "/api/jobs/j1/cancel": return send(id, 200, { "content-type": "application/json" }, [json({ ok: true })]);
         case "/api/status?x=1": return send(id, 200, { "content-type": "application/json" }, [json({ from: "pc" })]);
         case "/api/slow": return send(id, 200, { "content-type": "text/plain" }, [te.encode("first")], { open: true });
@@ -186,7 +188,7 @@
       const by = p => order.filter(r => r.p === p);
       const polled = by("/api/status").concat(by("/api/jobs"));
       ok(clearAt && polled.every(r => r.at >= clearAt), "a status or jobs poll went to the PC despite a fresh pushed state");
-      ok(statusN === 3 && jobsN === 4, `polls that reached the PC: status ${statusN} (want 3), jobs ${jobsN} (want 4)`);
+      ok(statusN === 4 && jobsN === 8 && jobFails === 1, `polls that reached the PC: status ${statusN} (want 4: the last one in the same tick as the jobs), jobs ${jobsN} (want 8), failed ${jobFails} (want 1)`);
       const s1 = by("/api/status")[0], j1 = by("/api/jobs")[0];
       ok(s1 && j1 && Math.abs(s1.id - j1.id) === 1 && Math.abs(s1.at - j1.at) < 20, "the two due polls didn't go in the same tick");
       ok(by("/api/status?x=1").length === 1, "a status poll with a query didn't go to the PC");
@@ -311,6 +313,31 @@
       ok((await getj("/api/jobs"))[0].n === 3 && (await getj("/api/status")).n === 2, "a hidden page polled the PC");
       hid = false;
       ok((await getj("/api/status")).n === 3 && (await getj("/api/jobs"))[0].n === 4, "a visible page didn't poll again when due");
+
+      // pushed, with the jobs too large to push: they reach the PC once per ask, never on a timer or after a write,
+      // two at once share one; when the push goes stale, the polls take over again
+      const push = state => window.parent.postMessage({ t: "push", state }, "*");
+      push({ status: { pushed: 2 }, fresh: 3000, ask: ["jobs"] });
+      await sleep(50);
+      ok((await getj("/api/status")).pushed === 2 && (await getj("/api/jobs"))[0].n === 5, "an asked part reaches the PC");
+      await sleep(700);   // past every poll interval
+      ok((await fetch("/api/jobs/j1/cancel", { method: "POST" })).ok && (await getj("/api/jobs"))[0].n === 5 && (await getj("/api/status")).pushed === 2,
+         "while pushed, a timer or a write polled the PC");
+      push({ status: { pushed: 3 }, fresh: 400, ask: ["jobs"] });
+      await sleep(50);
+      const both = await Promise.all([getj("/api/jobs"), getj("/api/jobs")]);
+      ok(both[0][0].n === 6 && both[1][0].n === 6 && (await getj("/api/status")).pushed === 3, `asked again: one poll for two GETs (${both[0][0].n}, ${both[1][0].n})`);
+      window.parent.postMessage({ t: "fail-jobs" }, "*");   // an asked part that fails to come is asked for again at the next poll, once
+      push({ status: { pushed: 3 }, fresh: 3000, ask: ["jobs"] });
+      await sleep(50);
+      const f1 = await fetch("/api/jobs"), f2 = (await getj("/api/jobs"))[0].n, f3 = (await getj("/api/jobs"))[0].n;
+      ok(f1.status === 503 && f2 === 7 && f3 === 7, `a failed asked part: ${f1.status}, then ${f2}, then kept ${f3}`);
+      push({ status: { pushed: 3 }, fresh: 400 });
+      await sleep(700);   // the push is stale now, and the idle interval has passed
+      ok((await getj("/api/jobs"))[0].n === 8, "a stale push still held the polls back");
+      push({ status: { pushed: 4 }, jobs: [{ id: "j1", pushed: true }], fresh: 0 });
+      await sleep(50);
+      ok((await getj("/api/jobs"))[0].n === 8, "a push with fresh 0 was used");
 
       // cancel: during the body, and before the answer
       const ctl = new AbortController();

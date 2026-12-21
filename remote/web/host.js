@@ -16,6 +16,8 @@ const FRAME_WINDOW = 1 << 20;     // body bytes the frame may send before we gra
 const MAX_FRAME_CHUNK = 65536;
 const MAX_STATIC = 8 << 20;
 const PAGE_MAX = 2 << 20;
+const WATCH_GRACE = 15000;      // a pushed state stays fresh for HELLO's "watch" plus this, without a STATE
+const WATCH_RETRY = 60000;      // after the PC said "off", one new WATCH a minute
 
 export class FrameError extends Error {}
 
@@ -104,6 +106,63 @@ export class SealedFrame {
     f.srcdoc = buildSrcdoc(page, hash, { store: saved || {}, client: "remote", person: hello.person, owner: hello.owner, version: hello.app });
     parent.appendChild(f);
     session.closed.then(err => this.end(err && err.message ? err : new Error("The connection ended.")));
+    this._watchStart();
+  }
+
+  // ---- pushed status (the maintainers' notes, Remote, "Pushed, not polled"). The PC tells this session when its
+  // status or jobs change; the frame's shim answers the page's polls of /api/status and /api/jobs from that, and
+  // polls as before whenever it isn't fresh. Kept here, per session: the merged state (a part the PC said was too
+  // large is unknown until a STATE carries it again; the shim fetches it once per "ask").
+  _watchStart() {
+    const s = this.session, every = (this.hello.watch || 0) * 1000;
+    if (!every || this.ended) return;
+    this.pushed = { status: undefined, jobs: undefined, fresh: every + WATCH_GRACE, on: false, lost: null, retry: null };
+    s.onState = st => this._stateIn(st);
+    this._vis = () => { if (this.pushed.on) s.watch({ hidden: document.hidden }); };
+    document.addEventListener("visibilitychange", this._vis);
+    this._watchOn();
+  }
+
+  _watchOn() {
+    const w = this.pushed;
+    if (this.ended || !this.session.watch({ hidden: document.hidden })) return;
+    w.on = true;
+    this._silence();
+  }
+
+  _silence() {   // no STATE within the promise: stop trusting pushes for the rest of this session
+    clearTimeout(this.pushed.lost);
+    this.pushed.lost = setTimeout(() => this._watchStop(false), this.pushed.fresh);
+  }
+
+  // retry: the PC ended it ("off"), so a new WATCH in a minute; otherwise (silence, a STATE that didn't read) we
+  // tell the PC to stop and poll for the rest of the session.
+  _watchStop(retry) {
+    const w = this.pushed;
+    if (!w || !w.on) return;
+    w.on = false;
+    w.status = w.jobs = undefined;
+    clearTimeout(w.lost);
+    if (!retry) this.session.watch({ on: false });
+    else w.retry = setTimeout(() => this._watchOn(), WATCH_RETRY);
+    this._post({ t: "state", fresh: 0 });
+  }
+
+  _stateIn(st) {
+    const w = this.pushed;
+    if (this.ended || !w || !w.on) return;   // (a STATE already on its way when we stopped)
+    if (!st) return this._watchStop(false);
+    if (st.off) return this._watchStop(true);
+    if ("status" in st) w.status = st.status;
+    if ("jobs" in st) w.jobs = st.jobs;
+    for (const k of st.ask || []) { if (k === "status") w.status = undefined; else if (k === "jobs") w.jobs = undefined; }
+    this._silence();
+    this._postState(st.ask || []);
+  }
+
+  _postState(ask) {
+    const w = this.pushed;
+    if (w && w.on && (w.status !== undefined || w.jobs !== undefined || ask.length)) this._post({ t: "state", status: w.status, jobs: w.jobs, fresh: w.fresh, ask });
   }
 
   _load() {
@@ -115,6 +174,7 @@ export class SealedFrame {
     this.el.contentWindow.postMessage({ t: "uc-port" }, "*", [ch.port2]);
     const h = this.hello;
     this._post({ t: "hello", client: "remote", person: h.person, owner: h.owner, version: h.app });
+    this._postState([]);   // what the PC has pushed so far (its first STATE often comes before the page is up)
   }
 
   _post(m, transfer) { if (!this.ended && this.port) this.port.postMessage(m, transfer || []); }
@@ -211,6 +271,8 @@ export class SealedFrame {
     if (this.ended) return;
     this.ended = true;
     document.removeEventListener("securitypolicyviolation", this._csp);
+    if (this.pushed) { clearTimeout(this.pushed.lost); clearTimeout(this.pushed.retry); this.pushed.on = false; this.session.onState = null; }
+    if (this._vis) document.removeEventListener("visibilitychange", this._vis);
     for (const s of this.streams.values()) s.st.cancel();
     this.streams.clear();
     try { this.port && this.port.close(); } catch { /* closed */ }
