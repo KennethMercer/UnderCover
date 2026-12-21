@@ -304,6 +304,15 @@ logged in `logs/server.log`. At most one track leaves per finish, never a kept o
 a failing roll-off removes nothing and never fails the cover or speech. `/api/history` and `/api/speak/recent` return
 the tray only; the library lists everything. Each property is proved in `tests/smoke.py`.
 
+A tray per person (sharing, off until its last part): a cover's line and a speech's description carry the mark of the
+guest they were made for (`by`, written once with the thing by `core.jobs.mark()`; the owner's have none), and a
+person's tray is the things with that mark. `core/tray.py` reads a mark one way (`whose`: no mark is the owner's,
+sixteen hex is that person's, anything else is nobody's and is in no tray), so a guest's sixteenth pushes out that
+guest's oldest and nobody else's. A guest's leaver goes to the trash, where it keeps its mark, never for good. Before
+anything moves, under the list's lock, `tray.refusal` asks that the new thing's mark is the one the work is being done
+for and is the owner's or a current person's (`core.remote.current_marks`); a refusal removes nothing and logs ids
+only. A removed guest's things keep their mark and are never rolled off again.
+
 ### Jobs
 
 `core.jobs.Job(kind, title=None)` with SSE events at `/api/jobs/<id>/events`. `GET /api/jobs` lists jobs running or

@@ -598,7 +598,7 @@ def history() -> list[dict]:
     """Every finished cover whose file is there, newest first, each with its permanent `id`, `kept` / `kept_at` and
     `recent` (it is in the recent tray: the latest 15)."""
     items = hstore.finished()
-    recent = {i["id"] for i in tray.in_tray(items)}
+    recent = {i["id"] for i in tray.in_trays(items)}
     for i in items:
         if not i.get("title") or re.fullmatch(r"[0-9a-f]{16}", i["title"]):
             i["title"] = upload_title(Path(i["song"])) or Path(i["song"]).stem
