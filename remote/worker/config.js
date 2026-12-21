@@ -3,8 +3,9 @@
 // The page that may use the relay (the shell), and the Supabase project whose Discord logins it accepts. The project
 // is pinned: a token is never asked where it came from.
 // The sites whose pages may use this relay, in the host's order (the first is where a PC's invite links point). The
-// relay publishes this list signed (GET /relay/sites); raise SITES_V by hand whenever it changes, so a PC that has
-// kept a newer list never takes an older one back.
+// relay publishes this list signed (GET /relay/sites). Raise SITES_V by hand with EVERY change to SITES, once the list
+// has been published: a PC refuses a lower v than the list it kept, and a different list under the same v. Each site
+// is an https origin only (no path, no last slash), at most 100 characters, 1 to 8 of them, none twice.
 export const SITES = ["https://undercover.catcave.gg"];
 export const SITES_V = 1;
 export const ORIGIN = SITES[0];

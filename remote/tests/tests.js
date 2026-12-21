@@ -784,7 +784,16 @@ async function doorChecks() {
     const head = JSON.parse(new TextDecoder().decode(auth.unb64u(h))), claims = JSON.parse(new TextDecoder().decode(auth.unb64u(c)));
     eq([head, claims.sites, claims.v, Math.abs(claims.iat - Date.now() / 1000) < 5], [{ alg: "EdDSA", kid: key.kid, typ: "uc-sites" }, cfg.SITES, cfg.SITES_V, true]);
     ok(await crypto.subtle.verify({ name: "Ed25519" }, key.pub, auth.unb64u(sig), enc.encode(h + "." + c)), "the site list's signature");
-    ok(jws.length <= 2048 && cfg.SITES.length >= 1 && cfg.SITES.length <= 8 && cfg.SITES.every(o => /^https:\/\/[a-z0-9.-]{1,92}$/.test(o)) && Number.isInteger(cfg.SITES_V), "the site list's shape");
+    // what a PC takes (the maintainers' notes, Remote): 1 to 8 https origins, each at most 100 characters, none twice; v a
+    // whole number from 1 to 2^31-1; the JWS at most 2048 bytes
+    ok(jws.length <= 2048 && cfg.SITES.length >= 1 && cfg.SITES.length <= 8 && new Set(cfg.SITES).size === cfg.SITES.length
+      && cfg.SITES.every(o => o.length <= 100 && /^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/.test(o) && new URL(o).origin === o)
+      && Number.isInteger(cfg.SITES_V) && cfg.SITES_V >= 1 && cfg.SITES_V <= 2 ** 31 - 1, "the site list's shape");
+    // the PC's own vector (a test key, Ed25519 seed 00..1f): the relay's signer makes the same bytes
+    const seed = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const tk = await auth.signer(JSON.stringify({ kty: "OKP", crv: "Ed25519", kid: "uc-test-vector", x: "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg", d: auth.b64u(seed) }));
+    eq(await auth.sign(tk, "uc-sites", { sites: ["https://goundercover.app", "https://two.example"], v: 7, iat: 1797000000 }),
+      "eyJhbGciOiJFZERTQSIsImtpZCI6InVjLXRlc3QtdmVjdG9yIiwidHlwIjoidWMtc2l0ZXMifQ.eyJzaXRlcyI6WyJodHRwczovL2dvdW5kZXJjb3Zlci5hcHAiLCJodHRwczovL3R3by5leGFtcGxlIl0sInYiOjcsImlhdCI6MTc5NzAwMDAwMH0.pZr_nFa2HtFyGFAvp3zUX3BM3u3eRLAXVKJFjG1Xm2jX6lJnGbi_tbMcAle7-AqMWOs-AeexUQ8QCIFSAvHPBQ");
     for (const typ of ["uc-ticket", "uc-pc", "uc-enrol"]) ok(await refused(() => auth.verify(key, typ, jws), auth.AuthError), "the site list passed for " + typ);
     eq((await door.handle(req("POST", "/relay/sites"), env)).status, 400);
   }
