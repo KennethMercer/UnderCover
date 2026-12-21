@@ -17136,7 +17136,7 @@ PHONE_SAMPLES = [
     ("GET", "/api/train/voices/some-voice/improved"), ("POST", "/api/train/voices/some-voice/improved/keep"),
     ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
-    ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"),
+    ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"),
 ]
 
 
@@ -20105,6 +20105,8 @@ class _FakeRelay:
         self.port = self.sock.getsockname()[1]
         self.registered: dict = {}     # pcid -> sha256 hex of its secret
         self.posts: list = []          # (path, body)
+        self.gets: list = []           # paths asked for with GET (not the PC's WebSocket)
+        self.sites = None              # what GET /relay/sites answers (a JWS); None: 404
         self.tickets: set = set()
         self.refuse = None             # (status, body) to answer every ticket with
         self.redirect = False          # answer every POST with a redirect to /relay/elsewhere
@@ -20164,6 +20166,13 @@ class _FakeRelay:
                 status, out = self._post(path, body, hdr)
                 raw = json.dumps(out).encode()
                 conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
+                return conn.close()
+            if method == "GET" and "upgrade" not in hdr:
+                with self.cv:
+                    self.gets.append(path)
+                    self.cv.notify_all()
+                raw = self.sites.encode() if path == "/relay/sites" and self.sites else b""
+                conn.sendall(f"HTTP/1.1 {200 if raw else 404} X\r\nContent-Type: application/jose\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
                 return conn.close()
             offered = [p.strip() for p in hdr.get("sec-websocket-protocol", "").split(",")]
             ticket = next((p[7:] for p in offered if p.startswith("ticket.")), None)
@@ -20559,6 +20568,149 @@ def u_remote_store():
     return f"{len(bad_proofs) + 1} assertions refused; one Link, one account, five devices; codes used once"
 
 
+@check("Remote on the PC, the relay's site list (core/remote.keep_sites, core/remotelink.Link._ask_sites): a list signed by the "
+       "pinned key as uc-sites is kept and its first site is where links lead, or the owner's pick from it; anything else is "
+       "refused and changes nothing (another typ, key or kid, an old or future date, a lower number, another list under the same "
+       "number, a site that isn't a bare https origin, nine sites, a list asked of another relay); an enrolment proof is no site "
+       "list and a site list no proof; the list and the pick outlive a restart and Unlink, and go with another host; the pick is "
+       "made at the PC only; the connector asks once per relay, not again for hours, and a refused list is said in the Doctor's log")
+def u_remote_sites():
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import remote
+    from undercover.core import remotelink as L
+    kid, x, sign = _remote_signer()
+    relay = _FakeRelay()
+    A, B, C = relay.base, "https://two.example", "https://three.example:8443"
+    now = int(time.time())
+
+    def listed(sites, v, iat=None, **header):
+        return sign({"sites": sites, "v": v, "iat": now if iat is None else iat}, **{"typ": "uc-sites", **header})
+
+    with isolated_data():
+        remote.forget_cache()
+        try:
+            prof = relay.profile(kid, x)
+            url = remote.link_code(prof)["url"]
+            assert url.startswith(A + "/link#") and remote.site() == A and remote.public()["sites"] == [A] and remote.public()["site"] == A
+            assert remote.keep_sites(listed([B, A], 3), prof["relay"])
+            assert remote.site() == B and remote.public()["sites"] == [B, A] and remote.link_code()["url"].startswith(B + "/link#")
+            kept = json.loads(remote.state_file().read_text(encoding="utf-8"))["sites"]
+            assert kept["list"] == [B, A] and kept["v"] == 3
+            # refused, and nothing changes
+            _, _, other = _remote_signer()
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            bad = {
+                "an enrolment's typ": listed([A], 4, typ="uc-enrol"), "no typ": listed([A], 4, typ=None), "another alg": listed([A], 4, alg="HS256"),
+                "a kid that isn't pinned": listed([A], 4, kid="uc-other"), "another key": listed([A], 4, with_key=Ed25519PrivateKey.generate()),
+                "another relay's signer": other({"sites": [A], "v": 4, "iat": now}, typ="uc-sites"),
+                "two days old": listed([A], 4, iat=now - 2 * 86400), "from tomorrow and more": listed([A], 4, iat=now + 2 * 86400),
+                "no date": sign({"sites": [A], "v": 4}, typ="uc-sites"), "a date in words": listed([A], 4, iat=str(now)),
+                "a lower number": listed([B, A], 2), "another list under the same number": listed([A, B], 3),
+                "number 0": listed([A], 0), "number true": listed([A], True), "number 4.0": listed([A], 4.0), "a huge number": listed([A], 2 ** 40),
+                "no sites": listed([], 4), "nine sites": listed([f"https://s{i}.example" for i in range(9)], 4), "sites in words": listed(A, 4),
+                "a site with a path": listed([A + "/x"], 4), "a last slash": listed([B + "/"], 4), "plain http elsewhere": listed(["http://two.example"], 4),
+                "a login in it": listed(["https://u:p@two.example"], 4), "a query": listed([B + "?x"], 4), "the same site twice": listed([B, B], 4),
+                "a site that is a number": listed([7], 4), "a long site": listed(["https://" + "a" * 90 + ".example"], 4),
+                "unseen letters": listed(["https://two.example\u200b"], 4), "not a JWS": "a.b", "nothing": "",
+                "too long": listed([B], 4) + "A" * 3000,
+            }
+            before = remote.state_file().read_bytes()
+            for why, jws in bad.items():
+                try:
+                    remote.keep_sites(jws, prof["relay"])
+                except remote.RemoteError as e:
+                    assert e.status == 403, (why, e.status)
+                else:
+                    raise AssertionError(f"kept a site list with {why}")
+                assert remote.state_file().read_bytes() == before, f"{why}: the record changed"
+            try:
+                remote.keep_sites(listed([A], 4), "https://elsewhere.example/relay")
+                raise AssertionError("kept a list that was asked of another relay")
+            except remote.RemoteError:
+                pass
+            # neither passes as the other
+            ident, dev = remote.identity(), b"\x07" * 32
+            for jws in (listed([A], 4), sign({"sites": [A], "v": 4, "iat": now, "sub": "11111111-2222-3333-4444-555555555555", "aud": ident["pcid"],
+                                              "cnf": remote.b64u(__import__("hashlib").sha256(dev).digest()), "exp": now + 300}, typ="uc-sites")):
+                try:
+                    remote.verify_assertion(jws, dev)
+                    raise AssertionError("a site list passed as a proof of who someone is")
+                except remote.RemoteError:
+                    pass
+            proof = _remote_proof(sign, ident["pcid"], dev, "11111111-2222-3333-4444-555555555555", claims={"sites": [A], "v": 9})
+            assert remote.verify_assertion(proof, dev)["sub"]
+            try:
+                remote.keep_sites(proof, prof["relay"])
+                raise AssertionError("a proof of who someone is passed as a site list")
+            except remote.RemoteError:
+                pass
+            # the same list again is fine; the pick, at the PC only
+            assert remote.keep_sites(listed([B, A], 3), prof["relay"]) and remote.site() == B
+            said = []
+            h = SimpleNamespace(afar=None, _body=lambda: {"site": A}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
+            assert remote_api.handle(h, "POST", "/api/remote/site") and said.pop()[1]["site"] == A and remote.site() == A
+            assert remote.link_code()["url"].startswith(A + "/link#")
+            h._body = lambda: {"site": "https://evil.example"}
+            assert remote_api.handle(h, "POST", "/api/remote/site") and said.pop()[0] == 400 and remote.site() == A
+            h.afar, h._body = {"sub": "s", "id": "d", "label": "x", "name": "y"}, lambda: {"site": B}
+            assert remote_api.handle(h, "POST", "/api/remote/site") and said.pop()[0] == 403 and remote.site() == A
+            from undercover.app import phone_api
+            row = [r for r in phone_api.ROUTES if r[1] == r"/api/remote/site"]
+            assert len(row) == 1 and row[0][4] == "never", row
+            # a restart keeps both; a list that drops the pick drops it; a damaged list is forgotten, the rest stays
+            remote.forget_cache()
+            assert remote.site() == A and remote.public()["sites"] == [B, A]
+            assert remote.keep_sites(listed([B, C], 4), prof["relay"]) and remote.site() == B and remote.public()["sites"] == [B, C]
+            data = json.loads(remote.state_file().read_text(encoding="utf-8"))
+            assert data["site"] is None
+            for broken in ({"list": [B + "/x"], "v": 4}, {"list": [B], "v": "4"}, {"list": [], "v": 4}, "x", {"list": [B] * 2, "v": 4}):
+                remote.state_file().write_text(json.dumps({**data, "sites": broken, "site": B}), encoding="utf-8")
+                remote.forget_cache()
+                assert remote.site() == A and remote.public()["sites"] == [A] and not remote.public()["unreadable"] and remote.identity()["pcid"] == ident["pcid"], broken
+            remote.state_file().write_text(json.dumps(data), encoding="utf-8")
+            remote.forget_cache()
+            # the connector asks the relay: once, then not for hours; a refused list is said, and asked again in an hour
+            heard = []
+            link = L.Link(lambda r: None, lambda kind, info: heard.append((kind, info)))
+            relay.sites = listed([C, B], 5)
+            link._ask_sites(prof)
+            assert relay.gets == ["/relay/sites"] and remote.site() == C and not heard, (relay.gets, heard)
+            link._ask_sites(prof)
+            assert len(relay.gets) == 1, "asked again at once"
+            link._sites = (prof["relay"], 0.0)
+            relay.sites = listed([A], 4)   # (an older list, handed back)
+            link._ask_sites(prof)
+            assert len(relay.gets) == 2 and remote.site() == C and heard and heard[0][0] == "sites", heard
+            assert 3000 < link._sites[1] - time.monotonic() <= 3600, "a refused list is asked for again within the hour, or not for hours"
+            link._sites, relay.sites = (prof["relay"], 0.0), None   # a relay with no list (404): nothing said
+            del heard[:]
+            link._ask_sites(prof)
+            assert len(relay.gets) == 3 and remote.site() == C and not heard
+            link._sites, relay.sites = (prof["relay"], 0.0), "x" * 5000   # more than a list can be: read to its bound and refused
+            link._ask_sites(prof)
+            assert remote.site() == C and heard
+            log_said = []
+            was_log = remote_api.doctor_log
+            remote_api.doctor_log = log_said.append
+            try:
+                remote_api._heard("sites", {"why": "x"})
+            finally:
+                remote_api.doctor_log = was_log
+            assert log_said and "site list" in log_said[0]
+            # Unlink keeps the relay's list; another host starts without one
+            remote.set_site(B)
+            remote.unlink()
+            assert remote.site() == B and remote.link_code()["url"].startswith(B + "/link#")
+            remote.unlink()
+            remote.link_code({**prof, "relay": relay.base + "/other"})
+            assert remote.site() == A and remote.public()["sites"] == [A]
+        finally:
+            relay.close()
+            remote.forget_cache()
+    return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host; the connector's asking"
+
+
 @check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
@@ -20888,7 +21040,7 @@ def u_remote_gate():
                  ("POST", "/api/phone/wait"), ("POST", "/api/phone/move"), ("POST", "/api/phone/move/link"), ("GET", "/pair"), ("GET", "/move"),
                  ("POST", "/api/doctor/fix/firewall"), ("POST", "/api/doctor/fix/anything"), ("POST", "/api/open-folder"),
                  ("POST", "/api/doctor/open-logs"), ("POST", "/api/themes/import"), ("POST", "/api/library/tools/ytdlp-update"),
-                 ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"), ("GET", "/sw.js"),
+                 ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"), ("POST", "/api/remote/site"), ("GET", "/sw.js"),
                  ("GET", "/api/nothing-here"), ("PUT", "/api/status"), ("POST", "/api/status"), ("GET", "/api/remote/link")):
         assert rule_of(m, p) == "never", f"{m} {p} can be asked from afar ({rule_of(m, p)})"
     assert rule_of("POST", "/api/vault/run") == "owner" and rule_of("GET", "/api/vault") == "yes"
@@ -21201,6 +21353,12 @@ def u_remote_card():
     ok("full rights off shows off; nobody in", $("#remote-rights").getAttribute("aria-checked") === "false" && $("#remote-status").textContent === "Ready. Nobody is in right now.");
     show({ ...linked, on: false, link: base.link });
     ok("off: says so and offers Turn on", !gone($("#remote-on")) && gone($("#remote-off")) && /Remote is off/.test($("#remote-status").textContent) && !gone($("#remote-unlink")));
+    ok("one site: nothing to pick", gone($("#remote-site-row")));
+    show({ ...linked, site: "https://two.example", sites: ["https://one.example", "https://two.example"] });
+    ok("a relay with two sites: the pick, set to this PC's", !gone($("#remote-site-row")) && $$("#remote-site option").length === 2 && $("#remote-site").value === "https://two.example"
+       && $("#remote-site").selectedOptions[0].textContent === "two.example");
+    show({ site: "https://two.example", sites: ["https://one.example", "https://two.example"] });
+    ok("the row names the site links lead to", $("#set-remote-say").textContent.includes("two.example") && !$("#set-remote-say").textContent.includes("undercover.example"));
     show({ ...linked, unreadable: true });
     ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
     show(linked);
@@ -21400,7 +21558,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2, u_drill_in,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_sites, u_remote_link, u_remote_gate, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

@@ -13,6 +13,7 @@ is said on the PC about things done from afar. core/remote.py is the record, cor
     POST /api/remote/remove-device   {id, cascade}: cascade also removes every device and person it added
     POST /api/remote/remove-person   {sub}
     POST /api/remote/may-add         {sub, on}: may this person add their own devices
+    POST /api/remote/site            {site}: which of the relay's sites this PC's links lead to (PC only)
 
 Nothing done from afar can take the PC's own control away: at the PC every route here works with no device key.
 """
@@ -43,6 +44,8 @@ def _heard(kind: str, info: dict):
     if kind == "enrolled":
         what = "became this PC's owner from afar (Link to Discord)" if info.get("new_owner") else "was added as a device"
         announce(info, what)
+    elif kind == "sites":
+        doctor_log(f"Remote: the relay's site list wasn't taken ({info.get('why')}). The one this PC has stays.")
 
 
 def announce(who: dict, what: str):
@@ -154,6 +157,12 @@ def _route(h, method: str, p: str):
         else:
             doctor_log("Remote: a person was removed at the PC.")
         return h._json({**state(), "removed": gone})
+    if p == "/api/remote/site":
+        if afar is not None:
+            raise RemoteError("The site is chosen at the PC.", 403)
+        remote.set_site(b.get("site") if isinstance(b.get("site"), str) and b.get("site") else None)
+        doctor_log(f"Remote: this PC's links lead to {remote.site()}.")
+        return h._json(state())
     if p == "/api/remote/may-add":
         remote.set_may_add(str(b.get("sub") or ""), bool(b.get("on")))
         if afar is not None:

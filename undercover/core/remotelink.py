@@ -52,6 +52,7 @@ SESSIONS = 8                   # vouched sessions (the relay's own number)
 FAST_S, FEED_S = 0.02, 0.1     # how long a frame waits for company
 CREDIT_STALL_S = 120.0         # a response the browser stopped taking
 PING_S, QUIET_S = 45.0, 150.0  # keep-alive; nothing heard this long means the connection is dead
+SITES_EVERY = 6 * 3600.0       # how often the relay's site list is asked for
 POLL_LINKING = (15.0, 10.0, 120.0, 30.0)  # while a Link code is out and nobody is linked, the relay is asked whether this
 #                                           PC is registered yet: first after 15 s (the link has to be opened and
 #                                           signed in to), every 10 s until two minutes, then every 30 s. Each try
@@ -404,6 +405,7 @@ class Link:
         self._due: float | None = None
         self._queued = 0
         self._polls = 0                    # tries since a Link code went out
+        self._sites = ("", 0.0)            # the relay whose site list was asked for, and when it may be asked again
         self._poll_t0 = time.monotonic()   # ... and when it did
         self._status = {"state": "off", "text": "", "until": None, "since": time.time()}
 
@@ -525,6 +527,27 @@ class Link:
                 self._wake.wait(wait)
         self._set("off")
 
+    def _ask_sites(self, prof: dict):
+        """The relay's signed site list, asked for as this PC connects: at most every SITES_EVERY seconds per relay,
+        an hour after a try that got nothing. Whatever goes wrong, the list this PC has stays (core/remote.keep_sites)."""
+        relay, due = self._sites
+        if relay == prof["relay"] and time.monotonic() < due:
+            return
+        self._sites = (prof["relay"], time.monotonic() + 3600.0)
+        try:
+            req = urllib.request.Request(prof["relay"] + "/sites", headers={"Accept": "application/jose"})
+            with tls.urlopen_direct(req, timeout=10) as r:
+                raw = r.read(remote.MAX_JWS + 1)
+            remote.keep_sites(raw.decode("ascii").strip(), prof["relay"])
+            self._sites = (prof["relay"], time.monotonic() + SITES_EVERY)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:   # (a relay without a list: its pinned site is the only one)
+                self.notify("sites", {"why": f"the relay answered {e.code}"})
+        except remote.RemoteError as e:
+            self.notify("sites", {"why": str(e)})
+        except (OSError, ValueError):   # (unreachable: the ticket says so next)
+            pass
+
     def _ticket(self, ident: dict, prof: dict) -> str:
         """A one-minute ticket from the relay, for this PC's pass (no secret shown) or its secret."""
         held = remote.relay_pass()
@@ -573,6 +596,7 @@ class Link:
             raise _Later(POLL_LINKING[0], "linking", "Waiting for the link to be opened.")
         if self._status["state"] not in ("linking", "resting", "unregistered"):   # (asking again says what it said, until answered)
             self._set("connecting")
+        self._ask_sites(prof)
         ticket = self._ticket(ident, prof)
         url = ("wss:" if prof["relay"].startswith("https://") else "ws:") + prof["relay"].split(":", 1)[1] + "/pc/" + ident["pcid"]
         ws = wsclient.connect(url, protocols=["undercover.v1", "ticket." + ticket], context=tls.context())

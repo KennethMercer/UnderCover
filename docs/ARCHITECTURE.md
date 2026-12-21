@@ -952,6 +952,15 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
   and so does choosing another host before anyone has linked.
+- **The relay's site list.** A relay may be reached from more than one site. It says which in a list it signs with
+  the same pinned key (`GET <relay>/sites`: a compact JWS, `typ` `uc-sites`, claims `{sites, v, iat}`: one to eight bare
+  https origins, the list's number, when it was signed). The PC asks for it as it connects, at most every six hours
+  (`remotelink.Link._ask_sites`), and keeps it (`remote.keep_sites`) only if it was signed within the last day, its
+  number isn't lower than the kept list's, and it isn't another list under the same number: a host raises `v` with
+  every change, so a site it took off can't be handed back. A proof of who someone is has `typ` `uc-enrol`; neither
+  passes as the other. Link and Add a device links lead to the list's first site, or to the owner's pick from it
+  (`POST /api/remote/site`, at the PC only; the card shows the pick when there is more than one site). With no list
+  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
   called, or that it must enrol; a known device answers READY, and it is vouched for, listed and marked as used on
