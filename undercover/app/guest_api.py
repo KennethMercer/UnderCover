@@ -1,7 +1,15 @@
-"""A guest's files (sharing; nothing asks yet: the gate does, in its own part). The index core/guest.py describes,
-made from the three stores a guest's things live in."""
-from ..core import guest
-from ..frontman import history, songs
+"""What a guest is given (sharing; nothing asks yet: the gate does, in its own part). Their files: the index
+core/guest.py describes, made from the three stores a guest's things live in. Their views: each built for a guest from
+a list of the keys it has, never the owner's answer with keys taken out, so a key added for the owner tomorrow is not a
+guest's by default."""
+import time
+
+from pathlib import Path
+
+from ..core import config, guest, jobs, worklist
+from ..frontman import history, pipeline, songs
+from ..frontman.api import _ui_defaults
+from ..safehouse import library
 from ..speakeasy import speak
 
 
@@ -13,3 +21,165 @@ def files(mark) -> frozenset:
 def may_file(mark, resolved) -> bool:
     """Whether the file a request would open (its real path, resolved by the caller) is this guest's."""
     return guest.names(files(mark), resolved)
+
+
+# -- a guest's views ---------------------------------------------------------------------------------------------------
+STATUS_KEYS = ("build", "client", "guest", "device", "afar", "models", "paused", "ahead", "job")
+# a job of theirs, from its snapshot: what it is and how far along. Never its log (the PC's paths and names), the
+# engine's settings, the graphics card's numbers, a training project or what a job works on
+JOB_KEYS = ("id", "kind", "state", "title", "created", "ended", "pausing", "stage", "retry", "message", "events", "next",
+            "progress", "eta", "total_left", "stage_left", "index", "of", "elapsed", "step", "step_n", "steps",
+            "waits_for", "plan_steps", "sid", "step_frac", "step_left", "n", "n_of", "unit", "doing")
+SEEN_S = 3600   # a finished job of theirs stays in their list this long (as the owner's does)
+
+
+def _unfinished() -> list:
+    return [j for j in list(jobs.JOBS.values()) if not j.finished]
+
+
+def status(mark, who: dict, build) -> dict:
+    """GET /api/status for the guest with this mark. who: the session's own record (the person's label and the
+    device's name, as the owner wrote them). Exactly STATUS_KEYS:
+    models  "ready", "loading", "starting" or "error": one word, never the PC's own sentence about its graphics card
+    paused  the owner has paused the PC's work
+    ahead   how many jobs that aren't theirs are in front of their first waiting one (of any they would start now, when
+            none of theirs waits). A number and nothing else: it does tell a guest that the PC is in use
+    job     their own running job's id, or None"""
+    mine = [j for j in _unfinished() if guest.may(j, mark)]
+    waiting = min((j.created for j in mine if j.state == "queued"), default=None)
+    ahead = sum(1 for j in _unfinished() if not guest.may(j, mark) and (waiting is None or j.created < waiting))
+    running = sorted((j for j in mine if j.state == "running"), key=lambda j: j.created)
+    word = str(jobs.STATUS.get("models") or "starting").split(":")[0]
+    return {"build": build, "client": "remote", "guest": True,   # (guest: the page hides the owner's controls; the gate decides)
+            "device": who.get("name"),
+            "afar": {"person": who.get("label"), "device": who.get("name"), "owner": False, "full": False},
+            "models": word if word in ("ready", "loading", "starting") else "error",
+            "paused": worklist.held(), "ahead": ahead, "job": running[0].id if running else None}
+
+
+# what a guest's job waits for: one of these words, never the id or the name of the job in front (it may be the
+# owner's or another guest's). With it the sentence is ours: the engine's own names the job it waits for
+WAITS = {"the song": "Preparing the song first…", "other work": "Waiting for other work on this PC to finish.",
+         "Low profile": "Waiting for room on this PC.", "YouTube": "Waiting for YouTube."}
+
+
+def _waiting(d: dict) -> dict:
+    """A job's snapshot or event that says it waits, as a guest is told it. A job held at the stage "waiting" with
+    no reason given (the PC is busy with something of the owner's: the sentence written for the owner names it and
+    says where to answer) gets our sentence too."""
+    w = d.get("waits_for")
+    if w is None:
+        out, word = {k: v for k, v in d.items() if k != "waits_for"}, "Low profile"
+        if d.get("stage") != "waiting":
+            return out
+    else:
+        word = w if isinstance(w, str) and w in ("Low profile", "YouTube") else "the song" if d.get("stage") == "preparing" else "other work"
+        out = {**d, "waits_for": word}
+    for k in [k for k in ("message", "label") if k in out] or ["label"]:
+        out[k] = WAITS[word]
+    return out
+
+
+def _job(j) -> dict:
+    try:
+        snap = j.snapshot(log=False)
+    except Exception:   # noqa: BLE001 - one odd job mustn't hide the others
+        snap = {"id": j.id, "kind": j.kind, "state": j.state, "title": j.title}
+    return _waiting({k: snap[k] for k in JOB_KEYS if k in snap})
+
+
+def job(mark, job_id):
+    """The job with this id if it is this guest's; LookupError for the owner's, another guest's and one that never was,
+    alike. For a job's events, Cancel and Retry: looked up here first, and only what this returns is acted on."""
+    j = jobs.JOBS.get(job_id) if isinstance(job_id, str) else None
+    if j is None or not guest.may(j, mark):
+        raise LookupError("Not found")
+    return j
+
+
+def job_list(mark) -> list:
+    """GET /api/jobs for a guest: their own jobs, running or finished within the hour, newest first."""
+    now = time.time()
+    mine = [j for j in list(jobs.JOBS.values()) if guest.may(j, mark) and (not j.finished or (j.ended and now - j.ended < SEEN_S))]
+    return [_job(j) for j in sorted(mine, key=lambda j: -j.created)]
+
+
+# a job's live event for a guest: how far along it is. Never the log lines that ride on the owner's events, the
+# engine's settings, a plan, or a result (the page reads the finished thing from the guest's own lists)
+EVENT_KEYS = ("at", "stage", "message", "label", "frac", "fraction", "final", "state", "eta", "total_left", "stage_left",
+              "index", "of", "elapsed", "step", "step_n", "steps", "waits_for", "next", "plan_steps", "sid", "step_frac",
+              "step_left", "n", "n_of", "unit", "doing")
+
+
+def event(ev: dict) -> dict:
+    """One event of a guest's own job, as it is sent to them."""
+    return _waiting({k: ev[k] for k in EVENT_KEYS if k in ev})
+
+
+# the rows of a guest's lists, key by key: the owner's rows are made by the same functions, and a key added to one of
+# those is not a guest's until it is added here
+RECENT_KEYS = ("id", "title", "voice", "kept", "kept_at", "recent", "created", "seconds", "options", "output", "output_name",
+               "original", "vocal", "backing", "edits", "edited_from", "backing_voice", "duet_voice", "notes")
+COVER_KEYS = ("id", "title", "voice", "kept", "kept_at", "recent", "backing_voice", "duet_voice", "created", "seconds",
+              "options", "notes", "file", "format", "size", "duration", "song_id", "song_source", "url", "original", "vocal")
+SPEECH_KEYS = ("id", "title", "text", "voice", "reader", "reader_auto", "speed", "pitch", "created", "duration", "seconds",
+               "file", "mp3", "mode", "engine", "pace", "kept", "kept_at", "recent", "directions_unknown", "directions_held",
+               "not_english", "url", "mp3_url", "size", "format")
+SONG_ROW_KEYS = ("id", "title", "duration", "key", "sample_rate", "channels", "lufs", "source", "source_url", "size", "stems",
+                 "stems_size", "stems_old_model", "covers", "cover_titles", "last_used", "used", "url", "sample", "artist")
+
+
+def _rows(rows: list, keys: tuple) -> list:
+    return [{k: r[k] for k in keys if k in r} for r in rows]
+
+
+def recent_covers(mark) -> list:
+    """GET /api/history for a guest: their own recent tray."""
+    return _rows(pipeline.history_items_for(mark), RECENT_KEYS)
+
+
+def recent_speech(mark) -> list:
+    """GET /api/speak/recent for a guest: their own recent tray."""
+    return _rows(speak.list_speech_for(mark, everything=False), SPEECH_KEYS)
+
+
+def covers_config() -> dict:
+    """GET /api/config for a guest: the covers page's starting values as UnderCover ships them, never the owner's own
+    settings."""
+    return _ui_defaults(config.defaults())
+
+
+def library_covers(mark) -> list:
+    """The Library's covers for a guest: their own, each with its song's details only if it is a song they hold."""
+    mine = {m["id"]: m for m in (songs.for_guest(m, mark) for m in songs.held(mark))}
+    return _rows([library.cover_row(h, mine) for h in guest.visible(pipeline.history(), mark)], COVER_KEYS)
+
+
+def library_speech(mark) -> list:
+    return _rows(speak.list_speech_for(mark), SPEECH_KEYS)
+
+
+def library_songs(mark) -> list:
+    """The Library's songs for a guest: the songs they hold, under their own name for each, counted and named by
+    their own covers. No stems (the PC's working files), no other holder, no other name."""
+    by_song: dict = {}
+    for h in guest.visible(pipeline.history(), mark):
+        by_song.setdefault(Path(h["song"]).stem, []).append(h)
+    out = []
+    for m in songs.held(mark):
+        row = library.song_row(m["id"], songs.for_guest(m, mark), by_song.get(m["id"], []), [])
+        if songs.holders(m) != {mark}:   # (the file's own date is when the song first came here: someone else's bringing)
+            row["last_used"] = row["used"] or 0.0
+        out.append(row)
+    out.sort(key=lambda x: -x["last_used"])
+    return _rows(out, SONG_ROW_KEYS)
+
+
+def library_summary(mark) -> dict:
+    """The Library's header for a guest: how many things of theirs there are. Nothing of the PC's drives, folders or
+    totals (the owner's summary is those)."""
+    cv, sp = library_covers(mark), library_speech(mark)
+    counts = {"covers": len(cv), "speech": len(sp), "songs": len(songs.held(mark))}
+    return {"guest": True, "counts": counts,
+            "tabs": {"kept": {**counts, "covers": sum(1 for x in cv if x["kept"]), "speech": sum(1 for x in sp if x["kept"])},
+                     "recent": {"covers": sum(1 for x in cv if x["recent"]), "speech": sum(1 for x in sp if x["recent"])}}}

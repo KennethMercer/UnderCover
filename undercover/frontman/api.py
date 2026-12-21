@@ -763,8 +763,10 @@ def _duet_options(o: dict, voice: str, duration: float | None = None) -> dict:
     return {"duet_voice": dv, "duet_way": way, "duet_octave": doct, "duet_plan": plan, "duet_backing": back}
 
 
-def _ui_defaults() -> dict:
-    c, r, s = CONFIG["conversion"], CONFIG["remix"], CONFIG["separation"]
+def _ui_defaults(cfg: dict | None = None) -> dict:
+    """What the covers page starts from: the owner's settings, or (cfg given) another set read the same way."""
+    cfg = CONFIG if cfg is None else cfg
+    c, r, s = cfg["conversion"], cfg["remix"], cfg["separation"]
     return {"key": c["key"], "octave": c["octave"], "index_ratio": c["index_ratio"], "protect": c["protect"],
             "volume_envelope": c["volume_envelope"], "quality": s["quality"], "dereverb": s["dereverb"],
             "karaoke": s["karaoke"], "reverb": r["reverb"], "format": r["format"],
