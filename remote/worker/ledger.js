@@ -73,7 +73,9 @@ export class Ledger {
 
   // A connection is about to reach a Relay; the door has checked its ticket. A visitor's call is charged to its
   // account; when its PC can be reached, it is also charged there and then for everything it can cost before the PC
-  // vouches for it. A PC's must still be registered with the secret its pass was made for, and is charged to its owner.
+  // vouches for it. The PC's own owner is charged to the PC's share instead, never to "pre" or its waits, so other
+  // accounts can't keep an owner from their own PC. A PC's must still be registered with the secret its pass was made
+  // for, and is charged to its owner.
   async connect(d, { role, pcid, sub, hash }) {
     if (!SUB.test(sub || "") || !PCID.test(pcid || "")) return BAD;
     if (role === "c") {
@@ -81,8 +83,15 @@ export class Ledger {
       const row = await this.storage.get("pc:" + pcid);
       if (!row) return { ok: false, why: "unknown" };
       if (!row.on) return { ok: false, why: "offline", seen: row.seen || 0 };
-      if ((d.wait[sub] || 0) >= WAIT_PER_SUB) return this.rest("wait");
       const more = CLIENT_COST - 1;
+      if (row.sub === sub) {   // the owner, at their own PC
+        if (d.total + more > DAY) return this.rest("resting");
+        if ((d.own[sub] || 0) + more > PER_PC) return this.rest("pc");
+        d.total += more;
+        add(d.own, sub, more);
+        return { ok: true };
+      }
+      if ((d.wait[sub] || 0) >= WAIT_PER_SUB) return this.rest("wait");
       if (d.total + more > DAY) return this.rest("resting");
       if (d.pre + CLIENT_COST > PRE_DAY) return this.rest("pre");
       if (d.sub[sub] + more > PER_SUB) return this.rest("sub");
@@ -147,7 +156,7 @@ export class Ledger {
   settle(d, owner, subs, vouched) {
     for (const [sub, n] of counts(subs)) if (SUB.test(sub) && Number.isInteger(n) && n > 0 && n <= BLOCK) add(d.sub, sub, n);
     for (const [sub, n] of counts(vouched)) {
-      if (!SUB.test(sub) || !Number.isInteger(n) || n <= 0 || n > BLOCK) continue;
+      if (!SUB.test(sub) || !Number.isInteger(n) || n <= 0 || n > BLOCK || sub === owner) continue;   // (the owner prepaid from its share)
       const moved = Math.min(d.pre, n * CLIENT_COST);
       d.pre -= moved;
       add(d.own, owner, moved);
@@ -182,18 +191,20 @@ export class Ledger {
 
   // A Relay turned away a visitor this Ledger let through (its PC had gone without a word, or too many were waiting
   // there): what the visitor prepaid is given back, so it cost its account the three calls it made (this one
-  // included) and nothing to "pre".
+  // included) and nothing to "pre". The owner's prepaid share goes back to the PC's share.
   async away(d, { pcid, sub, offline = false, gen = 0 }) {
     if (!PCID.test(pcid || "") || !SUB.test(sub || "")) return BAD;
-    const back = CLIENT_COST - 2;
+    const back = CLIENT_COST - 2, row = await this.storage.get("pc:" + pcid);
     d.total = Math.max(0, d.total - back);
-    d.pre = Math.max(0, d.pre - CLIENT_COST);
-    d.sub[sub] = Math.max(1, (d.sub[sub] || 0) - back + 1);
-    if ((d.wait[sub] = Math.max(0, (d.wait[sub] || 0) - 1)) === 0) delete d.wait[sub];
-    if (offline === true) {
-      const row = await this.storage.get("pc:" + pcid);
-      if (row && row.on && (row.gen || 0) === gen) await this.storage.put("pc:" + pcid, { ...row, on: false });
+    if (row && row.sub === sub) {
+      d.own[sub] = Math.max(1, (d.own[sub] || 0) - back);
+      add(d.sub, sub, 1);
+    } else {
+      d.pre = Math.max(0, d.pre - CLIENT_COST);
+      d.sub[sub] = Math.max(1, (d.sub[sub] || 0) - back + 1);
+      if ((d.wait[sub] = Math.max(0, (d.wait[sub] || 0) - 1)) === 0) delete d.wait[sub];
     }
+    if (offline === true && row && row.on && (row.gen || 0) === gen) await this.storage.put("pc:" + pcid, { ...row, on: false });
     return { ok: true };
   }
 

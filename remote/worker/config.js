@@ -2,12 +2,18 @@
 
 // The page that may use the relay (the shell), and the Supabase project whose Discord logins it accepts. The project
 // is pinned: a token is never asked where it came from.
-export const ORIGIN = "https://undercover.catcave.gg";
+// The sites whose pages may use this relay, in the host's order (the first is where a PC's invite links point). The
+// relay publishes this list signed (GET /relay/sites). Raise SITES_V by hand with EVERY change to SITES, once the list
+// has been published: a PC refuses a lower v than the list it kept, and a different list under the same v. Each site
+// is an https origin only (no path, no last slash), at most 100 characters, 1 to 8 of them, none twice.
+export const SITES = ["https://undercover.catcave.gg"];
+export const SITES_V = 1;
+export const ORIGIN = SITES[0];
 export const SUPABASE = "https://trufuzbpuagdbhcnuqnr.supabase.co";
 export const ISSUER = SUPABASE + "/auth/v1";
 export const JWKS_URL = ISSUER + "/.well-known/jwks.json";
 
-// The account's Durable Object requests are shared with catcave's own Workers (100,000 a day on Workers Free).
+// The account's requests (100,000 a day on Workers Free) are shared with the site's own Worker at goundercover.app.
 // The relay keeps itself to DAY of them, and to these shares.
 export const DAY = 25000;          // everything the relay may use in a day (UTC)
 export const PER_PC = 8000;        // one account's PCs, together
@@ -16,7 +22,7 @@ export const PRE_DAY = 2000;       // connections that never got as far as a PC 
 export const ANON_DAY = 1500;      // tries at a PC's secret that opened nothing (the one thing here that needs no login)
 export const WAIT_PER_SUB = 30;    // one account's connections that reached a PC and weren't vouched for (yet), a day
 export const REPORT_AFTER = 4;     // a Relay tells the Ledger its PC's vouches once this many are untold (and as the PC goes)
-// Tries at a PC's secret from one address (an IPv6 address counts as its /64): a wrong secret at a registered PC, and a
+// Tries at a PC's secret from one address (an IPv6 address counts as its /48 here): a wrong secret at a registered PC, and a
 // PC nobody has registered yet (a PC waiting for its owner to link it asks every few seconds, for up to ten minutes).
 export const WRONG_PER_IP_HOUR = 3;
 export const EARLY_PER_IP_HOUR = 60;

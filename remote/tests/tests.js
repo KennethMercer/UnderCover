@@ -424,6 +424,23 @@ async function fairnessChecks() {
     eq((await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [SUB(5)]: 1 } })).ok, true);
   }
   eq([w.day().wait[SUB(5)], w.day().pre], [undefined, (cfg.WAIT_PER_SUB + 1) * cfg.CLIENT_COST]);
+  // the owner at their own PC: charged to the PC's share, never to "pre" or its waits, so others' unvouched tries
+  // (here: "pre" full) can't keep them out; their vouches and their turned-away visits leave "pre" alone too
+  {
+    const pre = w.day().pre, own = w.day().own[SUB(1)];
+    w.setDay({ ...w.day(), pre: cfg.PRE_DAY });
+    eq((await w.ask({ op: "connect", role: "c", sub: SUB(4), pcid: PC(1) })).why, "pre");
+    for (let i = 0; i < cfg.WAIT_PER_SUB + 5; i++) eq((await w.ask({ op: "connect", role: "c", sub: SUB(1), pcid: PC(1) })).ok, true, "owner visit " + i);
+    eq([w.day().pre, w.day().wait[SUB(1)], w.day().own[SUB(1)] - own], [cfg.PRE_DAY, undefined, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1)]);
+    await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [SUB(1)]: 2 } });
+    eq([w.day().pre, w.day().own[SUB(1)] - own], [cfg.PRE_DAY, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1) + 1]);   // (+1: the report)
+    const before = { own: w.day().own[SUB(1)], sub: w.day().sub[SUB(1)] || 0 };
+    await w.ask({ op: "away", pcid: PC(1), sub: SUB(1) });
+    eq([w.day().pre, w.day().own[SUB(1)], w.day().sub[SUB(1)]], [cfg.PRE_DAY, before.own - (cfg.CLIENT_COST - 2), before.sub + 1]);
+    w.setDay({ ...w.day(), pre, own: { ...w.day().own, [SUB(1)]: cfg.PER_PC } });   // the PC's share used up: the owner waits too
+    eq((await w.ask({ op: "connect", role: "c", sub: SUB(1), pcid: PC(1) })).why, "pc");
+    w.setDay({ ...w.day(), own: { ...w.day().own, [SUB(1)]: own } });
+  }
   // the PC goes: the Relay's report says so, and the next visitor hears it from the Ledger
   w.clock.now += 1000;
   await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), gone: true });   // (no number: not this connection's word)
@@ -736,7 +753,7 @@ async function relayChecks() {
 const req = (method, path, { headers = {}, body = null } = {}) => {
   const text = body === null ? "" : typeof body === "string" ? body : JSON.stringify(body);
   const length = body === null ? {} : { "Content-Length": String(enc.encode(text).length) };
-  return { method, url: "https://undercover.catcave.gg" + path, headers: new Head({ "CF-Connecting-IP": "203.0.113.5", ...length, ...headers }), text: async () => text };
+  return { method, url: "https://goundercover.app" + path, headers: new Head({ "CF-Connecting-IP": "203.0.113.5", ...length, ...headers }), text: async () => text };
 };
 const post = (path, body, origin = cfg.ORIGIN, extra = {}) => req("POST", path, { headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}), ...extra }, body });
 const ws = (path, t, h = {}) => req("GET", path, { headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "undercover.v1, ticket." + t, ...h } });
@@ -759,6 +776,27 @@ async function doorChecks() {
   const no403 = [403, { error: "refused" }], no400 = [400, { error: "bad" }];
   const shell = { Origin: cfg.ORIGIN };
   eq(await go(req("GET", "/relay/health")), [200, "ok"]);
+  // the site list: signed with the relay's key as uc-sites (so it passes for nothing else), no Durable Object asked
+  {
+    const asked0 = w.calls.length, res = await door.handle(req("GET", "/relay/sites"), env), jws = await res.text();
+    eq([res.status, res.headers.get("Content-Type"), res.headers.get("Cache-Control"), w.calls.length - asked0], [200, "application/jose", "public, max-age=300", 0]);
+    const [h, c, sig] = jws.split(".");
+    const head = JSON.parse(new TextDecoder().decode(auth.unb64u(h))), claims = JSON.parse(new TextDecoder().decode(auth.unb64u(c)));
+    eq([head, claims.sites, claims.v, Math.abs(claims.iat - Date.now() / 1000) < 5], [{ alg: "EdDSA", kid: key.kid, typ: "uc-sites" }, cfg.SITES, cfg.SITES_V, true]);
+    ok(await crypto.subtle.verify({ name: "Ed25519" }, key.pub, auth.unb64u(sig), enc.encode(h + "." + c)), "the site list's signature");
+    // what a PC takes (the maintainers' notes, Remote): 1 to 8 https origins, each at most 100 characters, none twice; v a
+    // whole number from 1 to 2^31-1; the JWS at most 2048 bytes
+    ok(jws.length <= 2048 && cfg.SITES.length >= 1 && cfg.SITES.length <= 8 && new Set(cfg.SITES).size === cfg.SITES.length
+      && cfg.SITES.every(o => o.length <= 100 && /^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/.test(o) && new URL(o).origin === o)
+      && Number.isInteger(cfg.SITES_V) && cfg.SITES_V >= 1 && cfg.SITES_V <= 2 ** 31 - 1, "the site list's shape");
+    // the PC's own vector (a test key, Ed25519 seed 00..1f): the relay's signer makes the same bytes
+    const seed = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const tk = await auth.signer(JSON.stringify({ kty: "OKP", crv: "Ed25519", kid: "uc-test-vector", x: "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg", d: auth.b64u(seed) }));
+    eq(await auth.sign(tk, "uc-sites", { sites: ["https://goundercover.app", "https://two.example"], v: 7, iat: 1797000000 }),
+      "eyJhbGciOiJFZERTQSIsImtpZCI6InVjLXRlc3QtdmVjdG9yIiwidHlwIjoidWMtc2l0ZXMifQ.eyJzaXRlcyI6WyJodHRwczovL2dvdW5kZXJjb3Zlci5hcHAiLCJodHRwczovL3R3by5leGFtcGxlIl0sInYiOjcsImlhdCI6MTc5NzAwMDAwMH0.pZr_nFa2HtFyGFAvp3zUX3BM3u3eRLAXVKJFjG1Xm2jX6lJnGbi_tbMcAle7-AqMWOs-AeexUQ8QCIFSAvHPBQ");
+    for (const typ of ["uc-ticket", "uc-pc", "uc-enrol"]) ok(await refused(() => auth.verify(key, typ, jws), auth.AuthError), "the site list passed for " + typ);
+    eq((await door.handle(req("POST", "/relay/sites"), env)).status, 400);
+  }
   const token = await kit.token({ sub: SUB(1) });
   const secret = "5".repeat(32), hash = await auth.sha256hex(secret);
 
@@ -886,6 +924,7 @@ async function doorChecks() {
   // addresses: an IPv6 address counts as its /64, for the limits and for the ticket
   eq([door.addr("203.0.113.5"), door.addr("2001:db8:1:2:3:4:5:6"), door.addr("2001:DB8::1"), door.addr("2001:0db8:0:0:ffff::1"), door.addr("::1")],
     ["203.0.113.5", "2001:db8:1:2::/64", "2001:db8:0:0::/64", "2001:db8:0:0::/64", "0:0:0:0::/64"]);
+  eq([door.wide(door.addr("203.0.113.5")), door.wide(door.addr("2001:db8:1:2:3:4:5:6")), door.wide(door.addr("::1"))], ["203.0.113.5", "2001:db8:1::/48", "0:0:0::/48"]);
   door.forget();
   [status, b] = await go(post("/relay/ticket", { token: await kit.token({ sub: SUB(6) }), pcid: PC(1) }, cfg.ORIGIN, { "CF-Connecting-IP": "2001:db8:1:2::aa" }));
   eq(await go(ws("/relay/c/" + PC(1), b.ticket, { ...shell, "CF-Connecting-IP": "2001:db8:1:3::aa" })), no403);
@@ -934,7 +973,13 @@ async function doorChecks() {
     door.forget(); w.setDay({ pre: cfg.PRE_DAY });
     [status, b] = await visit(6);
     eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), closedResting);
-    eq(await visit(7), resting);
+    eq(await visit(6), resting);
+    // ...remembered per visitor and PC: the PC's own owner is never told "pre", so another account's refusal can't
+    // keep the owner from their own PC
+    eq(w.ledgerState.storage.m.get("pc:" + PC(1)).sub, SUB(1));
+    [status, b] = await visit(1);
+    eq(status, 200);
+    eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), [200, "relayed"]);
     eq((await go(post("/relay/ticket", { pcid: PC(1), pass }, null)))[0], 200);
     // wrong secrets: at the ceiling the door stops asking about secrets, right or wrong; a pass still works
     door.forget(); w.setDay({ anon: cfg.ANON_DAY - 1 });
@@ -965,6 +1010,19 @@ async function doorChecks() {
     eq(w.calls.length, asked);
     eq((await go(post("/relay/ticket", { pcid: PC(1), secret }, null, from("198.51.100.21"))))[0], 200);
     eq((await go(post("/relay/ticket", { pcid: PC(1), pass }, null, from("198.51.100.20"))))[0], 200);   // a pass isn't held
+    // an IPv6 site counts as its /48 here: wrong secrets spread over its /64s share one allowance, and another site isn't held
+    door.forget(); w.setDay();
+    for (let i = 0; i < cfg.WRONG_PER_IP_HOUR; i++) eq(await go(post("/relay/ticket", { pcid: PC(1), secret: "6".repeat(32) }, null, from(`2001:db8:7:${i + 1}::9`))), no403);
+    eq(await go(post("/relay/ticket", { pcid: PC(1), secret: "6".repeat(32) }, null, from("2001:db8:7:ff::9"))), [503, { error: "slow", until: DEC20 + 3600e3 }]);
+    door.forget();   // (another isolate: the Ledger holds it too)
+    eq(await go(post("/relay/ticket", { pcid: PC(1), secret: "6".repeat(32) }, null, from("2001:db8:7:fe::9"))), [503, { error: "slow", until: DEC20 + 3600e3 }]);
+    eq((await go(post("/relay/ticket", { pcid: PC(1), secret }, null, from("2001:db8:8:1::9"))))[0], 200);
+    {   // ...while the ticket it gets is still bound to its /64
+      const [st6, b6] = await go(post("/relay/ticket", { pcid: PC(1), secret }, null, from("2001:db8:8:1::9")));
+      eq(st6, 200);
+      eq(await go(ws("/relay/pc/" + PC(1), b6.ticket, from("2001:db8:8:2::9"))), no403);
+      eq(await go(ws("/relay/pc/" + PC(1), b6.ticket, from("2001:db8:8:1::77"))), [200, "relayed"]);
+    }
     // an account's PCs' share: its pass gets no more tickets today
     door.forget(); w.setDay({ own: { [SUB(1)]: cfg.PER_PC } });
     [status, b] = await go(post("/relay/ticket", { pcid: PC(1), pass }, null));

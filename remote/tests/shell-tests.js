@@ -209,10 +209,17 @@ async function sessionEnrolAndEndings() {
     const st = s.request({ m: "GET", p: "/api/jobs" }, {});
     let heard = null;
     st.on.err = e => { heard = e.kind; };
-    pc.ws.onclose({ code: 4001, reason: JSON.stringify({ seen: 1734700000 }) });
+    pc.ws.onclose({ code: 4001, reason: "last seen 1734700000123" });
     const e = await s.closed;
-    eq([e.kind, e.detail], ["offline", { seen: 1734700000 }], "offline, with when it was last seen");
+    eq([e.kind, e.detail], ["offline", { seen: 1734700000123 }], "offline, with when it was last seen (the relay's \"last seen <ms>\")");
     eq(heard, "offline", "open streams hear it");
+    for (const [reason, want] of [["never seen", null], ['{"seen":5}', null], ["last seen 12x", null], ["last seen " + "9".repeat(16), null]]) {
+      const { pc: pcN, open: openN } = await pcKit();
+      const sN = openN();
+      await sN.hello;
+      pcN.ws.onclose({ code: 4001, reason });
+      eq((await sN.closed).detail, want, "offline, no time read from: " + reason.slice(0, 20));
+    }
     let e2 = null;
     pc.ws.onclose({ code: 4290, reason: "<b>markup</b>" });
     ok(s.state === "closed", "closed once");

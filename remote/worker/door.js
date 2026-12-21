@@ -1,9 +1,10 @@
-// UnderCover Remote's relay (undercover.catcave.gg/relay/*) passes sealed bytes between a PC and the browsers
+// UnderCover Remote's relay (goundercover.app/relay/*) passes sealed bytes between a PC and the browsers
 // allowed to reach it; it can't read them. This file is the door (worker.js hands every request to handle()):
 //
 // No cookies: the relay never sets one and never reads the Cookie header (the tests check both).
 //
 //   GET  /relay/health                     "ok"
+//   GET  /relay/sites                      the sites that may use this relay, signed (a compact JWS, typ uc-sites)
 //   POST /relay/ticket   {token, pcid}     a visitor's login (a Supabase token, in the body) -> {ticket}
 //   POST /relay/ticket   {pcid, secret}    a PC's own secret (in the body) -> {ticket, pass}
 //   POST /relay/ticket   {pcid, pass}      a PC's pass (in the body) -> {ticket}
@@ -22,7 +23,7 @@
 // daily ceiling of its own. A refused login, a bad ticket or a bad pass costs none. When the Ledger says something is
 // used up for a while (the day, or an address's hour), the door remembers until then and stops asking.
 
-import { ORIGIN, JWKS_URL, TICKET_SECONDS, ASSERT_SECONDS, PASS_DAYS, MAX_BODY, IP_BURST, IP_WINDOW_MS, CLOSE } from "./config.js";
+import { SITES, SITES_V, JWKS_URL, TICKET_SECONDS, ASSERT_SECONDS, PASS_DAYS, MAX_BODY, IP_BURST, IP_WINDOW_MS, CLOSE } from "./config.js";
 import { Jwks, verifyLogin, signer, sign, verify, sha256hex, AuthError } from "./auth.js";
 import { turnedAway } from "./relay.js";
 
@@ -31,7 +32,10 @@ const BAD = { error: "bad" }, REFUSED = { error: "refused" };
 
 export const jwks = new Jwks(async () => (await fetch(JWKS_URL, { headers: { Accept: "application/json" } })).json());
 const seen = new Map();          // address -> [window start, count], in this isolate
-const shut = new Map();          // what the Ledger said is used up -> until when: "resting", "pre", "anon", "sub:<sub>", "pc:<sub>", "wait:<sub>", "ip:<address hash>"
+// What the Ledger said is used up -> until when: "resting", "anon", "sub:<sub>", "pc:<sub>", "ip:<address hash>", and
+// per visitor and PC "pre:<sub>:<pcid>" and "wait:<sub>:<pcid>" (the Ledger never says those to a PC's own owner, so a
+// refusal elsewhere never keeps an owner from their own PC).
+const shut = new Map();
 let key = null;
 
 export function reply(status, body) {
@@ -46,6 +50,9 @@ export function addr(ip) {
   const all = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
   return all.slice(0, 4).map(x => x.replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
+// Tries at a PC's secret go by a wider net: an IPv6 /64 counts as its /48 (what one site is routed), so a block of
+// addresses can't spread its tries across many /64s. Tickets stay bound to the /64.
+export function wide(a) { return a.endsWith("::/64") ? a.split(":").slice(0, 3).join(":") + "::/48" : a; }
 
 // Requests from one address, before anything is checked.
 export function tooFast(ip, now, table = seen) {
@@ -101,7 +108,8 @@ async function ledger(env, ask, who = "", ip = "") {
   } catch { /* over the account's limit, or gone */ }
   if (!got) return { ok: false, why: "resting" };
   if (!got.ok && got.until) {
-    const name = { resting: "resting", pre: "pre", anon: "anon", sub: "sub:" + who, pc: "pc:" + who, wait: "wait:" + who, slow: ip && "ip:" + ip }[got.why];
+    const pair = ask.sub + ":" + ask.pcid;
+    const name = { resting: "resting", pre: "pre:" + pair, anon: "anon", sub: "sub:" + who, pc: "pc:" + who, wait: "wait:" + pair, slow: ip && "ip:" + ip }[got.why];
     if (name) { if (shut.size > 5000) shut.clear(); shut.set(name, got.until); }
   }
   return got;
@@ -124,6 +132,7 @@ export async function handle(request, env) {
   const ip = addr(request.headers.get("CF-Connecting-IP") || "");
   if (tooFast(ip, now) || (env.CONNECT_LIMIT && !(await env.CONNECT_LIMIT.limit({ key: ip })).success)) return reply(429, { error: "slow down" });
   try {
+    if (path === "/relay/sites" && request.method === "GET") return await sites(env, now);
     if (request.method === "POST") return await post(request, env, path, ip, now);
     if (request.method === "GET") return await connect(request, env, path, ip, now);
   } catch (e) {
@@ -134,11 +143,22 @@ export async function handle(request, env) {
 }
 
 // For the tests: forget what this isolate remembers (the per-address counts, what's used up, the key).
-export function forget() { seen.clear(); shut.clear(); key = null; }
+export function forget() { seen.clear(); shut.clear(); key = null; listed = null; }
+
+// The site list, signed with the relay's key (typ uc-sites, so it can pass for nothing else). No Durable Object is
+// asked. A PC asks at most every few hours; one signature is kept a minute per isolate.
+let listed = null;   // [when, jws]
+async function sites(env, now) {
+  if (!listed || now - listed[0] > 60e3) {
+    key = key || await signer(env.ENROL_SIGNING_KEY);
+    listed = [now, await sign(key, "uc-sites", { sites: SITES, v: SITES_V, iat: Math.floor(now / 1000) })];
+  }
+  return new Response(listed[1], { headers: { "Content-Type": "application/jose", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
+}
 
 async function post(request, env, path, ip, now) {
   const origin = request.headers.get("Origin");
-  if (origin !== null && origin !== ORIGIN) return reply(403, REFUSED);   // a browser, but not the shell
+  if (origin !== null && !SITES.includes(origin)) return reply(403, REFUSED);   // a browser, but not the shell
   const b = await body(request);
   if (!b || !PCID.test(b.pcid || "")) return reply(400, BAD);
   key = key || await signer(env.ENROL_SIGNING_KEY);
@@ -155,17 +175,18 @@ async function post(request, env, path, ip, now) {
 
   if (typeof b.secret === "string") {   // a PC with its secret (no browser, so no Origin): only the Ledger knows its hash
     if (origin !== null || !SECRET.test(b.secret)) return reply(400, BAD);
-    const no = closed(now, "resting", "anon", "ip:" + at, "pc:" + b.pcid);
+    const net = await sha256hex(wide(ip));
+    const no = closed(now, "resting", "anon", "ip:" + net, "pc:" + b.pcid);
     if (no) return refusal(no);
     const hash = await sha256hex(b.secret);
     if (path === "/relay/ticket") {
-      const got = await ledger(env, { op: "pcCheck", pcid: b.pcid, hash, ip: at }, b.pcid, at);
+      const got = await ledger(env, { op: "pcCheck", pcid: b.pcid, hash, ip: net }, b.pcid, net);
       if (!got.ok) return refusal(got);
       const pass = await sign(key, "uc-pc", { pcid: b.pcid, sub: got.sub, h: hash, exp: Math.floor(now / 1000) + PASS_DAYS * 86400 });
       return reply(200, { ticket: await pcTicket(got.sub, hash), pass });
     }
     if (path === "/relay/unregister") {
-      const got = await ledger(env, { op: "unregister", pcid: b.pcid, hash, ip: at }, b.pcid, at);
+      const got = await ledger(env, { op: "unregister", pcid: b.pcid, hash, ip: net }, b.pcid, net);
       if (!got.ok) return refusal(got);
       await kick(env, b.pcid);
       return reply(200, { ok: true });
@@ -173,10 +194,11 @@ async function post(request, env, path, ip, now) {
     return reply(404, BAD);
   }
 
-  if (origin !== ORIGIN) return reply(403, REFUSED);   // everything with a login comes from the shell
+  if (!SITES.includes(origin)) return reply(403, REFUSED);   // everything with a login comes from the shell
   const who = await verifyLogin(b.token, jwks, now);
   if (path === "/relay/ticket") {   // no Durable Object asked: the connection itself is what's charged
-    const no = closed(now, "resting", "pre", "sub:" + who.sub, "wait:" + who.sub);
+    const pair = who.sub + ":" + b.pcid;
+    const no = closed(now, "resting", "pre:" + pair, "sub:" + who.sub, "wait:" + pair);
     return no ? refusal(no) : reply(200, { ticket: await sign(key, "uc-ticket", { role: "c", pcid: b.pcid, sub: who.sub, ip: at, exp }) });
   }
   if (path === "/relay/assert") {
@@ -206,7 +228,7 @@ async function connect(request, env, path, ip, now) {
   if (!m || (request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return reply(404, BAD);
   const [, role, pcid] = m;
   const origin = request.headers.get("Origin");
-  if (role === "c" ? origin !== ORIGIN : origin !== null) return reply(403, REFUSED);
+  if (role === "c" ? !SITES.includes(origin) : origin !== null) return reply(403, REFUSED);
   const offered = (request.headers.get("Sec-WebSocket-Protocol") || "").split(",").map(s => s.trim());
   const ticket = offered.find(p => p.startsWith("ticket."));
   if (!offered.includes("undercover.v1") || !ticket) return reply(403, REFUSED);
@@ -214,7 +236,7 @@ async function connect(request, env, path, ip, now) {
   const t = await verify(key, "uc-ticket", ticket.slice(7), now);
   if (t.role !== role || t.pcid !== pcid || !SUB.test(t.sub || "") || t.ip !== await sha256hex(ip)) return reply(403, REFUSED);
   // The ticket is good. From here a refusal is a WebSocket closed with a code, which a browser can read.
-  const no = closed(now, "resting", ...(role === "c" ? ["pre", "sub:" + t.sub, "wait:" + t.sub] : ["pc:" + t.sub]));
+  const no = closed(now, "resting", ...(role === "c" ? ["pre:" + t.sub + ":" + pcid, "sub:" + t.sub, "wait:" + t.sub + ":" + pcid] : ["pc:" + t.sub]));
   if (no) return turnedAway(closeCode(no.why));
   const got = await ledger(env, { op: "connect", role, pcid, sub: t.sub, hash: t.h }, t.sub);
   if (got.why === "offline") return turnedAway(CLOSE.offline, Number.isInteger(got.seen) && got.seen > 0 ? "last seen " + got.seen : "never seen");
