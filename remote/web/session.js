@@ -6,6 +6,8 @@
 //   HELLO 0x01 (PC, JSON)   ENROL 0x02 (us, JSON, stream 0)   ERROR 0x03 (PC, JSON {error}, then the session ends)
 //   READY 0x04 (us, stream 0, empty: a known device's first frame, sent the moment it reads HELLO and before the page
 //   is fetched; an older PC ignores it)
+//   WATCH 0x20 (us, stream 0, JSON {on, hidden}: tell me when my status or jobs change; only to a PC whose HELLO
+//   carried "watch")   STATE 0x21 (PC, stream 0, JSON {status, jobs, ask, off}: what changed; see SealedFrame)
 //   REQ 0x10 (us, JSON {m, p, h, n})   BODY 0x11   END 0x12   RES 0x13 (PC, JSON {s, h})   CANCEL 0x14   CREDIT 0x15 (u32)
 // Streams are ours, start at 1 and only go up. We may send 1 MiB of a body before the PC grants more; the PC may send
 // 2 MiB of an answer before we grant more, so the caller must grant (stream.grant) as it consumes.
@@ -17,6 +19,8 @@ import * as noise from "./noise.js";
 import * as wire from "./wire.js";
 
 export const HELLO = 0x01, ENROL = 0x02, ERROR = 0x03, READY = 0x04, REQ = 0x10, BODY = 0x11, END = 0x12, RES = 0x13, CANCEL = 0x14, CREDIT = 0x15;
+export const WATCH = 0x20, STATE = 0x21;
+const WATCH_MAX = 3600;   // the longest silence a PC may promise (HELLO's "watch", in seconds); more is read as none
 const HEAD = 5;
 const MAX_PLAIN = noise.MAX_MSG - noise.TAG;
 export const MAX_CHUNK = MAX_PLAIN - HEAD;   // body bytes in one frame
@@ -161,6 +165,7 @@ export class Session {
       return this._fail(new SessionError(said, "refused"));
     }
     if (this.state !== "open") throw new SessionError("A frame before the PC said hello.");
+    if (type === STATE && id === 0) return this._stateFrame(body);
     const st = this.streams.get(id);
     if (!st) return;   // a late frame for a stream that has ended: harmless
     if (type === RES) {
@@ -198,12 +203,42 @@ export class Session {
     if (this.state !== "hello" && this.state !== "enrol") throw new SessionError("An unexpected hello.");
     const clean = v => typeof v === "string" ? v.slice(0, 120) : "";
     const info = { app: clean(h.app), pc: clean(h.pc).slice(0, 40), person: clean(h.person), device: clean(h.device), owner: h.owner === true, full: h.full === true,
-                   groups: Array.isArray(h.groups) ? h.groups.filter(g => typeof g === "string").slice(0, 16).map(clean) : [] };
+                   groups: Array.isArray(h.groups) ? h.groups.filter(g => typeof g === "string").slice(0, 16).map(clean) : [],
+                   watch: Number.isInteger(h.watch) && h.watch >= 1 && h.watch <= WATCH_MAX ? h.watch : 0 };
     const first = this.state === "hello";   // (after ENROL, the ENROL itself was the first frame)
     this.state = "open";
     clearTimeout(this.deadline);
     if (first) { this._send(READY, 0); this._flush(); }
+    this.info = info;
     this._helloR(info);
+  }
+
+  // Pushed status: ask the PC to tell us when the status or jobs change ({} = watch, shown), or to stop ({on: false}).
+  // Only for a PC whose HELLO said "watch" (an older one doesn't know the frame).
+  watch({ on = true, hidden = false } = {}) {
+    if (this.state !== "open" || !this.info || !this.info.watch) return false;
+    const w = {};
+    if (on !== true) w.on = false;
+    else if (hidden === true) w.hidden = true;
+    this._send(WATCH, 0, enc.encode(JSON.stringify(w)));
+    return true;
+  }
+
+  // A STATE: what changed, handed to onState as {status?, jobs?, ask?: [...], off?: true}, or null if it couldn't be
+  // read (the caller stops trusting pushes; the session itself goes on). A key that is absent means "as before".
+  _stateFrame(body) {
+    if (!this.onState) return;
+    const v = json(body, MAX_PLAIN);   // (one frame at most: the PC asks for a GET of anything larger)
+    let out = null;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      out = {};
+      if ("status" in v) out.status = v.status;
+      if ("jobs" in v) out.jobs = v.jobs;
+      if ("ask" in v) out.ask = Array.isArray(v.ask) && v.ask.length <= 2 && v.ask.every(a => a === "status" || a === "jobs") ? [...new Set(v.ask)] : null;
+      if ("off" in v) out.off = v.off === true ? true : null;
+      if (out.ask === null || out.off === null) out = null;
+    }
+    this.onState(out);
   }
 
   // A new device's one try: {code, proof, name}. Resolves with the HELLO that follows, or rejects (the PC said no).
