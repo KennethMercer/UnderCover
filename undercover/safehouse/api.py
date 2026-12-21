@@ -134,6 +134,11 @@ def _route(h, method, p):
             raise LookupError("That cover isn't there any more.")
         if method == "DELETE" and not m.group(2):
             _guard(COVER_WORK)
+            from ..core import trash
+            if trash.marked() is not None:   # asked from afar: to the trash, with its line
+                cover_history.bin_cover(item["id"])
+                return h._json({"ok": True, "trash": True})
+            trash.never_afar("Deleting a cover")
             for f in (item["output"], item.get("converted_vocal"), item.get("converted_backing")):
                 if f and f != "None":
                     _retry(lambda f=f: Path(f).unlink(missing_ok=True))

@@ -423,6 +423,49 @@ def move_within(moves, within: Path):
         fsutil.retry(lambda s=s, d=d: os.replace(s, d))
 
 
+def rename_into(moves, within: Path):
+    """The trash's move (core/trash.py): rename files AND folders inside one folder, deleting and copying nothing.
+    Everything is checked before anything moves, and one bad path refuses the whole call:
+    - every source and target must be inside `within` and never `within` itself; a source must exist and be no link;
+    - a target must not exist: nothing is ever replaced;
+    - test mode (ALLOWED_ROOTS): refuse() applies, as for every delete and move.
+    Only os.rename, on purpose: never a copy-then-delete (shutil.move) and never a replace. A rename that fails (a file
+    in use, another drive) undoes the ones before it and raises, so the call moved everything or nothing.
+    moves: [(src, dst)]. Target folders are created."""
+    todo = [(Path(s), Path(d)) for s, d in moves]
+    for s, d in todo:
+        for p in (s, d):
+            if ALLOWED_ROOTS is not None:
+                why = refuse([p])
+                if why:
+                    raise ModelError(why)
+            if not _inside(p, within) or _same(p, within):
+                raise ModelError(f"{p} isn't inside {within}; nothing was moved.")
+        if s.is_symlink() or not s.exists():
+            raise ModelError(f"{s} isn't there, or is a link; nothing was moved.")
+        if os.path.lexists(d):
+            raise ModelError(f"{d} already exists; nothing was moved.")
+    places = [os.path.normcase(os.path.abspath(p)) for pair in todo for p in pair]
+    if len(set(places)) < len(places) or any(_inside(a, b) and not _same(a, b) for a, _ in todo for b, _ in todo):
+        raise ModelError("Two of those overlap; nothing was moved.")
+    done = []
+    try:
+        for s, d in todo:
+            d.parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(d):   # (looked at again right before: a rename never lands on something)
+                raise ModelError(f"{d} already exists; nothing was moved.")
+            fsutil.retry(lambda s=s, d=d: os.rename(s, d))
+            done.append((s, d))
+    except BaseException:
+        for s, d in reversed(done):
+            try:
+                if not os.path.lexists(s):
+                    os.rename(d, s)
+            except OSError:
+                pass   # (what couldn't go back stays where it landed: the caller's record says where)
+        raise
+
+
 def remove_empty(d: Path, within: Path):
     """Remove the folder d if it is empty (what move_within left behind); same checks as move_within, never a file."""
     d = Path(d)

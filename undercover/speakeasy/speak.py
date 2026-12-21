@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from ..core import fsutil, jobs, manifest, platform, tray
+from ..core import fsutil, jobs, manifest, platform, trash, tray
 from ..core.config import CONFIG, path
 from ..core.files import file_url
 from ..core.jobs import Cancelled
@@ -748,6 +748,10 @@ def get_speech(sid: str) -> dict:
 
 
 def delete_speech(sid: str):
+    """Asked from afar it goes to the trash (core/trash.py); at the PC it is for good."""
+    if trash.marked() is not None:
+        return _bin_speech(sid)
+    trash.never_afar("Deleting a speech")
     with LOCK:
         f, m = _meta(sid)
         for name in (m.get("file"), m.get("mp3")):
@@ -756,6 +760,32 @@ def delete_speech(sid: str):
         f.unlink(missing_ok=True)
         if re.fullmatch(r"\w+", m.get("job") or ""):
             shutil.rmtree(parts_dir(m["job"]), ignore_errors=True)   # its sentences, kept for the page's player
+
+
+def _bin_speech(sid: str):
+    """A speech deleted from afar: its audio and its description are moved to the trash. Its sentences in the working
+    folder are re-made when needed, so they are removed."""
+    with LOCK:
+        f, m = _meta(sid)
+        names = [n for n in (m.get("file"), m.get("mp3")) if isinstance(n, str) and n and Path(n).name == n]
+        trash.take("speech", m.get("title") or "a speech", [speech_dir() / n for n in names] + [f], {"id": sid})
+        if re.fullmatch(r"\w+", m.get("job") or ""):
+            d = parts_dir(m["job"])
+            trash.allow(d)
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    sid = record.get("id")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{10}", sid):
+        raise ValueError("it has no speech id")
+    if (any(p["key"] != "output_dir" or p["dir"] or not re.fullmatch(r"speech/[^/]+", p["rel"]) for p in parts)
+            or f"speech/{sid}.json" not in [p["rel"] for p in parts]):
+        raise ValueError("its files aren't a speech's")
+    return {"id": sid}
+
+
+trash.KINDS["speech"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None}
 
 
 def rename_speech(sid: str, name: str) -> dict:

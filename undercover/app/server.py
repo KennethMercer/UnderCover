@@ -34,7 +34,7 @@ from ..doubleagent import night  # noqa: F401 - registers the overnight queue's 
 from ..doubleagent import cadence  # noqa: F401 - registers the cadence items (phase 4) and the engines' add-ons
 from ..speakeasy import api as speakeasy_api
 from ..speakeasy import speak  # noqa: F401 - registers SpeakEasy's user-facing errors
-from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, vault_api
+from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, trash_api, vault_api
 
 UCFG = CONFIG["ui"]
 PKG = Path(__file__).resolve().parents[1]   # the undercover package
@@ -536,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
             if (train_api.handle(self, "GET", p) or safehouse_api.handle(self, "GET", p)
                     or frontman_api.handle(self, "GET", p) or speakeasy_api.handle(self, "GET", p)
                     or doctor_api.handle(self, "GET", p) or phone_api.handle(self, "GET", p)
-                    or remote_api.handle(self, "GET", p)
+                    or remote_api.handle(self, "GET", p) or trash_api.handle(self, "GET", p)
                     or themes_api.handle(self, "GET", p) or ear_api.handle(self, "GET", p)
                     or vault_api.handle(self, "GET", p) or gamepause_api.handle(self, "GET", p)):
                 return
@@ -662,7 +662,7 @@ class Handler(BaseHTTPRequestHandler):
         if (train_api.handle(self, "POST", p) or safehouse_api.handle(self, "POST", p)
                 or frontman_api.handle(self, "POST", p) or speakeasy_api.handle(self, "POST", p)
                 or doctor_api.handle(self, "POST", p) or phone_api.handle(self, "POST", p)
-                or remote_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
+                or remote_api.handle(self, "POST", p) or trash_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
                 or ear_api.handle(self, "POST", p) or vault_api.handle(self, "POST", p)
                 or gamepause_api.handle(self, "POST", p) or lowprofile_api.handle(self, "POST", p)
                 or firstrun_api.handle(self, "POST", p)):
@@ -1300,7 +1300,11 @@ class RemoteHandler(Handler):
         do = {"GET": self.do_GET, "POST": self.do_POST, "DELETE": self.do_DELETE}.get(self.command)
         if do is None:
             return self._error("Not found", 404)
-        do()
+        from ..core import trash
+        try:
+            do()
+        finally:
+            trash.clear()   # the from-afar mark (set by the gate for a delete with a trash form): one request, this thread
         if not self.wfile.answered:   # (a route that returned without a word)
             self.req.stream.respond(500, {})
 
@@ -1325,8 +1329,11 @@ class RemoteHandler(Handler):
             return self._no(f"That needs the PC ({what}): it can't be done from afar.")
         if rule == "trash":
             return self._no(f"That deletes something ({what}). From afar it waits for the trash; until then it's done at the PC.")
-        if rule == "owner" and not who["full"]:
+        if rule in ("owner", "bin") and not who["full"]:
             return self._no(f"Full rights from afar are switched off on this PC ({what}).")
+        if rule == "bin":   # a delete with a trash form: from here on this thread deletes nothing for good (core/trash.py)
+            from ..core import trash
+            trash.mark(who, what)
         self.remote = not who["full"]
         if self.remote:   # (a phone's rules: audio files only, its own cap on jobs)
             self.device = {"id": "remote-" + who["id"], "name": who["name"], "hash": None}
@@ -1648,6 +1655,10 @@ def main():
         remote_api.setup(lambda req: RemoteHandler(req).run(), about.VERSION)
     except Exception as e:   # noqa: BLE001 - never block startup
         print(f"Remote couldn't start: {e}", flush=True)
+    try:   # the trash: what deletes from afar left; a take that was cut short is settled, nothing is ever emptied here
+        trash_api.setup()
+    except Exception as e:   # noqa: BLE001 - never block startup
+        print(f"The trash couldn't be looked at: {e}", flush=True)
     _start_tray(port)
     url = f"http://{host}:{port}/"
     print(f"UnderCover is running at {url}\nKeep this window open while you use it. Press Ctrl+C to stop.")

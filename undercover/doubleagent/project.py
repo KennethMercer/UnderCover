@@ -127,6 +127,12 @@ class Project:
         return p
 
     def delete(self):
+        """For good, at the PC. Asked from afar the project's folder goes to the trash (core/trash.py)."""
+        from ..core import trash
+        if trash.marked() is not None:
+            trash.take("project", f"the training project {self.name}", [self.dir], {"name": self.name})
+            return
+        trash.never_afar("Deleting a training project")
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def source(self, sid: str) -> Source:
@@ -197,6 +203,23 @@ class Project:
                 "target_minutes": TCFG["target_minutes"],
                 "left_out": reasons, "reference": self.reference,
                 "train": {k: v for k, v in self.train.items() if k not in ("history",)}}
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    name = record.get("name")
+    if not isinstance(name, str) or not name or len(name) > 120:
+        raise ValueError("it has no project name")
+    if len(parts) != 1 or parts[0]["key"] != "cache_dir" or not parts[0]["dir"] or parts[0]["rel"] != f"training/{slug(name)}":
+        raise ValueError("its files aren't a training project's")
+    return {"name": name}
+
+
+def _register_trash():
+    from ..core import trash
+    trash.KINDS["project"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None}
+
+
+_register_trash()
 
 
 def list_projects() -> list[dict]:
