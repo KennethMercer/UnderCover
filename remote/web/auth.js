@@ -1,4 +1,4 @@
-// Signing in with Discord through catcave's Supabase project (the relay accepts its logins and nobody else's). The
+// Signing in with Discord through UnderCover's own Supabase project (the relay accepts its logins and nobody else's). The
 // shell speaks Supabase Auth's PKCE flow itself, a few requests, so no library runs on this page:
 //   1. a random verifier is kept in sessionStorage; the browser goes to /authorize with its SHA-256 (the challenge);
 //   2. Discord, then Supabase, send the browser back here with ?code=…;

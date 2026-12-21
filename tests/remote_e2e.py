@@ -1,7 +1,7 @@
 """UnderCover Remote's shell (remote/web) end to end, in headless Chrome at its real origin, with stand-ins for the
 sign-in service, the relay and the PC.
 
-The shell runs only at https://undercover.catcave.gg (remote/web/store.js onSite), so this serves remote/web over TLS
+The shell runs only at https://goundercover.app (remote/web/store.js onSite), so this serves remote/web over TLS
 on 127.0.0.1 with a throwaway certificate for that name (made here, in a temp folder deleted at the end), and Chrome is
 told to resolve the site, the sign-in service and example.invalid to this server and to accept the certificate.
 Nothing here reaches the network or the app's data folders.
@@ -52,11 +52,11 @@ sys.path.insert(0, str(ROOT))
 from undercover.core import noise, relaywire, wsclient   # noqa: E402
 
 WEB = ROOT / "remote" / "web"
-SITE_HOST = "undercover.catcave.gg"
+SITE_HOST = "goundercover.app"
 SITE = "https://" + SITE_HOST
-SUPA_HOST = "trufuzbpuagdbhcnuqnr.supabase.co"
+SUPA_HOST = "raydsuowrphalwtaiaog.supabase.co"
 LEAVE_HOST = "example.invalid"
-OFF_HOST = "catcave.gg"   # the same files served without our headers, where the shell must not run
+OFF_HOST = "undercover.example"   # the same files served without our headers, where the shell must not run
 CODE = "TESTCODE"
 
 HELLO, ENROL, ERROR, READY, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x04, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
@@ -757,7 +757,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         conn = WsConn(self.connection, w)
         if w.offline > 0:   # the relay's word that the PC isn't there, and when it last was
             w.offline -= 1
-            conn.shutdown(4001, json.dumps({"seen": int(time.time()) - 3 * 3600}))
+            conn.shutdown(4001, "last seen %d" % ((int(time.time()) - 3 * 3600) * 1000))   # as the relay says it
         conn.run()
 
 
@@ -1175,7 +1175,7 @@ def stills(page: Page, w: World, folder: Path):
     page.cdp.call("Page.reload", session=page.s)
     page.until(SHOWN.format("no-pcs"), "no PCs")
     shoot(page, folder, "no-pcs")
-    # 10 the same page somewhere else (catcave.gg/undercover/): it says where it works
+    # 10 the same page somewhere else (a copy without our headers): it says where it works
     page.cdp.call("Page.navigate", {"url": f"https://{OFF_HOST}/undercover/"}, session=page.s)
     page.until(SHOWN.format("offsite"), "the offsite note")
     shoot(page, folder, "offsite")
