@@ -21709,11 +21709,13 @@ def _link_parts(url: str) -> dict:
 
 @check("sharing, a guest's status and jobs (app/guest_api.py): the status has exactly its own keys and none of the owner's (the restart banner, the "
        "Storage move, a training's project, the game question, the tour, Low profile, the app folder); the count ahead is a number; a guest's jobs "
-       "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs")
+       "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs; FrontMan's Recent and "
+       "SpeakEasy's list for a guest are their own things and their own tray, and a cover or a speech by its id is found only if it is theirs")
 def u_guest_views():
     from types import SimpleNamespace
     from undercover.app import guest_api
     from undercover.core import jobs, worklist
+    from undercover.core.guest import visible as guest_visible
     ROBIN, DANA = "ab" * 8, "cd" * 8
     real = (jobs.JOBS, worklist.held, jobs.STATUS.get("models"), getattr(jobs.ORIGIN, "h", None))
     jobs.JOBS, held = jobs._Jobs(), [False]
@@ -21786,13 +21788,75 @@ def u_guest_views():
             except LookupError as e:
                 said.add(str(e))
         assert said == {"Not found"}, said
+        # their lists: FrontMan's Recent and SpeakEasy's, their own things and their own tray; the owner's lists unchanged
+        from undercover.core import remote, tray
+        from undercover.frontman import history as H, pipeline
+        from undercover.speakeasy import speak
+        marks, mp3 = remote.current_marks, speak._mp3
+        remote.current_marks, speak._mp3 = (lambda: {ROBIN, DANA}), (lambda wav: None)
+
+        def made_by(who, make):
+            jobs.ORIGIN.h = None
+            jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+            try:
+                return make()
+            finally:
+                jobs.RUNNING.job = None
+        try:
+            with isolated_data():
+                n = [0]
+
+                def cover(who, tag):
+                    n[0] += 1
+                    return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+                own = [cover(None, "o") for _ in range(2)]
+                robins = [cover(ROBIN, "r")]
+                H.set_kept(robins[0]["id"], True)   # (kept: it leaves the tray at their 16th and stays; their 17th sends the next to the trash)
+                robins += [cover(ROBIN, "r") for _ in range(tray.TRAY_SIZE + 1)]
+                danas = [cover(DANA, "d")]
+                everyone = pipeline.history_items()
+                r_list = pipeline.history_items_for(ROBIN)
+                theirs_now = [i["id"] for i in guest_visible(H.finished(), ROBIN)]
+                assert [x["id"] for x in r_list] == list(reversed(theirs_now))[:tray.TRAY_SIZE] and len(r_list) == tray.TRAY_SIZE, len(r_list)
+                assert robins[0]["id"] not in {x["id"] for x in r_list} and robins[0]["id"] in theirs_now   # (kept: theirs, out of the tray)
+                assert [x["id"] for x in pipeline.history_items_for(DANA)] == [danas[0]["id"]]
+                assert {x["id"] for x in everyone} >= {own[0]["id"], own[1]["id"], danas[0]["id"]} and len(everyone) == 2 + tray.TRAY_SIZE + 1   # the owner's Recent: everyone's trays
+                assert all(set(a) == set(b) for a, b in zip(r_list, everyone)) and all(str(x["output"]).startswith("/files/") for x in r_list)
+                for no_mark in (None, "", "pc", ROBIN.upper(), ROBIN + "0", [ROBIN], True):
+                    assert pipeline.history_items_for(no_mark) == [] and speak.list_speech_for(no_mark) == [], no_mark
+                assert pipeline.cover_for(ROBIN, robins[0]["id"])["id"] == robins[0]["id"] and pipeline.cover_for(DANA, danas[0]["id"])["by"] == DANA
+                said = set()
+                for mark, cid in ((ROBIN, own[0]["id"]), (ROBIN, danas[0]["id"]), (ROBIN, "0" * 10), (ROBIN, None), (DANA, robins[1]["id"]), (None, own[0]["id"]), ("pc", own[0]["id"])):
+                    try:
+                        pipeline.cover_for(mark, cid)
+                        raise AssertionError(f"found: {mark!r} {cid!r}")
+                    except LookupError as e:
+                        said.add(str(e))
+                assert said == {"That cover isn't there any more."}, said
+                o_clip = made_by(None, lambda: _fake_speech(1, speak, "o"))
+                r_clips = [made_by(ROBIN, lambda i=i: _fake_speech(i, speak, "r")) for i in range(2, 5)]
+                d_clip = made_by(DANA, lambda: _fake_speech(9, speak, "d"))
+                assert {x["id"] for x in speak.list_speech_for(ROBIN)} == {c["id"] for c in r_clips} == {x["id"] for x in speak.list_speech_for(ROBIN, everything=False)}
+                assert [x["id"] for x in speak.list_speech_for(DANA)] == [d_clip["id"]] and len(speak.list_speech()) == 5
+                assert all(set(x) == set(speak.list_speech()[0]) and x["recent"] is True and x["url"].startswith("/files/") for x in speak.list_speech_for(ROBIN))
+                assert speak.speech_for(ROBIN, r_clips[0]["id"])["id"] == r_clips[0]["id"]
+                said = set()
+                for mark, sid in ((ROBIN, o_clip["id"]), (ROBIN, d_clip["id"]), (ROBIN, "0" * 10), (ROBIN, None), (DANA, r_clips[0]["id"]), (None, o_clip["id"])):
+                    try:
+                        speak.speech_for(mark, sid)
+                        raise AssertionError(f"found: {mark!r} {sid!r}")
+                    except LookupError as e:
+                        said.add(str(e))
+                assert said == {"That speech isn't there any more."}, said
+        finally:
+            remote.current_marks, speak._mp3 = marks, mp3
     finally:
         jobs.JOBS, worklist.held, jobs.ORIGIN.h = real[0], real[1], real[3]
         if real[2] is None:
             jobs.STATUS.pop("models", None)
         else:
             jobs.STATUS["models"] = real[2]
-    return "9 status keys; own jobs only, 0 of the owner's keys in them"
+    return "9 status keys; own jobs only, 0 of the owner's keys in them; own covers and speech only, by id too"
 
 
 @check("Remote on the PC, who may come in (core/remote.py): a Link code makes its first user the owner and nobody else after; an assertion is EdDSA with a pinned kid, for this PC and this device key, five minutes at most, in date; a code works once even when the proof fails; Add a device stays in one account, five devices, three codes an hour, and dies with the device that made it; Remove with everything it added; full rights back on only at the PC; Unlink starts over; the file holds no code in the clear and is never saved over when it can't be read; the vault leaves it out")

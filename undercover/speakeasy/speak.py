@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from ..core import fsutil, jobs, manifest, platform, trash, tray
+from ..core import fsutil, guest, jobs, manifest, platform, trash, tray
 from ..core.config import CONFIG, path
 from ..core.files import file_url
 from ..core.jobs import Cancelled
@@ -745,7 +745,6 @@ def _finished() -> list[dict]:
 
 def files_for(mark) -> list:
     """The files of the speech made for the guest with this mark (core/guest.py's index is made from these)."""
-    from ..core import guest
     d, last = speech_dir(), {}   # (a file is the last speech's that names it, as its audio or as its mp3)
     for m in _finished():
         for n in (m.get("file"), m.get("mp3")):
@@ -761,6 +760,21 @@ def list_speech(everything: bool = True) -> list[dict]:
     recent = {m["id"] for m in tray.in_trays(metas)}
     out = [{**_item(m), "recent": m["id"] in recent} for m in reversed(metas)]
     return out if everything else [x for x in out if x["recent"]]
+
+
+def list_speech_for(mark, everything: bool = True) -> list[dict]:
+    """The same for a guest (sharing): their own speech only, `recent` their own tray. Nothing for anything but a mark."""
+    mine = {m["id"] for m in guest.visible(_finished(), mark)}
+    return [x for x in list_speech(everything) if x["id"] in mine]
+
+
+def speech_for(mark, sid) -> dict:
+    """A speech by its id for a guest: found only among the finished speech that is theirs. The owner's, another
+    guest's and one that never was answer alike. For rename and keep: its id is acted on only after this."""
+    for m in guest.visible(_finished(), mark):
+        if m["id"] == sid:
+            return _item(m)
+    raise LookupError("That speech isn't there any more.")
 
 
 def set_kept(sid: str, kept: bool) -> dict:

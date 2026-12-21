@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from ..core import manifest, platform, tray
+from ..core import guest, manifest, platform, tray
 from ..core.config import CONFIG, path
 from ..core.voices import label_of
 from . import history as hstore
@@ -610,13 +610,28 @@ def history() -> list[dict]:
 def history_items() -> list[dict]:
     """The covers history as the page shows it (file URLs instead of paths): the recent tray, newest first (the latest
     15 finished covers, kept or not)."""
+    return [_page_item(h) for h in history() if h["recent"]]
+
+
+def history_items_for(mark) -> list[dict]:
+    """The same for a guest (sharing): their own recent tray, their own covers only. Nothing for anything but a mark."""
+    return [_page_item(h) for h in guest.visible(history(), mark) if h["recent"]]
+
+
+def cover_for(mark, item_id) -> dict:
+    """A cover by its id for a guest: found only among the finished covers that are theirs. The owner's, another
+    guest's and one that never was answer alike. For again, octaves, rename, keep and the zip: what this returns is
+    what is acted on."""
+    for h in guest.visible(history(), mark):
+        if h["id"] == item_id:
+            return h
+    raise LookupError("That cover isn't there any more.")
+
+
+def _page_item(h: dict) -> dict:
     from ..core.files import file_url
-    out = []
-    for h in history():
-        if not h["recent"]:
-            continue
-        o = h.get("options") if isinstance(h.get("options"), dict) else {}   # (the history's own file, read as data)
-        out.append({
+    o = h.get("options") if isinstance(h.get("options"), dict) else {}   # (the history's own file, read as data)
+    return {
             "id": h["id"], "title": h.get("title") or Path(h["song"]).stem, "voice": h["voice"],
             "kept": h["kept"], "kept_at": h.get("kept_at"), "recent": h["recent"],
             "created": h.get("created", ""), "seconds": h.get("seconds", {}), "options": o,
@@ -628,8 +643,7 @@ def history_items() -> list[dict]:
                               and not o.get("duet_voice") else None),   # (a duet's backing is its singers')
             "duet_voice": o.get("duet_voice") or None,   # a duet's second singer (duets.py)
             "notes": h.get("notes", []),
-        })
-    return out
+    }
 
 
 def cancel_presep(keep=None):
