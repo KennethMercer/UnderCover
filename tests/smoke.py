@@ -21330,6 +21330,58 @@ def u_trash():
             trash.restore(x["id"])
             th.join(30)
             assert not errs and [i["label"] for i in trash.items()] == ["y"] and (out / "x.bin").exists() and not (out / "y.bin").exists(), (errs, trash.items())
+            # ---- an item's folder that leads somewhere else (a junction, a link) is never followed
+            def lead(link: Path, to: Path):
+                if os.name == "nt":
+                    import _winapi
+                    _winapi.CreateJunction(str(to), str(link))   # (needs no rights; Path.is_symlink() says False for it)
+                else:
+                    os.symlink(to, link, target_is_directory=True)
+            yid = trash.items()[0]["id"]
+            away = t / "away"
+            away.mkdir()
+            for key in ("output_dir", "cache_dir"):   # the item's two folders, each swapped for one that leads away
+                os.rename(trash.root(key) / yid, away / key)
+                lead(trash.root(key) / yid, away / key)
+            snap = _trash_snap(t)
+            got = trash.items()
+            if os.name == "nt":   # (a link, elsewhere, isn't listed at all)
+                assert len(got) == 1 and got[0]["state"] == "unreadable" and "link" in got[0]["why"] and got[0]["size"] == 0, got
+            else:
+                assert got == [], got
+            try:
+                trash.restore(yid)
+                raise AssertionError("an item whose folder leads elsewhere was restored")
+            except (ModelError, LookupError) as e:
+                assert os.name != "nt" or (isinstance(e, ModelError) and "link" in str(e)), e
+            assert trash.empty([yid]) == {"removed": [], "freed": 0} and trash.empty() == {"removed": [], "freed": 0}
+            trash.settle()
+            assert _trash_snap(t) == snap and not (out / "y.bin").exists(), "something moved through a folder that leads elsewhere"
+            # one folder of the two is enough to spoil it
+            os.rmdir(trash.root("cache_dir") / yid)   # (takes the junction away, not what it leads to)
+            os.rename(away / "cache_dir", trash.root("cache_dir") / yid)
+            assert trash.items()[0]["state"] == "unreadable"
+            try:
+                trash.restore(yid)
+                raise AssertionError("an item with one folder that leads elsewhere was restored")
+            except ModelError:
+                pass
+            os.rmdir(trash.root("output_dir") / yid)
+            os.rename(away / "output_dir", trash.root("output_dir") / yid)
+            # a .trash that itself leads elsewhere: nothing in it is an item
+            os.rename(trash.root("output_dir"), away / "whole")
+            lead(trash.root("output_dir"), away / "whole")
+            snap = _trash_snap(t)
+            assert trash.items()[0]["state"] == "unreadable"
+            try:
+                trash.restore(yid)
+                raise AssertionError("an item in a trash that leads elsewhere was restored")
+            except ModelError:
+                pass
+            assert trash.empty([yid]) == {"removed": [], "freed": 0} and _trash_snap(t) == snap
+            os.rmdir(trash.root("output_dir"))
+            os.rename(away / "whole", trash.root("output_dir"))
+            assert trash.restore(yid)["whole"] and (out / "y.bin").exists() and trash.items() == []
         finally:
             trash.KINDS.pop("thing", None)
             trash.clear()
@@ -21712,6 +21764,96 @@ def u_trash_afar():
                 assert jobs.Job("cover").afar == {"label": "Test Owner", "device": "Test phone"}
             finally:
                 jobs.RUNNING.job = None
+            # ---- work that is started again is still its asker's: Resume, a game's pause, a restart, tonight's queue
+            from undercover.core import worklist
+            who, made = {"label": "Test Owner", "device": "Test phone"}, []
+
+            def again(spec):   # (a module's resumer: a new job with no request and no word of who asked)
+                j = jobs.Job("smoke-afar")
+                j.resume_spec = {"kind": "smoke-afar", "label": spec["label"]}
+                made.append(j)
+                return j
+            old_port, old_state = jobs.PORT, worklist._STATE
+            jobs.PORT, worklist._STATE = 7999, None   # a scratch queue file in the test's own cache
+            worklist.RESUMERS["smoke-afar"] = again
+            worklist.KINDS["smoke-afar"] = {"run": None, "estimate": lambda item: {"total": 1}, "target": lambda x: x, "label": lambda i: "a check",
+                                            "follows": None, "shown": None, "modes": (), "options": None, "person": None, "live": None}
+            try:
+                jobs.ORIGIN.h = SimpleNamespace(afar=dict(owner), remote=False, device=None)
+                try:
+                    first = jobs.Job("smoke-afar")
+                    first.resume_spec = {"kind": "smoke-afar", "label": "asked from afar"}
+                    worklist.add("smoke-afar", "queued from afar")
+                finally:
+                    jobs.ORIGIN.h = None
+                mine = jobs.Job("smoke-afar")
+                mine.resume_spec = {"kind": "smoke-afar", "label": "asked at the PC"}
+                worklist.add("smoke-afar", "queued at the PC")
+                assert first.resume_spec["afar"] == who and "afar" not in mine.resume_spec
+                assert worklist._same(first.resume_spec, {"kind": "smoke-afar", "label": "asked from afar"}), "who asked became part of what the work is"
+                worklist.remember(first)
+                worklist.remember(mine)
+                assert [s.get("afar") for s in worklist._state()["resume"]] == [who, None]
+                assert [i.get("afar") for i in worklist._state()["queue"]] == [who, None]
+                shown = worklist.status()
+                assert not any("afar" in r for r in shown["resume"] + shown["queue"]), "the queue's listing says who asked"
+                worklist._STATE = None   # (as after a restart: read from its file)
+                out = worklist.resume_all()
+                assert not out.get("problems") and [j.afar for j in made] == [who, None], (out.get("problems"), [j.afar for j in made])
+                assert made[0].resume_spec["afar"] == who and "afar" not in made[1].resume_spec   # a second pause keeps it
+                assert jobs.asked_afar() is None
+                worklist.restore([dict(first.resume_spec)], start=False)   # after a crash: the heartbeat's copy of the spec
+                worklist.resume_all()
+                assert made[-1].afar == who and worklist._state()["resume"] == []
+                # a held entry that goes to tonight's queue takes its asker along
+                worklist.QUEUE_AS["smoke-afar"] = lambda spec: ("smoke-afar", "moved to tonight")
+                worklist.restore([dict(first.resume_spec)], start=False)
+                worklist.to_queue(worklist._state()["resume"][0]["id"])
+                assert [i.get("afar") for i in worklist._state()["queue"] if i["target"] == "moved to tonight"] == [who]
+                src = inspect.getsource(worklist._run_item)
+                assert 'with jobs.asked_by(item.get("afar")):\n        job = jobs.Job("night")' in src.replace("\r\n", "\n"), "a queue item's job no longer takes its asker"
+                # what a spec says of its asker is two short strings or nothing; a spec without one changes nothing
+                with jobs.asked_by("the owner"):
+                    assert jobs.Job("smoke-afar").afar is None
+                with jobs.asked_by({"label": "L" * 500, "device": 7}):
+                    assert jobs.Job("smoke-afar").afar == {"label": "L" * 80, "device": "7"}
+                with jobs.asked_by(who):
+                    with jobs.asked_by(None):
+                        assert jobs.asked_afar() == who
+                    try:
+                        with jobs.asked_by({"label": "another"}):
+                            raise KeyError("x")
+                    except KeyError:
+                        pass
+                    assert jobs.asked_afar() == who
+                assert jobs.asked_afar() is None and jobs.Job("smoke-afar").afar is None
+            finally:
+                worklist.RESUMERS.pop("smoke-afar", None)
+                worklist.KINDS.pop("smoke-afar", None)
+                worklist.QUEUE_AS.pop("smoke-afar", None)
+                jobs.PORT, worklist._STATE = old_port, old_state
+                jobs.ORIGIN.h = None
+            # ---- a cover's line comes back with no path its item doesn't vouch for
+            elsewhere = str(t / "not-undercovers" / "x.wav")
+            trash.mark(owner, "a check")
+            try:
+                H.bin_cover(ids["cover"])
+            finally:
+                trash.clear()
+            cid = trash.items()[0]["id"]
+            f = next(x for x in (trash.root(k) / cid / "item.json" for k in trash.KEYS) if x.is_file())
+            data = json.loads(f.read_text(encoding="utf-8"))
+            kept_in = str(path("cache_dir") / "converted" / "gone-but-ours.flac")
+            named = set(data["record"]["paths"])
+            assert "output" in named and data["record"]["song"] is None, data["record"]
+            unnamed = [k for k in H.PATH_FIELDS if k not in named]
+            data["record"]["line"].update({"song": elsewhere, "stems_note": "left as it was"}, **{k: elsewhere for k in unnamed[:1]}, **{k: kept_in for k in unnamed[1:]})
+            f.write_text(json.dumps(data), encoding="utf-8")
+            assert trash.restore(cid)["whole"]
+            line = next(i for i in H._load() if i["id"] == ids["cover"])
+            assert line["song"] is None and all(line[k] is None for k in unnamed[:1]) and all(line[k] == kept_in for k in unnamed[1:]), line
+            assert Path(line["output"]).exists() and storage._inside(Path(line["output"]), path("output_dir")) and line["stems_note"] == "left as it was"
+            assert json.dumps(elsewhere)[1:-1] not in json.dumps(H._load()), "a path from outside UnderCover's folders came back in a cover's line"
         finally:
             trash.mark = real_mark
             trash.clear()

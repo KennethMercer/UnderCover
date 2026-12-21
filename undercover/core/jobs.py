@@ -3,6 +3,7 @@
 Every module's GPU work is a Job run by `gpu_worker`, so the models stay loaded and jobs queue. Long voice work
 (training) runs queued jobs between its steps (`Control.service`), so covers don't wait for it.
 """
+import contextlib
 import os
 import queue
 import re
@@ -214,6 +215,31 @@ def afar_of_request() -> dict | None:
 
 
 RUNNING = threading.local()   # .job = the job this thread is running now (run_job)
+ASKED = threading.local()     # .afar = who asked for the work this thread is starting again (asked_by)
+
+
+def _asker(who) -> dict | None:
+    """Who asked, as kept with work that waits (a resume entry, a queue item): two short strings or nothing."""
+    if not isinstance(who, dict):
+        return None
+    return {"label": str(who.get("label") or "someone")[:80], "device": str(who.get("device") or "")[:80]}
+
+
+@contextlib.contextmanager
+def asked_by(who):
+    """Work that is started again (Resume, after a game's pause, after a restart, from tonight's queue) is still its
+    asker's: a Job made inside this is from afar when the first one was, so what it makes room for goes to the trash
+    too. who: what the waiting work kept ({label, device}), or None."""
+    before = getattr(ASKED, "afar", None)
+    ASKED.afar = _asker(who) or before
+    try:
+        yield
+    finally:
+        ASKED.afar = before
+
+
+def asked_afar() -> dict | None:
+    return getattr(ASKED, "afar", None)
 
 
 def running_afar() -> dict | None:
@@ -287,12 +313,25 @@ def _secs(v) -> float | None:
 
 
 class Job:
+    @property
+    def resume_spec(self):
+        return getattr(self, "_resume_spec", None)
+
+    @resume_spec.setter
+    def resume_spec(self, spec):
+        """The spec carries who asked from afar, so the job that Resume (or a restart) makes from it is theirs too."""
+        who = getattr(self, "afar", None)
+        if isinstance(spec, dict) and who and "afar" not in spec:
+            spec = {**spec, "afar": dict(who)}
+        self._resume_spec = spec
+
     def __init__(self, kind: str, title: str | None = None):
         self.id = uuid.uuid4().hex[:12]
         self.kind = kind
         self.origin = getattr(ORIGIN, "h", None)   # which request made it (not serialised; only compared)
         self.device = phone_of_request()   # the phone that asked for it (None: the PC)
-        self.afar = afar_of_request() or running_afar()   # who asked from afar, also for what such a job starts
+        self.afar = afar_of_request() or running_afar() or asked_afar()   # who asked from afar: also for what such a job
+        #                                                                   starts, and when its work is started again
         self.created = time.time()
         self.state = "queued"     # (before the count: another phone request's count reads this one from then on)
         if self.device and kind not in UNCAPPED:
@@ -303,7 +342,7 @@ class Job:
         self.cancel = False
         self.result = None
         self.pausing = False      # Pause at the top of the page: stop cleanly, then resume later
-        self.resume_spec = None   # how to start this work again (worklist.resume)
+        self.resume_spec = None   # how to start this work again (worklist.resume); says who asked from afar, if anyone
         self.project = None       # the training project it writes under (cache/training/<name>), once it knows
         self.control = None       # trainer Control, for jobs that train
         self.retry_req = None     # (route, body) that started it: Retry on a failed one (app/server.py, phase 10)

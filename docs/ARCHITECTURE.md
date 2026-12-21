@@ -1002,12 +1002,15 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   **The from-afar mark:** `RemoteHandler.run()` marks its thread for a `bin` request and clears it in a `finally`.
   Under the mark each kind's delete takes its trash form; the delete for good is a separate function whose first
   line refuses (`trash.never_afar`); and an audit hook (`sys.addaudithook`, added at the first mark, first line: is
-  this thread marked?) refuses `os.remove`, `os.rmdir`, `shutil.rmtree` and a rename onto something that exists under
-  the library and working folders, except the re-made working files that delete named itself (`trash.allow`: stems,
+  this thread marked?) refuses `os.remove`, `os.rmdir`, `shutil.rmtree`, a rename onto something that exists under
+  the library and working folders and a rename that would carry anything out of them, except the re-made working files that delete named itself (`trash.allow`: stems,
   a key, a speech's sentences; never a training project or a trash). `item.json` is read as outside input every
-  time: an item that doesn't check out is listed as unreadable and nothing acts on it. A take that was cut short is
+  time: an item that doesn't check out, or whose folder is a link or a junction, is listed as unreadable and nothing
+  acts on it. A take that was cut short is
   settled at the next start without deleting anything. Emptying is by hand, at the PC only; nothing empties on a
-  timer. A tray's roll-off under a job that was asked from afar goes to the trash too (`jobs.running_afar`). The
+  timer. A tray's roll-off under a job that was asked from afar goes to the trash too (`jobs.running_afar`), and who
+  asked stays with work that waits: a resume entry and a queue item keep it, so the job that Resume, a game's pause,
+  a restart or tonight's queue makes from them is its asker's again (`jobs.asked_by`). The
   vault neither copies a `.trash` nor restores into one. Routes: `GET /api/trash` (the PC; the owner from afar),
   `POST /api/trash/restore` (`{id}`; `{all: true}` at the PC only), `POST /api/trash/empty` (the PC only). On the
   page it is the Trash row of SafeHouse's Storage room.
