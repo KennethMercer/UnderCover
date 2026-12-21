@@ -979,9 +979,9 @@ class Link:
                 self._queue.clear()
                 self._queued, self._due, self._waiting = 0, None, 0
                 self._waiting_g.clear()
-            with self._day_lock:
-                self._ended.clear()
                 self._cv.notify_all()
+            with self._day_lock:   # (the numbers were this connection's: the next one starts them again)
+                self._ended.clear()
             ws.close()
 
     def _closed(self, code: int):
