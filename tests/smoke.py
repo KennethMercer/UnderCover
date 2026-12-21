@@ -20303,17 +20303,21 @@ class _FakeBrowser:
         self.t = None
         self.sid = 0
 
-    def open(self, m1_change=None):
+    def open(self, m1_change=None, ready=True):
+        """-> HELLO. ready: answer a known device's HELLO with READY, as the shell does (the PC lets it in on that)."""
         from undercover.core import noise
         self.relay.note(t="open", s=self.n)
         hs = noise.Handshake(True, self.key, noise.prologue(self.pcid), rs=self.pc_public)
-        m1 = hs.write_message(b"")
+        self.m1 = m1 = hs.write_message(b"")
         self.relay.data(self.n, [m1_change(m1) if m1_change else m1])
         if m1_change:
             return None
         assert hs.read_message(self.relay.msg(self.n)) == b"", "the PC's handshake message carried something"
         self.t = noise.Transport(*hs.split())
-        return self.frame()   # HELLO
+        hello = self.frame()
+        if ready and hello[0] == 0x01 and b'"enrol"' not in hello[2]:
+            self.send(0x04, 0)
+        return hello
 
     def send(self, kind: int, sid: int, payload: bytes = b""):
         import struct
@@ -20555,7 +20559,7 @@ def u_remote_store():
     return f"{len(bad_proofs) + 1} assertions refused; one Link, one account, five devices; codes used once"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes; a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -20702,6 +20706,28 @@ def u_remote_link():
             b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
             kind, sid, payload = b2.open()
             assert kind == L.HELLO and json.loads(payload)["owner"] and relay.saw("auth", 2)
+            # a known device is let in on its first sealed frame, not on the handshake's first message (which whoever carried
+            # it can send again): the same first message on another session gets an answer nobody else can read, and no
+            # place, no line on the card and no "last used"; it is dropped when its time is up
+            used = lambda: remote.public()["people"][0]["devices"][0]["used"]
+            live, before = len(link.status()["sessions"]), used()
+            remote._USED_AT.clear()   # ("last used" is written every five minutes at most: the next real use writes it)
+            time.sleep(0.05)
+            relay.note(t="open", s=40)
+            relay.data(40, [b2.m1])
+            relay.msg(40)
+            time.sleep(0.4)
+            assert not any(n == {"t": "auth", "s": 40} for n in relay.notes), "vouched for a first message sent again"
+            assert len(link.status()["sessions"]) == live and used() == before, "a first message sent again is listed or marked as used"
+            relay.saw("drop", 40, 5)
+            b41 = _FakeBrowser(relay, 41, parts["pcid"], parts["public"], key=b1.key)   # the real device, saying nothing yet
+            assert b41.open(ready=False)[0] == L.HELLO
+            time.sleep(0.3)
+            assert not any(n == {"t": "auth", "s": 41} for n in relay.notes) and len(link.status()["sessions"]) == live
+            sid = b41.request("GET", "/hello")   # ... is let in by its first request, which is answered
+            assert relay.saw("auth", 41) and b41.frame()[:2] == (L.RES, sid) and used() > before
+            b41.send(L.READY, 0)   # (a late READY changes nothing)
+            assert len(link.status()["sessions"]) == live + 1
             # refused
             b3 = _FakeBrowser(relay, 3, parts["pcid"], parts["public"])
             b3.open(m1_change=lambda m: m[:40] + bytes([m[40] ^ 1]) + m[41:])
@@ -20771,10 +20797,13 @@ def u_remote_link():
             # the relay says a share is used up: the PC waits for the day to turn
             relay.hang_up(4291)
             wait_for(lambda: link.status()["state"] == "resting", 10, 0.05, "resting")
-            assert link.status()["until"] > time.time() and "00:00 UTC" in link.status()["text"]
+            at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
+            assert link.status()["until"] > time.time() and link.status()["text"].endswith(f"today's share of the relay. Trying again at {at}."), link.status()["text"]
             relay.refuse = (503, {"error": "resting", "until": (time.time() + 3600) * 1000})
             link.poke()   # (looked at again: it asks, and is told the same in the ticket's answer)
             wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700, 10, 0.05, "resting, from the ticket")
+            at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
+            assert link.status()["text"] == f"The relay is resting until {at}; trying again then.", link.status()["text"]
             relay.refuse = (503, {"error": "slow", "until": (time.time() + 1800) * 1000})   # too many tries from this address
             link.poke()
             wait_for(lambda: "too many tries" in link.status()["text"] and 1500 < link.status()["until"] - time.time() < 1900, 10, 0.05, "slowed, from the ticket")
@@ -21068,6 +21097,121 @@ def a_remote():
     return "Link, enrol, the real routes through a sealed session, refusals, Remove, Unlink"
 
 
+@check("Remote's card on the PC's page (web/index.html, rooms.js; app/remote_api): hidden until a release offers it (core/remote.OFFERED, "
+       "off in the tree; a linked PC keeps its card, a test copy always has it) and Link is refused then; in headless Chrome (skipped "
+       "without it): Link to Discord shows the QR and the address once, with its time; after a reload only the time and a new link; a "
+       "linked PC lists its devices with Remove, Add a device, full rights and what was done from afar, with every name shown as text; "
+       "off says so and offers Turn on; an unreadable record offers nothing; a page opened from afar hides the PC's controls")
+def u_remote_card():
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import remote
+    web = ROOT / "undercover" / "web"
+    page, rooms, css = ((web / n).read_text(encoding="utf-8") for n in ("index.html", "rooms.js", "app.css"))
+    for i in ("set-remote-row", "set-remote-say", "remote-link", "remote-on", "remote-box", "remote-status", "remote-linking", "remote-qr",
+              "remote-how", "remote-open", "remote-left", "remote-out", "remote-again", "remote-people", "remote-add", "remote-rights",
+              "remote-notices", "remote-off", "remote-unlink"):
+        assert page.count(f'id="{i}"') == 1, i
+    assert re.search(r'<div class="setting" id="set-remote-row" hidden data-pc ', page) and re.search(r'id="remote-box" hidden data-pc ', page)
+    assert 'id="remote-open" target="_blank" rel="noopener noreferrer"' in page, "the link opens with its opener or referrer"
+    assert 'body[data-client="remote"] [data-pc] { display: none !important; }' in css
+    assert 'if (room === "settings") { loadPhone(); loadRemote(); }' in rooms
+    # the flag
+    src = (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8")
+    assert re.search(r"^OFFERED = False\b", src, re.M), "Remote is offered in the tree: only the release that opens it flips this (and this check)"
+    said = []
+    h = SimpleNamespace(afar=None, _body=lambda: {"on": True}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
+    with isolated_data():
+        remote.forget_cache()
+        was_mode, was_flag = remote._test_mode, remote.OFFERED
+        try:
+            assert remote.offered() and remote_api.state()["offered"], "a test copy has no card"
+            remote._test_mode = lambda: False
+            assert not remote.offered() and not remote_api.state()["offered"], "offered outside a test copy with the flag off"
+            for path in ("/api/remote/link", "/api/remote"):
+                assert remote_api.handle(h, "POST", path) and said.pop() == (409, remote.NOT_OFFERED_WHY), path
+            assert not remote.enabled() and not remote.linking() and not remote.state_file().exists(), "something was made anyway"
+            remote.state_file().write_text("{not json", encoding="utf-8")   # a record that can't be read keeps its card, which says why
+            remote.forget_cache()
+            assert remote.offered() and remote_api.state()["unreadable"] and not remote.enabled()
+            remote.state_file().unlink()
+            remote.forget_cache()
+            assert not remote.offered()
+            remote.OFFERED = True
+            assert remote.offered()
+        finally:
+            remote._test_mode, remote.OFFERED = was_mode, was_flag
+            remote.forget_cache()
+    # the page
+    body = r"""
+    const gone = el => el.hidden || getComputedStyle(el).display === "none" || el.closest("[hidden]") !== null;
+    const now = Date.now() / 1000, evil = '<img src=x onerror="document.title=1">';
+    const base = { on: false, linked: false, full_rights: true, offered: true, unreadable: false, name: "DESK", host: { name: "catcave", site: "https://undercover.example" },
+                   people: [], codes: [], notices: [], link: { state: "off", text: "", until: null, sessions: [] } };
+    const show = (st, url) => { RM.st = { ...base, ...st }; RM.url = url || null; renderRemote(); };
+    // the client isn't known yet (no /api/status here): the cards' loaders still ask, as on a PC whose last room was Settings
+    const asked = [], wasApi = api;
+    delete document.body.dataset.client;
+    api = async (p, o) => { asked.push(p); throw new Error("absent"); };
+    showTab("safehouse"); showRoom("settings");
+    ok("the cards ask before the client is known", asked.includes("/api/remote") && asked.includes("/api/phone"));
+    for (const c of ["phone", "remote"]) { asked.length = 0; document.body.dataset.client = c; await loadRemote(); await loadPhone();
+      ok(`a ${c === "phone" ? "phone's page" : "page from afar"} doesn't ask`, !asked.length); }
+    document.body.dataset.client = "pc";
+    asked.length = 0; RM.st = null; FIND.askedRemote = false; showRoom("system"); await wait(50);
+    ok("Find a setting asks for Remote's state from another room, once", asked.filter(p => p === "/api/remote").length === 1);
+    showRoom("settings"); api = wasApi;
+    ok("no card before the server says so", gone($("#set-remote-row")) && gone($("#remote-box")));
+    show({ offered: false });
+    ok("not offered: no row", gone($("#set-remote-row")) && gone($("#remote-box")));
+    show({});
+    ok("offered: the row with Link to Discord, nothing else", !gone($("#set-remote-row")) && !gone($("#remote-link")) && gone($("#remote-on")) && gone($("#remote-box"))
+       && $("#set-remote-say").textContent.includes("undercover.example"));
+    const link = "https://undercover.example/link#pc.key.code.hash";
+    const out = { on: true, codes: [{ kind: "link", until: now + 600 }], link: { state: "linking", text: "Waiting for the link to be opened.", until: null, sessions: [] } };
+    show(out, { url: link, qr: "<svg id='t-qr'></svg>", until: now + 600 });
+    ok("a link: the QR, the address and its time", !gone($("#remote-linking")) && !!$("#remote-qr #t-qr") && $("#remote-open").href === link
+       && /Works once, for another (9:5\d|10:00)/.test($("#remote-left").textContent) && gone($("#remote-link")) && gone($("#remote-out"))
+       && $("#remote-status").textContent === "Waiting for the link to be opened." && gone($("#remote-add-row")) && gone($("#remote-rights-row")));
+    show(out);
+    ok("after a reload: only its time and a new link", gone($("#remote-linking")) && !gone($("#remote-out")) && /A link is out for another/.test($("#remote-out-left").textContent));
+    show({ ...out, codes: [] }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("a used link leaves the page", gone($("#remote-box")) && RM.url === null);
+    show({ ...out, codes: [{ kind: "device", until: now + 500 }] }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("... also while another code is out", RM.url === null && gone($("#remote-linking")) && !gone($("#remote-out")));
+    show({ ...out, on: false, link: base.link }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("off with a link out: Turn on, and no QR that nothing would answer", !gone($("#remote-on")) && gone($("#remote-linking")) && /Remote is off/.test($("#remote-status").textContent));
+    asked.length = 0; api = async p => { asked.push(p); return RM.st; };   // (a server that still lists the code until it is past)
+    show({ ...out, codes: [{ kind: "link", until: Date.now() / 1000 + 0.4 }] });
+    await wait(1400);
+    ok(`a link's last moments ask the server once, when it is past (${asked.join(" ")})`, asked.filter(p => p === "/api/remote").length === 1 && gone($("#remote-box")));
+    api = wasApi;
+    const dev = { id: "d1", name: evil, added: now - 86400 * 3, added_by: "link", used: now - 3600 };
+    const linked = { on: true, linked: true, people: [{ sub: "s", label: "Tom & <b>Jerry</b>", owner: true, groups: [], may_add: true, devices: [dev, { ...dev, id: "d2", name: "Laptop" }] }],
+                     notices: [1, 2, 3, 4, 5, 6, 7].map(i => ({ at: now - 100 + i, who: evil, device: "Laptop", what: "did thing " + i })),
+                     link: { state: "connected", text: "", until: null, sessions: [{ device: "d1", person: "x", name: "y" }] } };
+    show(linked);
+    ok("linked: the devices with Remove, Add a device, full rights on", $$("#remote-people [data-remove]").length === 2 && !gone($("#remote-add-row"))
+       && !gone($("#remote-rights-row")) && $("#remote-rights").getAttribute("aria-checked") === "true" && gone($("#remote-link")) && gone($("#remote-on"))
+       && !gone($("#remote-unlink")) && !gone($("#remote-off")) && $("#remote-status").textContent === "1 device is in right now.");
+    ok("names are text", !$("#remote-box img") && document.title !== "1" && $("#remote-people").textContent.includes("<img src=x") && $("#remote-notices").textContent.includes("<img src=x"));
+    ok("a person's name is shown as typed, once escaped", $("#remote-people .fact").textContent === "Tom & <b>Jerry</b> (you)");
+    ok("the last five things done from afar, newest first", $$("#remote-notices .sys").length === 5 && $$("#remote-notices .sys")[0].textContent.includes("did thing 7"));
+    show({ ...linked, full_rights: false, link: { ...linked.link, sessions: [] } });
+    ok("full rights off shows off; nobody in", $("#remote-rights").getAttribute("aria-checked") === "false" && $("#remote-status").textContent === "Ready. Nobody is in right now.");
+    show({ ...linked, on: false, link: base.link });
+    ok("off: says so and offers Turn on", !gone($("#remote-on")) && gone($("#remote-off")) && /Remote is off/.test($("#remote-status").textContent) && !gone($("#remote-unlink")));
+    show({ ...linked, unreadable: true });
+    ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
+    show(linked);
+    document.body.dataset.client = "remote";
+    ok("opened from afar: the PC's controls are hidden", gone($("#set-remote-row")) && gone($("#remote-box")) && gone($("#set-phone-row")));
+    clearInterval(RM.tick); clearInterval(RM.poll);
+"""
+    got = _page_selftest(body)
+    return got or "the flag and the refusals; no Chrome here: the page walk was skipped"
+
+
 @check("Remote, the WebSocket client keeps to its bounds (core/wsclient.py): a flood of pings to a client whose answers aren't being read queues one pong, not one each, and the latest is the one sent; our own pings stop being queued when the outbox is full; a message in fragments without end is refused, also when they carry nothing; an answer to the upgrade that comes a byte at a time ends at the one deadline")
 def u_wsclient_bounds():
     import socket
@@ -21256,7 +21400,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2, u_drill_in,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
