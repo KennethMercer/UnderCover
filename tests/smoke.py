@@ -22771,13 +22771,50 @@ def u_remote_gate():
     from undercover.app import phone_api, remote_api, server
     from undercover.core import remote
     rules = {r: 0 for r in phone_api.REMOTE_RULES}
-    for m, rx, pol, what, afar in phone_api.ROUTES:
+    for m, rx, pol, what, afar, guest in phone_api.ROUTES:
         assert afar in phone_api.REMOTE_RULES, (m, rx, afar)
         assert pol != "pc" or afar != "yes", f"a PC-only route open to everyone from afar: {m} {rx}"
         assert pol != "open" or afar in ("yes", "never"), (m, rx)
+        assert guest in phone_api.GUEST_RULES and (guest is None or (afar == "yes" and pol != "pc")), f"a guest's rule on a route that isn't everyone's: {m} {rx}"
         rules[afar] += 1
     samples = PHONE_SAMPLES
     rule_of = lambda m, p: phone_api.remote_policy(m, p)[0]
+    # the guest column (sharing, being built): what a person the owner invited could ever be given is written down twice,
+    # in the table and here, row by row. A route on neither list is never a guest's, and a new row is None until both say so
+    _id = phone_api._ID
+    guests = {
+        "all": [
+        ("GET", r"/|/index\.html"), ("GET", r"/static/(manifest\.webmanifest|icon-192\.png|icon-512\.png)"), ("GET", r"/static/.+"),
+        ("GET", r"/api/status"), ("GET", r"/api/voices"), ("GET", r"/api/jobs"), ("GET", r"/api/work"), ("GET", rf"/api/jobs/{_id}/events"),
+        ("POST", rf"/api/jobs/{_id}/cancel"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/themes"),
+        ("GET", rf"/api/themes/{_id}/(theme\.css|preview\.png|fonts/{_id})")],
+        "make": [
+        ("GET", r"/files/.+"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
+        ("GET", rf"/api/songs/{_id}(/key)?"), ("POST", r"/api/upload"), ("POST", r"/api/estimate"), ("POST", r"/api/covers"),
+        ("POST", r"/api/preview"), ("POST", r"/api/songs/youtube"), ("POST", rf"/api/history/{_id}/again"), ("POST", rf"/api/history/{_id}/octaves"),
+        ("POST", rf"/api/songs/{_id}/presep"), ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)"), ("POST", r"/api/speak/estimate"),
+        ("POST", r"/api/speak/warm"), ("POST", r"/api/speak"), ("POST", rf"/api/speak/{_id}/(rename|keep|unkeep)"),
+        ("GET", r"/api/library/(summary|covers|speech|songs|voices)"), ("GET", r"/api/library/covers/zip"),
+        ("POST", rf"/api/library/(covers|speech)/{_id}/(rename|keep|unkeep)")],
+    }
+    told = {g: sorted((m, rx) for m, rx, *_, guest in phone_api.ROUTES if guest == g) for g in guests}
+    assert told == {g: sorted(rows) for g, rows in guests.items()}, "the table's guest column and this list differ"
+    guest_of = phone_api.guest_rule
+    # by example: never a guest's, whatever their groups. The one-shot (it may find, install and train voices), getting,
+    # removing and training voices, thumbs (the owner's ear), the night queue and Pause, and everything about the PC itself
+    for m, p in (("POST", "/api/auto"), ("GET", "/api/auto/plan"), ("GET", "/api/search"), ("POST", "/api/voices/install"), ("POST", "/api/voices/upload"),
+                 ("DELETE", "/api/voices/a-voice"), ("POST", "/api/speak/cadence"), ("POST", "/api/speak/newvoice"), ("GET", "/api/train/projects"),
+                 ("POST", "/api/train/projects"), ("GET", "/api/library/training"), ("GET", "/api/ear"), ("POST", "/api/ear/rate"),
+                 ("POST", "/api/work/pause"), ("POST", "/api/work/add"), ("POST", "/api/work/settings"), ("GET", "/api/work/candidates"),
+                 ("GET", "/api/addons"), ("GET", "/api/storage"), ("GET", "/api/doctor"), ("POST", "/api/doctor/full"), ("GET", "/api/vault"),
+                 ("GET", "/api/gamepause"), ("POST", "/api/gamepause"), ("POST", "/api/lowprofile"), ("POST", "/api/firstrun"),
+                 ("GET", "/api/themes/a-theme/export"), ("POST", "/api/library/voices/a-voice/display"), ("POST", "/api/library/aside/a-voice/restore"),
+                 ("GET", "/api/remote"), ("POST", "/api/remote/name"), ("POST", "/api/restart"), ("GET", "/api/trash"), ("GET", "/api/nothing-here"),
+                 ("PUT", "/api/status"), ("DELETE", "/api/history/0123456789")):
+        assert guest_of(m, p) is None, f"{m} {p} could be a guest's ({guest_of(m, p)})"
+    for m, p in samples:   # a guest's rule only ever sits on a route that is everyone's from afar and a phone's
+        assert guest_of(m, p) is None or (rule_of(m, p) == "yes" and phone_api.policy(m, p)[0] != "pc"), (m, p)
+    assert guest_of("GET", "/api/status") == "all" and guest_of("POST", "/api/covers") == "make" and guest_of("GET", "/files/output/x.mp3") == "make"
     # CI's list, by example: these are the PC's for the owner too
     for m, p in (("POST", "/api/storage/check"), ("POST", "/api/storage/move"), ("POST", "/api/vault/settings"), ("POST", "/api/vault/check"),
                  ("GET", "/api/vault/contents"), ("POST", "/api/vault/restore"), ("GET", "/api/phone"), ("POST", "/api/phone"),
@@ -22958,7 +22995,8 @@ def u_remote_gate():
             remote_api.NOTICES.clear()
             remote.forget_cache()
     return (f"{len(phone_api.ROUTES)} rows ({rules['yes']} open to the owner as to a phone, {rules['owner']} with full rights, {rules['remote']} Remote's own, "
-            f"{rules['trash']} waiting for the trash, {rules['never']} the PC's); {len(samples)} examples x 4 askers")
+            f"{rules['trash']} waiting for the trash, {rules['never']} the PC's); {len(samples)} examples x 4 askers; "
+            f"the guest column: {len(guests['all'])} rows for every guest, {len(guests['make'])} for one who may make, the rest never")
 
 
 @check("api: Remote, end to end on the PC's side: Link at the PC, a stand-in relay on loopback, a browser's handshake and enrolment, then the real routes through the sealed session: status says who is asking, a page file arrives whole, the routes the PC keeps are refused, a delete waits for the trash; removing the device at the PC ends its session; Unlink tells the relay and starts over")
