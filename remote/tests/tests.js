@@ -13,6 +13,7 @@ import * as cfg from "../worker/config.js";
 import { Ledger, dayEnds } from "../worker/ledger.js";
 import { Relay, glue } from "../worker/relay.js";
 import * as door from "../worker/door.js";
+import { SHELL_CHECKS } from "./shell-tests.js";
 
 const enc = new TextEncoder();
 const hex = b => [...b].map(x => x.toString(16).padStart(2, "0")).join("");
@@ -992,6 +993,7 @@ const CHECKS = [
   ["the Ledger: no one account closes the relay to others; tries at a PC's secret, per address", fairnessChecks],
   ["the Relay: waiting sessions, counted messages, sleep, endings", relayChecks],
   ["the door (worker/door.js): what gets a ticket, what may connect", doorChecks],
+  ...SHELL_CHECKS,
 ];
 
 export async function run(load) {

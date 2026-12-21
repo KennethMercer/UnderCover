@@ -5778,7 +5778,8 @@ def u_layout():
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
     assert sorted(f for f in files if f.startswith("tests/")) == ["tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
-                                                                  "tests/smoke.py"]   # (installer_e2e: the installer's release check; noise_*: Remote's test vectors)
+                                                                  "tests/remote_e2e.py", "tests/session_frames.json", "tests/smoke.py"]
+    # (installer_e2e: the installer's release check; noise_*, session_frames: Remote's test vectors; remote_e2e: Remote's shell end to end)
     assert sorted(f for f in files if f.startswith("scripts/")) == ["scripts/UnderCover.bat", "scripts/check_env.py", "scripts/cover.bat",
                                                                     "scripts/make_demo_voice.py", "scripts/reader_prints.py"]
     for f in ("installer/constraints.txt", "undercover/config.default.toml"):
@@ -14443,8 +14444,10 @@ def _chrome():
         (c for c in (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe") if Path(c).is_file()), None)
 
 
-@check("the public landing page (remote/web): a strict CSP and no inline script or style, every local file it names is there, fonts with "
-       "their licences, the page asks no server anything, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
+@check("the public page and Remote's shell (remote/web): the shell's exact CSP (scripts from the site only, no frame may navigate, "
+       "connections only to the site, its relay and the pinned sign-in project) and no inline script or style, every local file it names "
+       "is there, fonts with their licences, the landing script asks no server anything, the shell's modules reach only what the CSP "
+       "allows and write no markup, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
 def u_landing_page():
     web = ROOT / "remote" / "web"
     html = (web / "index.html").read_text(encoding="utf-8")
@@ -14453,8 +14456,30 @@ def u_landing_page():
     csp = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html)
     assert csp, "no CSP meta"
     rules = dict(r.strip().split(" ", 1) for r in csp.group(1).split(";") if r.strip())
-    assert rules.get("default-src") == "'none'" and rules.get("script-src") == "'self'" and rules.get("style-src") == "'self'", rules
-    assert rules.get("connect-src") == "'none'" and rules.get("base-uri") == "'none'", rules
+    # The shell's policy, pinned whole. The sealed frame (a srcdoc) inherits it, so styles allow 'unsafe-inline' (the
+    # page's style attributes) and media/images allow blob:; frame-src 'none' is what keeps a frame from navigating away
+    # (the maintainers' notes, Remote, C7); base-uri 'self' lets the frame's <base> pass.
+    cfg = dict(re.findall(r'export const ([A-Z_]+) = "([^"]+)";', (web / "config.js").read_text(encoding="utf-8")))
+    assert cfg.get("SITE") == "https://undercover.catcave.gg" and cfg.get("RELAY_WS", "").startswith("wss://undercover.catcave.gg/"), cfg
+    ws_origin = "/".join(cfg["RELAY_WS"].split("/")[:3])
+    relay = (ROOT / "remote" / "worker" / "config.js").read_text(encoding="utf-8")
+    assert f'SUPABASE = "{cfg["SUPABASE"]}"' in relay and f'ORIGIN = "{cfg["SITE"]}"' in relay, "the shell and the relay name different hosts"
+    want = {"default-src": "'none'", "script-src": "'self'", "style-src": "'self' 'unsafe-inline'", "img-src": "'self' blob: data:",
+            "media-src": "blob:", "font-src": "'self' data:",
+            "connect-src": f"'self' {ws_origin} {cfg['SUPABASE']}",
+            "frame-src": "'none'", "child-src": "'none'", "worker-src": "'none'", "object-src": "'none'", "manifest-src": "'none'",
+            "base-uri": "'self'", "form-action": "'none'"}
+    assert rules == want, {k: (rules.get(k), want.get(k)) for k in set(rules) | set(want) if rules.get(k) != want.get(k)}
+    assert '<script type="module" src="remote.js"></script>' in html, "the shell's entry"
+    shell = {f.name: f.read_text(encoding="utf-8") for f in web.glob("*.js") if f.name not in ("site.js",)}
+    for name, src in shell.items():
+        assert not re.search(r"\.(innerHTML|outerHTML)\s*=|insertAdjacentHTML|document\.write|\beval\(|new Function\(", src), f"{name} writes markup or runs text"
+        for url in re.findall(r"""["'`](https?://[^"'`/$]+|wss://[^"'`/$]+)""", src):
+            assert name == "config.js" or url in (cfg["SITE"], ws_origin, cfg["SUPABASE"]), f"{name} names {url}: hosts live in config.js"
+    assert "loc.origin === SITE" in shell["store.js"] and 'import { SITE } from "./config.js"' in shell["store.js"], "the shell's origin check (CI-97)"
+    other = [n for n, s in shell.items() if n != "config.js" and re.search(r"trufuzbpuagdbhcnuqnr|sb_publishable_", s)]
+    assert not other, f"the sign-in project is named outside config.js: {other}"
+    assert (web / "_redirects").read_text(encoding="utf-8").split() == ["/link", "/", "200"], "/link serves the shell"
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
         "inline script, style or handler"
     local = [u for u in re.findall(r'(?:src|href)="([^"#:]+)"', html)] + re.findall(r'url\("([^":]+)"\)', css)
@@ -14481,6 +14506,126 @@ def u_landing_page():
     assert got.get("Content-Security-Policy") == csp.group(1) + "; frame-ancestors 'none'", got.get("Content-Security-Policy")
     assert got.get("X-Content-Type-Options") == "nosniff" and got.get("Referrer-Policy") == "no-referrer", got
     return f"CSP {len(rules)} rules, {len(local)} local files, fonts with licences; offers {name}"
+
+
+@check("Remote's released page (remote/web/v/<hash>/, installer/build_remote_page.py): versions.json names this version's folder and a min "
+       "no newer than it; page.txt has no inline script, on* handler or javascript: URL; nothing names /static/; every file the page and "
+       "its CSS name is in the folder, fonts inlined; the folder's name is its content's hash")
+def u_remote_page_release():
+    import hashlib
+    site = ROOT / "remote" / "web"
+    vf = site / "v"
+    version = (ROOT / "undercover" / "VERSION").read_text(encoding="utf-8").strip()
+    vt = lambda v: tuple(int(x) for x in v.split("."))
+    vj = json.loads((site / "versions.json").read_text(encoding="utf-8"))
+    assert set(vj) == {"min", "versions"} and isinstance(vj["versions"], dict), vj
+    assert re.fullmatch(r"\d+\.\d+\.\d+", vj["min"]) and vt(vj["min"]) <= vt(version), f"min {vj['min']} is above {version}"
+    h = vj["versions"].get(version)
+    assert h and re.fullmatch(r"[0-9a-f]{16}", h), f"versions.json has no folder for {version}: run installer/build_remote_page.py"
+    named = set(vj["versions"].values())
+    on_disk = {p.name for p in vf.iterdir() if p.is_dir()}
+    assert named <= on_disk, f"named but missing: {sorted(named - on_disk)}"
+    assert on_disk <= named and len(named) <= 3, f"folders versions.json doesn't keep: {sorted(on_disk - named)}"
+    root = vf / h
+    files = {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
+    text_ext = (".html", ".js", ".css", ".json", ".txt")
+    body = {r: p.read_bytes().replace(b"\r\n", b"\n") if p.suffix in text_ext else p.read_bytes() for r, p in files.items()}
+    sha = hashlib.sha256()   # (installer/build_remote_page.py's folder_hash: LF text, sorted paths)
+    for r in sorted(body):
+        sha.update(r.encode("utf-8") + b"\0" + str(len(body[r])).encode() + b"\0" + body[r])
+    assert sha.hexdigest()[:16] == h, f"v/{h} holds other bytes than its name says (hand-edited?): run installer/build_remote_page.py"
+    assert "page.txt" in files and "index.html" not in files, sorted(files)[:10]
+    assert not [r for r in files if r.endswith((".woff2", ".woff", ".ttf", ".otf"))], "a font left as a file"
+    page = body["page.txt"].decode("utf-8")
+    assert not re.search(r"<script(?![^>]*\bsrc\s*=)[^>]*>", page), "an inline <script> in page.txt"
+    assert not re.search(r"<[a-zA-Z][^<>]*\son[a-z]+\s*=", page), "an on* handler in page.txt"
+    stat = [r for r in body if r.endswith(text_ext) and "/static/" in body[r].decode("utf-8")]
+    assert not stat, f"still naming /static/: {stat}"
+    js_urls = [r for r in body if r.endswith(text_ext) and re.search(r"javascript:", body[r].decode("utf-8"), re.I)]
+    assert not js_urls, f"a javascript: URL in {js_urls}"
+    refs = re.findall(r'<(?:script|link|img)\b[^>]*\b(?:src|href)="([^"]*)"', page)
+    local = [u for u in refs if u and not re.match(r"(#|data:|/|[a-z][a-z0-9+.-]*:)", u, re.I)]
+    missing = [u for u in local if u not in files]
+    assert local and not missing, f"page.txt names files the folder lacks: {missing}"
+    scripts = re.findall(r'<script src="([^"]+)"', page)
+    assert scripts and scripts[0] == "theme-boot.js" and page.index('src="theme-boot.js"') < page.index("</head>"), "the theme script runs first, in the head"
+    urls = 0
+    for r in [r for r in body if r.endswith(".css")]:
+        here = r.rpartition("/")[0]
+        for u in re.findall(r"""url\(\s*["']?([^"')]+)["']?\s*\)""", body[r].decode("utf-8")):
+            urls += 1
+            assert u.startswith("data:") or os.path.normpath(os.path.join(here, u)).replace("\\", "/") in files, f"{r}: url({u[:60]})"
+    assert "data:font/woff2;base64," in body["app.css"].decode("utf-8"), "app.css's fonts aren't inlined"
+    size = sum(len(b) for b in body.values())
+    return f"{version} -> v/{h}: {len(files)} files, {size / 1e6:.2f} MB, {len(local)} page refs, {urls} CSS urls; min {vj['min']}; {len(named)} folder(s) kept"
+
+
+@check("the sealed frame's tunnel shim (remote/web/shim.js) in headless Chrome: fetch, the upload's XHR with credit and progress, EventSource, "
+       "audio and images from blob: URLs, theme sheets, downloads, static files, the pushed status, storage seeded and saved, cancels, "
+       "and a frame that never leaves (remote/tests/shim.html plays the shell; skipped without Chrome)")
+def u_remote_shim():
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return "skipped: no Chrome here"
+    root = (ROOT / "remote").resolve()
+    done = threading.Event()
+    types = {".js": "text/javascript", ".html": "text/html", ".css": "text/css", ".json": "application/json"}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/done":
+                done.set()
+                body, ctype = b"", "text/plain"
+            elif path == "/hold":   # holds the test page's load event (and so --dump-dom) until the test is over
+                done.wait(20)
+                body, ctype = b"GIF89a", "image/gif"
+            else:
+                f = (root / path.lstrip("/")).resolve()
+                if root not in f.parents or not f.is_file():
+                    self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+                body, ctype = f.read_bytes(), types.get(f.suffix, "application/octet-stream")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
+                                f"--user-data-dir={prof}", "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/tests/shim.html"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+    finally:
+        done.set()
+        srv.shutdown()
+    m = re.search(r"<title>([^<]*)</title>", r.stdout)
+    assert m, r.stdout[-300:] or r.stderr[-300:]
+    title = html.unescape(m.group(1))
+    assert title.startswith("PASS "), title
+    return title.lower().replace("pass", "passed") + " checks"
+
+
+@check("Remote's shell end to end (tests/remote_e2e.py --check): headless Chrome at the real origin (a throwaway certificate, the names "
+       "mapped to 127.0.0.1) with stand-ins for the sign-in, the relay and the PC: a /link address, sign-in, register, assert, ticket, "
+       "the handshake, ENROL, HELLO, the sealed frame rendering the page, an upload and audio through it, a frame that tries to leave, "
+       "and a second visit without enrolment (skipped without Chrome)")
+def u_remote_e2e():
+    import subprocess
+    if not _chrome():
+        return "skipped: no Chrome here"
+    r = subprocess.run([sys.executable, str(ROOT / "tests" / "remote_e2e.py"), "--check"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=90, cwd=str(ROOT))
+    lines = [line for line in r.stdout.splitlines() if line.strip()]
+    last = lines[-1] if lines else (r.stderr.strip().splitlines() or ["no output"])[-1]
+    assert last.startswith("PASS"), last
+    return last[5:]
 
 
 # bundled faces allowed to miss 0-9, a-z and A-Z in their latin file: none (1.2.2 bundled the real latin halves of Schibsted Grotesk,
@@ -21033,7 +21178,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
                u_fonts_latin):

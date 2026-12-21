@@ -1,0 +1,377 @@
+{
+  "about": "What's new: newest first. Whoever merges a change the user will notice adds one entry at the top: a new id, the date, a short title, 1 to 4 plain lines. The page shows the entries newer than the last one this browser saw (whatsnew.js); SafeHouse's System room lists them all.",
+  "entries": [
+    {
+      "id": "2026-12-20-v122",
+      "date": "2026-12-20",
+      "title": "UnderCover 1.2.2",
+      "lines": [
+        "Case File's headings, text and numbers are drawn in the fonts it was designed with. They had quietly fallen back to Windows' own fonts.",
+        "The WinAmp skin's display uses its real pixel font, a little larger so it stays easy to read.",
+        "Downloads from GitHub work again on PCs whose Windows doesn't yet trust GitHub's new certificate."
+      ]
+    },
+    {
+      "id": "2026-12-20-v121",
+      "date": "2026-12-20",
+      "title": "UnderCover 1.2.1",
+      "lines": [
+        "Your phone: one link that works anywhere, at home or away. Set it up in Settings on the PC: sign in to Tailscale once, scan the code with your phone, and press Allow.",
+        "A phone paired on your home Wi-Fi before keeps working there, with one button to move it to the new link.",
+        "A one-shot cover downloads ready-made voices first, so your first song takes minutes, not hours, and it says which way it goes and how long before it starts. Train a new voice instead is one switch.",
+        "In the one-shot, naming two singers after \"as\" always makes a duet, the two taking turns, both found before it starts. A pair that's already one of your voices stays one."
+      ]
+    },
+    {
+      "id": "2026-11-10-v120",
+      "date": "2026-11-10",
+      "title": "UnderCover 1.2",
+      "lines": [
+        "Duets sing steadier: the backing holds one part instead of hopping between harmonies, a kept chorus leaves the lead's leftovers silent, and a song with almost no backing says so first.",
+        "Shape it: give a finished cover a note, like a line for the other singer or the backing an octave down, and hear that stretch sung again in seconds. Undo anything, and keep the version you like.",
+        "A tidier page: settings can be searched, text and spacing are even, buttons are easier to hit on a phone, and the working details of songs and voices sit in Deep Cover.",
+        "Quicker and steadier: the Library, your voices and the page open faster, a setting no longer asks for a restart, a full disk or lost connection says what to do, and many small fixes."
+      ]
+    },
+    {
+      "id": "2026-11-05-v114",
+      "date": "2026-11-05",
+      "title": "UnderCover 1.1.4",
+      "lines": [
+        "Duets: pick a second singer and they share the song, one on the verses and the other on the choruses. Choose who sings the backing, and once a song's been sung you can see who took which part.",
+        "SpeakEasy hears a reading that stops oddly mid-phrase and reads it again, and takes directions like [pause] and [softer].",
+        "On a phone, every SafeHouse room is on show and the top bar is quieter.",
+        "Storage gives one total."
+      ]
+    },
+    {
+      "id": "2026-10-29-v113",
+      "date": "2026-10-29",
+      "title": "UnderCover 1.1.3",
+      "lines": [
+        "Downloads from links stay within a sensible size and length, the same on every PC.",
+        "Dropping a song again that couldn't be read no longer removes the copy already in your uploads."
+      ]
+    },
+    {
+      "id": "2026-10-29-v112",
+      "date": "2026-10-29",
+      "title": "UnderCover 1.1.2",
+      "lines": [
+        "SpeakEasy voices now read at the pitch the person talks at, not the pitch of the speeches they were trained on."
+      ]
+    },
+    {
+      "id": "2026-10-28-v111",
+      "date": "2026-10-28",
+      "title": "UnderCover 1.1.1",
+      "lines": [
+        "Links UnderCover fetches for you are checked again as each connection is made, including the ones the YouTube downloader follows by itself."
+      ]
+    },
+    {
+      "id": "2026-10-26-v110",
+      "date": "2026-10-26",
+      "title": "UnderCover 1.1",
+      "lines": [
+        "A new install starts with a short tour: your first cover in about a minute, keeping it, and where it lives.",
+        "Recent shows your five newest, with Show more for the rest. Train my own on a downloaded voice asks Now or Tonight right on its card, and Your voices has filters that remember what you picked.",
+        "Voices can be saved as one file, a voice pack, and opened on another PC. Improve now works for singing voices too.",
+        "Games are noticed even when they aren't in front, and UnderCover is stricter about what it accepts and fetches."
+      ]
+    },
+    {
+      "id": "2026-10-25-v103",
+      "date": "2026-10-25",
+      "title": "UnderCover 1.0.3",
+      "lines": [
+        "An update now downloads only what changed. What's already installed at the right version stays as it is, so updating takes minutes, not gigabytes."
+      ]
+    },
+    {
+      "id": "2026-10-24-v102",
+      "date": "2026-10-24",
+      "title": "UnderCover 1.0.2",
+      "lines": [
+        "Low profile, in the top bar beside Deep Cover, keeps UnderCover to half the graphics card and works in bursts, so a game gets the card most of the time.",
+        "When a full-screen game starts, the question offers it first. Deep Cover holds the exact limit, how much of the time it works, and turning it on by itself for games."
+      ]
+    },
+    {
+      "id": "2026-10-24-v101",
+      "date": "2026-10-24",
+      "title": "UnderCover 1.0.1",
+      "lines": [
+        "The install folder has the licence files: LICENSE, NOTICE and the README.",
+        "On the installer's download page, long file names fit, and files kept from an earlier run are checked again before they're used.",
+        "The first speech of a session starts sooner: the speech engine gets ready while UnderCover is idle, and when it isn't ready yet, the time it says includes the start-up.",
+        "Improve's time comes from how this PC trains, so it's closer to what it takes."
+      ]
+    },
+    {
+      "id": "2026-10-17-v1",
+      "date": "2026-10-17",
+      "title": "UnderCover 1.0",
+      "lines": [
+        "UnderCover 1.0 is the first full release.",
+        "Improve keeps the voice you have unless a retrained one is clearly better, and an attempt that isn't better waits in Storage.",
+        "Times and progress now match what happens, including tonight's start.",
+        "FrontMan opens on one line, and tonight's work has one place, SafeHouse's Running room."
+      ]
+    },
+    {
+      "id": "2026-10-17-improve-words",
+      "date": "2026-10-17",
+      "title": "Improve says what changed",
+      "lines": [
+        "When Improve offers a retrained voice, the side-by-side says what it measured, in words. Your ear still decides.",
+        "An Improve that found nothing new says so in the report, instead of \"about the same\"."
+      ]
+    },
+    {
+      "id": "2026-10-17-consult-structure",
+      "date": "2026-10-17",
+      "title": "One question on FrontMan, one Tonight, a tidier Storage",
+      "lines": [
+        "FrontMan opens on the one line. \"Set it up yourself\" lives in that card and opens when a song or a hand-picked voice is on your desk.",
+        "Tonight is edited in one place, SafeHouse's Running room; the strip's drawer is a glance with one button.",
+        "Storage is two groups of rows (Make room, Keep it safe), each with its number, opening one at a time."
+      ]
+    },
+    {
+      "id": "2026-10-17-consult-small",
+      "date": "2026-10-17",
+      "title": "Plainer words, one press",
+      "lines": [
+        "The one-shot's plan is three plain lines, and Make it says how long inside the button. One press starts it.",
+        "A voice can speak, or can't speak yet; \"cadence\" is Deep Cover's word now. The night's work is called tonight everywhere.",
+        "Empty pages say what to do next, with one button. Deep Cover's first switch-on says what just happened."
+      ]
+    },
+    {
+      "id": "2026-10-17-pass9",
+      "date": "2026-10-17",
+      "title": "Backing voice shown, Let it speak asks first",
+      "lines": [
+        "A backing voice carried over from \"Use these settings\" is named in the summary, with one click to drop it.",
+        "Let it speak asks Now or Tonight and says how long it takes. A paused job shows as paused on DoubleAgent."
+      ]
+    },
+    {
+      "id": "2026-10-16-polish",
+      "date": "2026-10-16",
+      "title": "Clearer Running room, tabs and scores",
+      "lines": [
+        "SafeHouse's Running room is panels like the rest of the app, and the room tabs read as tabs.",
+        "The overnight report says it in words: better, about the same, waiting for your ear. The decimals are in Deep Cover.",
+        "A one-shot cover asks which voice to use when you already have one that matches. Your voices has filters, and Train my own offers Now or Tonight on the card."
+      ]
+    },
+    {
+      "id": "2026-10-15-finish-by",
+      "date": "2026-10-15",
+      "title": "Finish by shows its time again",
+      "lines": [
+        "The time next to \"Finish by\" in the overnight queue was squeezed into a dot. It's a normal time field again."
+      ]
+    },
+    {
+      "id": "2026-10-15-preview-above",
+      "date": "2026-10-15",
+      "title": "Preview first, Convert below",
+      "lines": [
+        "FrontMan's Preview panel now sits above the Convert card: try the versions, then convert.",
+        "Removing a voice works from the keyboard too, and \"Confirm remove\" no longer disappears when the list refreshes."
+      ]
+    },
+    {
+      "id": "2026-10-14-turbo-speech",
+      "date": "2026-10-14",
+      "title": "A faster, cleaner speech engine",
+      "lines": [
+        "SpeakEasy now reads in the person's own cadence with Chatterbox Turbo: about twice as fast, and cleaner on hard words.",
+        "Voices you've already trained carry over as they are. The old Pace choice is now \"Pause between sentences\" (Shorter / Natural / Longer), in Deep Cover."
+      ]
+    },
+    {
+      "id": "2026-10-14-set-aside-names",
+      "date": "2026-10-14",
+      "title": "Set-aside copies tell themselves apart",
+      "lines": [
+        "Two set-aside voices with the same name now show their folder name beside it. Clean up's button says \"Nothing ticked\" when nothing is ticked."
+      ]
+    },
+    {
+      "id": "2026-10-14-set-aside",
+      "date": "2026-10-14",
+      "title": "See what's set aside",
+      "lines": [
+        "When a voice is replaced or you keep the other one, the old one is set aside, never deleted. SafeHouse's Storage room now lists them with why, when and how much room each takes.",
+        "Delete asks twice, and says when it ends an Undo."
+      ]
+    },
+    {
+      "id": "2026-10-14-retrained",
+      "date": "2026-10-14",
+      "title": "A retrained voice waits for your ear",
+      "lines": [
+        "When Improve tonight retrains a voice, the new one waits beside the old. Hear both read the same line, blind, and keep the one you like.",
+        "Nothing is deleted: the other is set aside, and Undo brings it back.",
+        "Preview and cover progress now says what it's doing (the vocal split, lead and backing, reverb) and how long is left."
+      ]
+    },
+    {
+      "id": "2026-10-14-qa2",
+      "date": "2026-10-14",
+      "title": "Small fixes",
+      "lines": [
+        "The Library says \"yesterday\" for yesterday, even a few hours ago.",
+        "SpeakEasy's Recent keeps your thumb mark in view on a phone.",
+        "In Preview, Use this turns the fit off when it should, even if the fit was switched on after the versions were made."
+      ]
+    },
+    {
+      "id": "2026-10-14-train-tonight-deep",
+      "date": "2026-10-14",
+      "title": "Train tonight, step by step",
+      "lines": [
+        "In Deep Cover, with sources picked, step 4 can queue that very project for tonight: Train tonight instead.",
+        "The project shows Queued for tonight, with a Remove."
+      ]
+    },
+    {
+      "id": "2026-10-14-queue-times",
+      "date": "2026-10-14",
+      "title": "Tonight's queue: real times",
+      "lines": [
+        "In SafeHouse's Running room, Start at and Finish by are time fields that show what's saved.",
+        "Previews made for another song or voice are put away, and each set says which voice it's for."
+      ]
+    },
+    {
+      "id": "2026-10-14-qa1",
+      "date": "2026-10-14",
+      "title": "Names, phones and a cleaner first run",
+      "lines": [
+        "Voices show their names, not their folder names, in covers, the Library and messages.",
+        "On a phone, titles in History and Recent keep their room and the buttons sit under them.",
+        "Make smaller's Before and After show which one is playing and pick up where the other left off."
+      ]
+    },
+    {
+      "id": "2026-10-13-preview-compare",
+      "date": "2026-10-13",
+      "title": "Preview's Compare panel, fixed",
+      "lines": [
+        "Each tab (Voice octave, Song key, Pitch correction, Polish) now keeps its own versions, so one tab never shows another's.",
+        "With “Fit pitch to the voice” on, the octave and key previews used to sound identical. They now set the pitch by hand, and Use this turns the fit off."
+      ]
+    },
+    {
+      "id": "2026-10-13-full-index",
+      "date": "2026-10-13",
+      "title": "A new voice sounds off? Put the full index back",
+      "lines": [
+        "New voices are shrunk quietly when they're added. UnderCover keeps the full version for 30 days.",
+        "In Deep Cover, the voice's page in SafeHouse shows when it goes, and lets you put it back."
+      ]
+    },
+    {
+      "id": "2026-10-13-octaves",
+      "date": "2026-10-13",
+      "title": "Two octaves, your pick",
+      "lines": [
+        "When two octaves suit a voice about as well, a cover in one go offers both: hear A and B, blind, and pick the one that sounds more like them.",
+        "Picking the other makes the cover again at that octave; the first one stays in your covers."
+      ]
+    },
+    {
+      "id": "2026-10-13-tonight-mode",
+      "date": "2026-10-13",
+      "title": "Train tonight remembers Singing",
+      "lines": [
+        "A voice queued for tonight now trains the way you picked: Speaking or Singing.",
+        "While a voice trains, \"Checking it\" now lights up as it's checked against real clips of the person."
+      ]
+    },
+    {
+      "id": "2026-10-13-thumbs",
+      "date": "2026-10-13",
+      "title": "Thumbs up, thumbs down",
+      "lines": [
+        "Under every cover and speech: How did it come out? Two thumbs, and an optional why.",
+        "A thumbs down offers one fix when there is one: an octave lower, read it slower, improve the voice tonight.",
+        "The voices you like rise to the top of FrontMan's list. Your ear, in SafeHouse's Settings, can forget them all."
+      ]
+    },
+    {
+      "id": "2026-10-12-whatsnew",
+      "date": "2026-10-12",
+      "title": "A note after each update",
+      "lines": [
+        "After an update, a short note like this says what changed. Got it puts it away.",
+        "SafeHouse's System room keeps every note, newest first."
+      ]
+    },
+    {
+      "id": "2026-10-12-libcounts",
+      "date": "2026-10-12",
+      "title": "SafeHouse counts what you see",
+      "lines": [
+        "The numbers on the Library's chips count only the tab you're on: Kept or Recent.",
+        "The Library catches up by itself when a cover or speech finishes."
+      ]
+    },
+    {
+      "id": "2026-10-12-doubleagent",
+      "date": "2026-10-12",
+      "title": "DoubleAgent, rebuilt",
+      "lines": [
+        "One line to train a voice: a name, Speaking or Singing, Train the voice.",
+        "Train tonight instead puts it in the overnight queue, which now lives in SafeHouse's Running room.",
+        "Every voice says how like the person it sounds: fair, good or great.",
+        "When a voice is ready, one card says what to do next. Step by step is in Deep Cover."
+      ]
+    },
+    {
+      "id": "2026-10-12-tray",
+      "date": "2026-10-12",
+      "title": "UnderCover in the tray",
+      "lines": [
+        "An icon by the clock shows when UnderCover is working, with Pause, Resume and Quit, even with no browser open."
+      ]
+    },
+    {
+      "id": "2026-10-12-characters",
+      "date": "2026-10-12",
+      "title": "Cartoon characters",
+      "lines": [
+        "Ask for a character (\"Toxic as SpongeBob\") and UnderCover looks for their scenes, not people talking about them."
+      ]
+    },
+    {
+      "id": "2026-10-12-ytdlp",
+      "date": "2026-10-12",
+      "title": "Downloads that mend themselves",
+      "lines": [
+        "When YouTube starts refusing videos, UnderCover tries a newer downloader and keeps it only if it works better."
+      ]
+    },
+    {
+      "id": "2026-10-12-themes",
+      "date": "2026-10-12",
+      "title": "Themes",
+      "lines": [
+        "Deep Cover's Settings has five looks. Make your own and share it with a friend as one file."
+      ]
+    },
+    {
+      "id": "2026-10-12-phone",
+      "date": "2026-10-12",
+      "title": "Your phone",
+      "lines": [
+        "Phone access in SafeHouse's Settings lets a paired phone on your home Wi-Fi use UnderCover."
+      ]
+    }
+  ]
+}
