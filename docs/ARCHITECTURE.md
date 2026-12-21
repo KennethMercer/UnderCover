@@ -324,7 +324,10 @@ rename moves to a free name, a thing comes back from the trash to its own. Under
 description that still names that path had lost its file, and its claim ends there (`lost`, set by `_claim` in
 `frontman/history.py` and `speakeasy/speak.py`). A lost one is not finished (`history.finished`, `speak._finished`):
 it is in no list, no tray and no index, and found by its id it isn't there any more (`history._standing`,
-`speak._meta`). Two from before that note that name one file: the later has it.
+`speak._meta`). Two from before that note that name one file: the later has it. A cover's line is marked only when
+its own stored path is the one given. A line stored somewhere else, which finds a file in the output folder by name
+alone (its folder is away, or the app's folder moved before paths were rewritten), is never marked: while it is read
+it gives way to the line stored at that path, and it is listed again when its own file is back.
 
 ### Jobs
 
