@@ -72,6 +72,8 @@ ROUTES = [
     ("POST", r"/api/open-folder", "pc", "opens Explorer on the PC", "never"),
     ("POST", r"/api/restart", "pc", "Restart", "owner"),
     ("POST", r"/api/quit", "pc", "Quit", "owner"),
+    ("GET", r"/api/update", "pc", "updates: the newer release, if any, and Check for updates", "never"),
+    ("POST", r"/api/update/(check|settings|install|cancel)", "pc", "Check now, Check for updates on or off, Update (runs a program)", "never"),
     # the ear (thumbs on covers and speech)
     ("GET", r"/api/ear", "phone", "your thumbs", "yes"),
     ("POST", r"/api/ear/(rate|forget)", "phone", "a thumb, or forgetting thumbs", "yes"),

@@ -78,6 +78,8 @@ Source: "python.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "installed.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "selftest.py"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "space.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
+; the update's helper (core/update.py copies it into {app}\update and runs that copy)
+Source: "update-helper.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "sizes.json"; DestDir: "{app}\installer"; Flags: ignoreversion
 ; every file setup installs, with its SHA-256 (installer/downloads.py): the download page reads it, and setup.ps1
 Source: "downloads.tsv"; DestDir: "{app}\installer"; Flags: ignoreversion
@@ -122,6 +124,7 @@ Filename: "{app}\UnderCover.cmd"; Parameters: "--background"; Description: "Star
 ; Downloaded runtime pieces and caches that are re-made when needed. Kept: voices, covers, songs (models, output,
 ; uploads) and the training projects in cache\training (hours of collected clips), all the user's.
 Type: filesandordirs; Name: "{app}\.venv"
+Type: filesandordirs; Name: "{app}\update"
 Type: filesandordirs; Name: "{app}\tools"
 Type: filesandordirs; Name: "{app}\cache\uv"
 Type: filesandordirs; Name: "{app}\cache\downloads"

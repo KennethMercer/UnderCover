@@ -76,6 +76,11 @@ clips of a person, comes through yt-dlp. When YouTube stops working, UnderCover 
 from PyPI, tests it and keeps it only if it works. Deep Cover's System room can switch that off. Your phone's link is off until you set it up,
 and each phone has to be allowed on the PC before it gets in.
 
+Once a day UnderCover checks whether a newer release is out: one small request to undercover.catcave.gg, and now
+and then to GitHub, with no id and no version in it. The host sees that an UnderCover runs at your address. The
+System room says when one is ready, and nothing installs until you press Update there; the release must carry
+UnderCover's own signature, or it isn't installed. Untick "Check for updates" in the System room to stop the check.
+
 Your voices, songs, covers and speech are kept in ordinary folders that you choose. Covers and speech you don't send
 to SafeHouse roll off after the next fifteen; Send to SafeHouse keeps one for good. UnderCover never deletes a voice
 on its own: a replaced or removed voice is kept in SafeHouse's Storage until you delete it yourself.

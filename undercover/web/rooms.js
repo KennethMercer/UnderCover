@@ -25,7 +25,7 @@ function showRoom(room) {
   if (room === "running") loadRunRoom();
   if (room === "addons") loadAddons();
   if (room === "storage") loadStorage();
-  if (room === "system") loadDoctor();
+  if (room === "system") { loadDoctor(); if (typeof loadUpdate === "function") loadUpdate(); }
   if (room === "settings") loadPhone();
   if (typeof findPlace === "function") findPlace();   // the one Find a setting box moves to this room, keeping what's typed (findset.js)
 }

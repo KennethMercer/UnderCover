@@ -16992,6 +16992,8 @@ PHONE_SAMPLES = [
     ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
     ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"),
+    ("GET", "/api/update"), ("POST", "/api/update/check"), ("POST", "/api/update/settings"), ("POST", "/api/update/install"),
+    ("POST", "/api/update/cancel"),
 ]
 
 
@@ -19338,6 +19340,131 @@ def u_body_close():
     return "an unread body ends the connection; a read one keeps it; a dropped upload during a move says the move; no method twice"
 
 
+@check("updates (1.3): a release file counts only with UnderCover's signature over the context line and its exact bytes; no downgrade, nothing older than seen, addresses only this repository's; the installer capped at its signed size and hashed; both hosts asked when the first has nothing new for a week; only an installed copy installs, tests and sandboxes never check; the routes are the PC's; deletes by built names only")
+def u_updater():
+    import base64, io, json, sys, tempfile
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from undercover.core import update as U
+    from undercover.app import phone_api
+    sys.path.insert(0, str(ROOT / "installer"))
+    try:
+        import release_key as RK
+        import sign_release as SR
+    finally:
+        sys.path.remove(str(ROOT / "installer"))
+    assert SR.CONTEXT == U.CONTEXT
+    k, other = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    b64 = lambda key: base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    keys = {"test": b64(k)}
+    tmp = Path(tempfile.mkdtemp(prefix="uc-update-"))
+    exe = tmp / "UnderCover-Setup-9.9.9.exe"
+    exe.write_bytes(b"x" * 1000)
+    data = SR.release_file(exe, "9.9.9")
+    sig = SR.sign(k, data)
+
+    def refused(fn, *a):
+        try:
+            fn(*a)
+        except U.UpdateError:
+            return True
+        return False
+    assert U.verify(data, sig, keys)["version"] == "9.9.9"
+    assert refused(U.verify, data, sig, {"other": b64(other)}), "another key"
+    assert refused(U.verify, data, sig, {}), "no key pinned"
+    assert refused(U.verify, data.replace(b"9.9.9", b"9.9.8", 1), sig, keys), "a changed byte"
+    assert refused(U.verify, data, base64.b64encode(k.sign(data)), keys), "signed without the context line"
+    assert refused(U.verify, data, b"not base64!", keys)
+    resign = lambda d: (json.dumps(d).encode(), SR.sign(k, json.dumps(d).encode()))
+    d = json.loads(data)
+    for bad in ({**d, "url": "https://example.com/UnderCover-Setup-9.9.9.exe"}, {**d, "url": d["url"].replace("v9.9.9", "v9.9.8")},
+                {**d, "notes": "https://example.com/"}, {**d, "exe": "x.exe"}, {**d, "size": -1}, {**d, "sha256": "AB" * 32},
+                {**d, "app": "Other"}, {**d, "v": 2}, {**d, "version": "9.9"}):
+        assert refused(U.verify, *resign(bad), keys), bad
+    assert U.newer(data, sig, keys, "1.3.0") and U.newer(data, sig, keys, "9.9.9") is None   # no downgrade, no same
+    assert U.newer(data, sig, keys, "1.3.0", seen="10.0.0") is None                         # older than seen: no news
+    assert U.same(data, sig, keys, "9.9.9") and refused(U.same, data, sig, keys, "9.9.8")   # rollback: that version only
+    # the check: the first host, then GitHub when it has nothing new and GitHub wasn't asked for a week, or it failed
+    asked = []
+
+    def host(answers):
+        def get(url, cap, follow):
+            asked.append((url.removesuffix(".sig"), follow))
+            a = answers.get(url.removesuffix(".sig"))
+            if a is None:
+                raise U.UpdateError("unreachable")
+            return a[1] if url.endswith(".sig") else a[0]
+        return get
+    home = tmp / "home"
+    o = U.check(keys, host({U.FIRST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9)
+    assert o["version"] == "9.9.9" and U.load(home)["seen"] == "9.9.9" and asked == [(U.FIRST_URL, False)] * 2, asked
+    asked.clear()
+    stale = {**d, "version": "1.3.0", "exe": "UnderCover-Setup-1.3.0.exe",
+             "url": d["url"].replace("9.9.9", "1.3.0"), "notes": d["notes"].replace("9.9.9", "1.3.0")}
+    home2 = tmp / "home2"
+    o = U.check(keys, host({U.FIRST_URL: resign(stale), U.LATEST_URL: (data, sig)}), running="1.3.0", home=home2, now=1e9)
+    assert o and o["version"] == "9.9.9" and (U.LATEST_URL, True) in asked, asked   # an old answer can't hide a new one
+    asked.clear()
+    U.check(keys, host({U.FIRST_URL: resign(stale)}), running="1.3.0", home=home2, now=1e9 + 3600)
+    assert (U.LATEST_URL, True) not in asked                                           # (GitHub asked this week already)
+    o = U.check(keys, host({U.LATEST_URL: (data, sig)}), running="1.3.0", home=tmp / "home3", now=1e9)
+    assert o["version"] == "9.9.9"                                                     # the first host down: GitHub
+    assert refused(U.check, keys, host({}), "1.3.0", tmp / "home4", 1e9)               # nobody answers: said
+    # GitHub's redirects: https to its own hosts only
+    red = U._Redirects()
+    for url in ("http://objects.githubusercontent.com/x", "https://evil.example/x", "https://github.com.evil.example/x"):
+        assert refused(red.redirect_request, None, None, 302, "", {}, url), url
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+    r = U.verify(data, sig, keys)
+    got = U.download(r, home, opener=lambda u: Resp(b"x" * 1000))
+    assert got.name == "UnderCover-Setup-9.9.9.exe" and U.sha256_file(got) == r["sha256"]
+    got.unlink()
+    assert refused(U.download, r, home, lambda u: Resp(b"x" * 1001)), "over the signed size"
+    assert refused(U.download, r, home, lambda u: Resp(b"y" * 1000)), "another file"
+    assert not list(home.glob("UnderCover-Setup-*")), list(home.iterdir())               # nothing left behind
+    # deletes by the names built from a version, inside the folder: nothing else
+    for n in ("UnderCover-Setup-9.9.9.exe", "UnderCover-Setup-9.9.8.exe.part", "pending.json", "keep.exe", "UnderCover-Setup-x.exe"):
+        (home / n).write_bytes(b"1")
+    U.clean(home)
+    assert sorted(x.name for x in home.iterdir()) == ["UnderCover-Setup-x.exe", "keep.exe", "state.json"], list(home.iterdir())
+    # who may: tests and sandboxes never check; a source checkout never installs; the routes are the PC's, never from afar
+    from undercover.core import storage as ST
+    assert U.may_check(7860, 7860)[0] == (ST.ALLOWED_ROOTS is None)   # (test mode: never)
+    assert not U.may_check(7862, 7860)[0]
+    assert not U.can_install(ROOT)[0]   # (this checkout: git)
+    for m, p in (("GET", "/api/update"), ("POST", "/api/update/install"), ("POST", "/api/update/check")):
+        assert phone_api.policy(m, p)[0] == "pc" and phone_api.remote_policy(m, p)[0] == "never", p
+    src = (ROOT / "undercover" / "core" / "update.py").read_text(encoding="utf-8")
+    assert "environ" not in src and "CONFIG" not in src, "no setting or variable adds a release key"
+    api = (ROOT / "undercover" / "app" / "update_api.py").read_text(encoding="utf-8")
+    assert 'b.get("when")' in api and api.count("b.get(") == 2   # (install reads only when; settings only auto)
+    helper = (ROOT / "installer" / "update-helper.ps1").read_text(encoding="utf-8")
+    assert "$env:UC_SHA256" in helper and "Invoke-Expression" not in helper and "accept" not in helper.lower()
+    assert "[IO.FileShare]::Read)" in helper   # (held so nothing can change it between the hash and the run)
+    assert 'Source: "update-helper.ps1"' in (ROOT / "installer" / "UnderCover.iss").read_text(encoding="utf-8")
+    plat = (ROOT / "undercover" / "core" / "platform.py").read_text(encoding="utf-8")
+    assert "env=_ps_values(**values)" in plat
+    # the key file: sealed with the passphrase, opened only with it
+    sealed = tmp / "k.uckey"
+    raw = Ed25519PrivateKey.generate()
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+    sealed.write_text(json.dumps(RK.seal(raw.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()), "a long test passphrase!")), encoding="utf-8")
+    assert RK.open_key(sealed, "a long test passphrase!")[1]["public"] == b64(raw)
+    try:
+        RK.open_key(sealed, "wrong")
+        raise AssertionError("a wrong passphrase opened the key")
+    except SystemExit:
+        pass
+    shutil.rmtree(tmp, ignore_errors=True)
+    return "signature, 9 field refusals, downgrade/seen, both hosts, redirects, size and hash, built-name deletes, routes, the key file"
+
+
 @check("the server's log keeps real errors only: a client that went away mid-request (closed tab, dropped connection) leaves nothing; any other error still leaves its traceback; two known library warnings are filtered by their own words")
 def u_quiet_drops():
     import contextlib, http.server, io, socket, threading
@@ -21033,7 +21160,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_plain_error2,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
                u_fonts_latin):

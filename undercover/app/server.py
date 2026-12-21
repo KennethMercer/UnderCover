@@ -34,7 +34,7 @@ from ..doubleagent import night  # noqa: F401 - registers the overnight queue's 
 from ..doubleagent import cadence  # noqa: F401 - registers the cadence items (phase 4) and the engines' add-ons
 from ..speakeasy import api as speakeasy_api
 from ..speakeasy import speak  # noqa: F401 - registers SpeakEasy's user-facing errors
-from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, vault_api
+from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, update_api, vault_api
 
 UCFG = CONFIG["ui"]
 PKG = Path(__file__).resolve().parents[1]   # the undercover package
@@ -537,7 +537,8 @@ class Handler(BaseHTTPRequestHandler):
                     or doctor_api.handle(self, "GET", p) or phone_api.handle(self, "GET", p)
                     or remote_api.handle(self, "GET", p)
                     or themes_api.handle(self, "GET", p) or ear_api.handle(self, "GET", p)
-                    or vault_api.handle(self, "GET", p) or gamepause_api.handle(self, "GET", p)):
+                    or vault_api.handle(self, "GET", p) or gamepause_api.handle(self, "GET", p)
+                    or update_api.handle(self, "GET", p)):
                 return
             if p in ("/", "/index.html"):
                 return self._static(WEB / "index.html")
@@ -658,7 +659,7 @@ class Handler(BaseHTTPRequestHandler):
                 or remote_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
                 or ear_api.handle(self, "POST", p) or vault_api.handle(self, "POST", p)
                 or gamepause_api.handle(self, "POST", p) or lowprofile_api.handle(self, "POST", p)
-                or firstrun_api.handle(self, "POST", p)):
+                or firstrun_api.handle(self, "POST", p) or update_api.handle(self, "POST", p)):
             return
         if p == "/api/voices/install":
             return self._start_install(self._body())
@@ -1612,6 +1613,16 @@ def main():
         voices_mod.discard_staged(older_than=6 * 3600)
     except Exception as e:   # noqa: BLE001 - never block startup
         print(f"Couldn't clear the voice check's leftovers: {e}", flush=True)
+    try:   # in-place updates (1.3): what the last one did (said once in the System room), then the daily check (only on
+        # UnderCover's own port, never in test mode)
+        from ..core import update
+        last = update.after_start()
+        if last:
+            print(f"Update {last['from']} -> {last['to']}: {'done' if last['ok'] else 'did not take'}"
+                  f"{' (the running version was put back)' if last['rolled_back'] else ''}", flush=True)
+        update.daily(jobs.PORT, UCFG["port"])
+    except Exception as e:   # noqa: BLE001 - never block startup
+        print(f"Couldn't start the update check: {e}", flush=True)
     _install_console_handler()
     _clean_old_previews()
     threading.Thread(target=gpu_worker, daemon=True, name="gpu").start()

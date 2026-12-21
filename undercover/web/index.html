@@ -697,7 +697,10 @@
         <small id="lib-ytdlp-st"></small><span class="kv2" id="lib-ytdlp" data-deep></span>
         <label class="check" data-deep data-pc><input type="checkbox" id="lib-ytdlp-auto"><span>Update by itself when YouTube starts refusing videos</span></label></span>
         <button class="btn" id="lib-ytdlp-go" type="button" data-pc>Check for a fix</button></div>
-      <div class="sys" id="sys-about" data-find="version, about, update, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span></span>
+      <div class="sys" id="sys-about" data-find="version, about, update, updates, check for updates, new version, upgrade, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span>
+        <small id="sys-update" aria-live="polite" hidden></small>
+        <span class="row sys-up" id="sys-update-acts" data-pc></span>
+        <label class="check" data-pc><input type="checkbox" id="sys-update-auto"><span>Check for updates once a day. One small request to UnderCover's site or GitHub, with nothing about you in it; nothing installs until you press Update.</span></label></span>
         <button class="linkbtn" id="sys-logs" type="button" data-deep data-pc>Open logs</button></div>
     </div>
     <section class="rn-sec" id="sys-news" data-find="changes, changelog, release notes, updates, new">
@@ -893,6 +896,7 @@
 <script src="/static/oneshot.js"></script>
 <script src="/static/library.js"></script>
 <script src="/static/rooms.js"></script>
+<script src="/static/update.js"></script>
 <script src="/static/findset.js"></script>
 <script src="/static/vault.js"></script>
 <script src="/static/smaller.js"></script>
