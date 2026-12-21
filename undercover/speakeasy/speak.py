@@ -736,7 +736,7 @@ def roll_off(new_id: str) -> str | None:
     with LOCK:
         items = _finished()
         new = next((m for m in items if m.get("id") == new_id), None)
-        why = tray.refusal(new, jobs.mark(), remote.current_marks())
+        why = tray.refusal(new, jobs.mark(), remote.current_marks)
         if why:
             tray.log(f"roll-off (speech): nothing removed after {str(new_id)[:40]!r}: {why}")
             return None

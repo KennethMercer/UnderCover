@@ -297,7 +297,7 @@ def roll_off(new_id_: str, spare: tuple = ()) -> str | None:
     with LOCK:
         items = finished()
         new = next((i for i in _load() if i.get("id") == new_id_), None)
-        why = tray.refusal(new, jobs.mark(), remote.current_marks())
+        why = tray.refusal(new, jobs.mark(), remote.current_marks)
         if why:
             tray.log(f"roll-off (covers): nothing removed after {str(new_id_)[:40]!r}: {why}")
             return None

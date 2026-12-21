@@ -66,7 +66,8 @@ def in_trays(items_oldest_first: list) -> list:
 
 def refusal(new, doer, people) -> str | None:
     """Why nothing may roll off after the thing `new` was recorded, or None. doer: the mark the work on this thread
-    is being done for (core/jobs.mark()); people: the marks of the guests who may come in now."""
+    is being done for (core/jobs.mark()); people(): the marks of the guests who may come in now, asked only for a
+    guest's thing (the owner's own tray never waits on, or fails with, the record of who may come in)."""
     if not isinstance(new, dict):
         return "the new one isn't in the list"
     mine = whose(new)
@@ -74,7 +75,7 @@ def refusal(new, doer, people) -> str | None:
         return "the new one's mark can't be read"
     if doer is not None and not jobs.is_mark(doer) or mine != doer:
         return "the new one's mark isn't the one this work is done for"
-    if mine is not None and mine not in people:
+    if mine is not None and mine not in people():
         return "the new one's mark is no longer a person's"
     return None
 

@@ -21342,7 +21342,16 @@ def u_share_trays():
         many = [{"id": n, **({"by": ROBIN} if n % 2 else {})} for n in range(40)]
         assert [i["id"] for i in tray.in_trays(many)] == list(range(10, 40)) and tray.in_trays([]) == []
         assert tray.leaver(tray.of(many, ROBIN))["id"] == 9 and tray.leaver(tray.of(many, None))["id"] == 8 and tray.leaver(tray.of(many, DANA)) is None
-        ok = lambda *a: tray.refusal(*a) is None
+        ok = lambda new, doer, people: tray.refusal(new, doer, lambda: people) is None
+
+        def unread():
+            raise OSError("the record of who may come in can't be read")
+        assert tray.refusal({}, None, unread) is None, "the owner's own tray waited on the record of who may come in"
+        try:
+            tray.refusal({"by": ROBIN}, ROBIN, unread)
+            raise AssertionError("a guest's tray rolled without knowing who may come in")
+        except OSError:
+            pass
         assert ok({}, None, set()) and ok({"by": ROBIN}, ROBIN, {ROBIN}) and not ok({"by": ROBIN}, ROBIN, {DANA}) and not ok({"by": ROBIN}, None, {ROBIN})
         assert not ok({}, ROBIN, {ROBIN}) and not ok({"by": ROBIN}, DANA, {ROBIN, DANA}) and not ok(None, None, set()) and not ok({"by": None}, None, set())
         assert not ok({"by": "x"}, "x", {"x"}) and not ok({"by": ""}, "", {""}) and not ok({"by": tray.NOBODY}, tray.NOBODY, {tray.NOBODY})
@@ -21375,9 +21384,11 @@ def u_share_trays():
             assert lines()[theirs[0]["id"]]["by"] == ROBIN and lines()[theirs[0]["id"]]["title"] == theirs[0]["title"]
             assert H.tray_ids() == {c["id"] for c in everything()[2:]}, "a tray is each person's latest fifteen"
             people.discard(GONE)   # that guest is removed: their things are kept, and their mark is no longer a person's
+            asked = []
+            remote.current_marks = lambda: asked.append(1) or set(people)
             # the owner's sixteenth, at the PC: the owner's oldest goes for good, and nothing of anyone else's
             mine.append(cover(None, "o"))
-            assert not there(mine[0]) and mine[0]["id"] not in lines() and trash.items() == []
+            assert not there(mine[0]) and mine[0]["id"] not in lines() and trash.items() == [] and not asked
             assert all(there(c) for c in everything() if c is not mine[0]) and len(lines()) == 50
             # a guest's sixteenth: that guest's oldest goes to the trash, and nothing of anyone else's
             theirs.append(cover(ROBIN, "r"))
