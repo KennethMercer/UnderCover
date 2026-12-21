@@ -21710,7 +21710,9 @@ def _link_parts(url: str) -> dict:
 @check("sharing, a guest's status and jobs (app/guest_api.py): the status has exactly its own keys and none of the owner's (the restart banner, the "
        "Storage move, a training's project, the game question, the tour, Low profile, the app folder); the count ahead is a number; a guest's jobs "
        "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs; FrontMan's Recent and "
-       "SpeakEasy's list for a guest are their own things and their own tray, and a cover or a speech by its id is found only if it is theirs")
+       "SpeakEasy's list for a guest are their own things and their own tray, and a cover or a speech by its id is found only if it is theirs; a song "
+       "only if they hold it, under their own name for it and with nobody else's; the Library's lists and header count their things and say nothing "
+       "of the PC; the covers page starts from the shipped values; a live event carries no log, settings or result")
 def u_guest_views():
     from types import SimpleNamespace
     from undercover.app import guest_api
@@ -21848,15 +21850,89 @@ def u_guest_views():
                     except LookupError as e:
                         said.add(str(e))
                 assert said == {"That speech isn't there any more."}, said
+                # songs: the ones they hold, under their own name, with nobody else's; by id only if they hold it
+                import numpy as np
+                import soundfile as sf
+                from undercover.core.config import CONFIG, path
+                from undercover.frontman import songs
+                from undercover.safehouse import library
+                path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+                def bring(freq, who, name):
+                    tmp = path("cache_dir") / "drop.flac"
+                    sf.write(str(tmp), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+                    jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+                    try:
+                        return songs.register_song(tmp, name)
+                    finally:
+                        jobs.ORIGIN.h = None
+                o_song = bring(0.05, None, "The owner's private name.flac")
+                r_song = bring(0.06, ROBIN, "Robin's tune.flac")
+                d_song = bring(0.07, DANA, "Dana's tune.flac")
+                assert bring(0.05, ROBIN, "Mr. Blue Sky.mp3")["id"] == o_song["id"]   # the owner's song, brought by Robin too, under Robin's name
+                assert bring(0.05, DANA, "what Dana calls it.flac")["id"] == o_song["id"]
+                on_disk = songs.song_meta(o_song["id"])
+                assert set(on_disk["holders"]) == {"pc", ROBIN, DANA} and on_disk["names"][DANA].startswith("what Dana")
+                assert {m["id"] for m in songs.held(ROBIN)} == {o_song["id"], r_song["id"]} and {m["id"] for m in songs.held(DANA)} == {o_song["id"], d_song["id"]}
+                assert songs.held(None) == [] and songs.held("pc") == [] and songs.held(ROBIN.upper()) == []
+                shared = songs.for_guest(songs.song_for(ROBIN, o_song["id"]), ROBIN)
+                assert set(shared) <= set(songs.SONG_KEYS) and shared["name"] == "Mr. Blue Sky.mp3" and shared["title"] == "Mr. Blue Sky", shared
+                assert "holders" not in shared and "names" not in shared and "private" not in json.dumps(shared) and "Dana" not in json.dumps(shared) and DANA not in json.dumps(shared)
+                assert songs.for_guest(songs.song_for(ROBIN, r_song["id"]), ROBIN)["title"] == "Robin's tune"
+                assert songs.for_guest({**on_disk, "names": {ROBIN: "A title. With a dot"}}, ROBIN)["title"] == "A title. With a dot"   # (a fetched song's name is its title)
+                assert songs.for_guest(on_disk, "pc")["name"] == on_disk["name"] and songs.for_guest(on_disk, None).keys() == shared.keys()
+                said = set()
+                for mark, sid in ((ROBIN, d_song["id"]), (DANA, r_song["id"]), (ROBIN, "0" * 16), (ROBIN, None), (ROBIN, "../" + o_song["id"]), (None, o_song["id"]), ("pc", o_song["id"])):
+                    try:
+                        songs.song_for(mark, sid)
+                        raise AssertionError(f"found: {mark!r} {sid!r}")
+                    except LookupError as e:
+                        said.add(str(e))
+                assert len(said) == 1, said
+                # the Library for a guest: their covers, speech and songs; the header counts theirs and says nothing of the PC
+                r_cover = made_by(ROBIN, lambda: H.record({**_fake_cover(90, "r"), "song": str(path("uploads_dir") / o_song["file"])}))
+                o_cover = made_by(None, lambda: H.record({**_fake_cover(91, "o"), "song": str(path("uploads_dir") / o_song["file"]), "title": "The owner's cover of it"}))
+                d_cover = made_by(DANA, lambda: H.record({**_fake_cover(92, "d"), "song": str(path("uploads_dir") / r_song["file"])}))   # (a cover of a song Dana doesn't hold)
+                lc = guest_api.library_covers(ROBIN)
+                assert {x["id"] for x in lc} == {i["id"] for i in guest_visible(H.finished(), ROBIN)} and all(set(x) == set(library.covers()[0]) for x in lc)
+                assert next(x for x in lc if x["id"] == r_cover["id"])["song_id"] == o_song["id"]
+                dc = guest_api.library_covers(DANA)
+                assert {x["id"] for x in dc} == {danas[0]["id"], d_cover["id"]} and next(x for x in dc if x["id"] == d_cover["id"])["song_id"] is None
+                assert guest_api.library_covers(None) == [] and guest_api.library_speech("pc") == [] and guest_api.library_songs(None) == []
+                assert [x["id"] for x in guest_api.library_speech(ROBIN)] == [x["id"] for x in speak.list_speech_for(ROBIN)]
+                ls = guest_api.library_songs(ROBIN)
+                row = next(x for x in ls if x["id"] == o_song["id"])
+                assert {x["id"] for x in ls} == {o_song["id"], r_song["id"]} and all(set(x) == set(library.songs()[0]) for x in ls)
+                assert row["title"] == "Mr. Blue Sky" and row["covers"] == 1 and row["cover_titles"] == [Path(r_cover["output"]).stem] and row["stems"] == [] and row["stems_size"] == 0, row
+                assert next(x for x in library.songs() if x["id"] == o_song["id"])["covers"] == 2   # (the owner's row counts every cover of it)
+                text = json.dumps(ls) + json.dumps(lc)
+                assert "private" not in text and "Dana" not in text and "owner's cover" not in text and DANA not in text
+                sm = guest_api.library_summary(ROBIN)
+                assert set(sm) == {"guest", "counts", "tabs"} and sm["counts"] == {"covers": len(lc), "speech": 3, "songs": 2} and sm["tabs"]["kept"]["covers"] == 1, sm
+                assert sm["tabs"]["recent"] == {"covers": tray.TRAY_SIZE, "speech": 3} and guest_api.library_summary(None)["counts"] == {"covers": 0, "speech": 0, "songs": 0}
+                assert not {"categories", "total", "free", "drive", "drives"} & set(sm)
+                # the covers page's starting values: as shipped, whatever the owner has set
+                was = CONFIG["conversion"]["index_ratio"]
+                CONFIG["conversion"]["index_ratio"] = 0.123
+                try:
+                    from undercover.frontman.api import _ui_defaults
+                    assert _ui_defaults()["index_ratio"] == 0.123 and guest_api.covers_config()["index_ratio"] != 0.123 and set(guest_api.covers_config()) == set(_ui_defaults())
+                finally:
+                    CONFIG["conversion"]["index_ratio"] = was
         finally:
             remote.current_marks, speak._mp3 = marks, mp3
+        # a live event of their job: how far along, never the log lines, the engine's settings, a plan or a result
+        ev = {"at": 1.0, "stage": "convert", "message": "Singing", "frac": 0.4, "sid": "s1", "step_left": 3.0, "total_left": 9.0,
+              "log": [{"i": 1, "at": 1.0, "text": "D:\\private\\x.flac"}], "engine": {"f0": "x"}, "plan": {"voice": "v"}, "result": {"output": "D:\\private"}, "voice": "v", "project": "p"}
+        assert guest_api.event(ev) == {"at": 1.0, "stage": "convert", "message": "Singing", "frac": 0.4, "sid": "s1", "step_left": 3.0, "total_left": 9.0}
+        assert set(guest_api.EVENT_KEYS) & {"log", "engine", "plan", "result", "facts", "voice", "project", "addon", "edits", "notes", "seconds"} == set()
     finally:
         jobs.JOBS, worklist.held, jobs.ORIGIN.h = real[0], real[1], real[3]
         if real[2] is None:
             jobs.STATUS.pop("models", None)
         else:
             jobs.STATUS["models"] = real[2]
-    return "9 status keys; own jobs only, 0 of the owner's keys in them; own covers and speech only, by id too"
+    return "9 status keys; own jobs, covers, speech and held songs only, by id too; the Library's lists and header; shipped defaults; events without the log"
 
 
 @check("Remote on the PC, who may come in (core/remote.py): a Link code makes its first user the owner and nobody else after; an assertion is EdDSA with a pinned kid, for this PC and this device key, five minutes at most, in date; a code works once even when the proof fails; Add a device stays in one account, five devices, three codes an hour, and dies with the device that made it; Remove with everything it added; full rights back on only at the PC; Unlink starts over; the file holds no code in the clear and is never saved over when it can't be read; the vault leaves it out")

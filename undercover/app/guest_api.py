@@ -4,8 +4,12 @@ a list of the keys it has, never the owner's answer with keys taken out, so a ke
 guest's by default."""
 import time
 
-from ..core import guest, jobs, worklist
-from ..frontman import history, songs
+from pathlib import Path
+
+from ..core import config, guest, jobs, worklist
+from ..frontman import history, pipeline, songs
+from ..frontman.api import _ui_defaults
+from ..safehouse import library
 from ..speakeasy import speak
 
 
@@ -76,3 +80,51 @@ def job_list(mark) -> list:
     mine = [j for j in list(jobs.JOBS.values()) if guest.may(j, mark) and (not j.finished or (j.ended and now - j.ended < SEEN_S))]
     return [_job(j) for j in sorted(mine, key=lambda j: -j.created)]
 
+
+# a job's live event for a guest: how far along it is. Never the log lines that ride on the owner's events, the
+# engine's settings, a plan, or a result (the page reads the finished thing from the guest's own lists)
+EVENT_KEYS = ("at", "stage", "message", "label", "frac", "fraction", "final", "state", "eta", "total_left", "stage_left",
+              "index", "of", "elapsed", "step", "step_n", "steps", "waits_for", "next", "plan_steps", "sid", "step_frac",
+              "step_left", "n", "n_of", "unit", "doing")
+
+
+def event(ev: dict) -> dict:
+    """One event of a guest's own job, as it is sent to them."""
+    return {k: ev[k] for k in EVENT_KEYS if k in ev}
+
+
+def covers_config() -> dict:
+    """GET /api/config for a guest: the covers page's starting values as UnderCover ships them, never the owner's own
+    settings."""
+    return _ui_defaults(config.defaults())
+
+
+def library_covers(mark) -> list:
+    """The Library's covers for a guest: their own, each with its song's details only if it is a song they hold."""
+    mine = {m["id"]: m for m in (songs.for_guest(m, mark) for m in songs.held(mark))}
+    return [library.cover_row(h, mine) for h in guest.visible(pipeline.history(), mark)]
+
+
+def library_speech(mark) -> list:
+    return speak.list_speech_for(mark)
+
+
+def library_songs(mark) -> list:
+    """The Library's songs for a guest: the songs they hold, under their own name for each, counted and named by
+    their own covers. No stems (the PC's working files), no other holder, no other name."""
+    by_song: dict = {}
+    for h in guest.visible(pipeline.history(), mark):
+        by_song.setdefault(Path(h["song"]).stem, []).append(h)
+    out = [library.song_row(m["id"], songs.for_guest(m, mark), by_song.get(m["id"], []), []) for m in songs.held(mark)]
+    out.sort(key=lambda x: -x["last_used"])
+    return out
+
+
+def library_summary(mark) -> dict:
+    """The Library's header for a guest: how many things of theirs there are. Nothing of the PC's drives, folders or
+    totals (the owner's summary is those)."""
+    cv, sp = library_covers(mark), library_speech(mark)
+    counts = {"covers": len(cv), "speech": len(sp), "songs": len(songs.held(mark))}
+    return {"guest": True, "counts": counts,
+            "tabs": {"kept": {**counts, "covers": sum(1 for x in cv if x["kept"]), "speech": sum(1 for x in sp if x["kept"])},
+                     "recent": {"covers": sum(1 for x in cv if x["recent"]), "speech": sum(1 for x in sp if x["recent"])}}}

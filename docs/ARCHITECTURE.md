@@ -326,6 +326,16 @@ description that still names that path had lost its file, and its claim ends the
 it is in no list, no tray and no index, and found by its id it isn't there any more (`history._standing`,
 `speak._meta`). Two from before that note that name one file: the later has it.
 
+What a guest is given is built for a guest, from a list of the keys it has, never the owner's answer with keys taken
+out (`app/guest_api.py`; nothing asks yet): the status (`STATUS_KEYS`: one word for the models, whether work is paused,
+how many jobs are ahead as a number, their own running job), their jobs and a job's live events (`JOB_KEYS`,
+`EVENT_KEYS`: no log, engine settings, graphics numbers or result), the covers page's starting values as shipped.
+Their lists are their own things: `pipeline.history_items_for`, `speak.list_speech_for`, the Library's covers, speech
+and songs and its header of counts. A song goes to a guest through `songs.for_guest` (`SONG_KEYS`): under the name
+they brought it by, with no other holder and no other name. By id a thing is found only among a guest's own
+(`guest_api.job`, `pipeline.cover_for`, `speak.speech_for`, `songs.song_for`); the owner's, another guest's and one
+that never was answer alike.
+
 ### Jobs
 
 `core.jobs.Job(kind, title=None)` with SSE events at `/api/jobs/<id>/events`. `GET /api/jobs` lists jobs running or

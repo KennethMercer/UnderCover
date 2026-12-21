@@ -292,24 +292,27 @@ def _summary() -> dict:
 def covers() -> list[dict]:
     from ..frontman.pipeline import history
     metas = _song_metas()
-    out = []
-    for h in history():
-        o = Path(h["output"])
-        song_id = Path(h["song"]).stem
-        m = metas.get(song_id, {})
-        opts = h.get("options", {})
-        out.append({
-            "id": h["id"], "title": h.get("title") or o.stem, "voice": h["voice"],
-            "kept": h["kept"], "kept_at": h.get("kept_at"), "recent": h["recent"],
-            "backing_voice": opts.get("backing_voice") if opts.get("backing_voice") != h["voice"] else None,
-            "duet_voice": opts.get("duet_voice") or None,
-            "created": h.get("created", ""), "seconds": h.get("seconds", {}), "options": opts, "notes": h.get("notes", []),
-            "file": o.name, "format": o.suffix.lstrip(".").upper(), "size": _size(o), "duration": m.get("duration"),
-            "song_id": song_id if m else None, "song_source": m.get("source_url"),
-            "url": file_url(o), "original": file_url(h["song"]) if Path(h["song"]).exists() else None,
-            "vocal": file_url(h.get("converted_vocal")) if h.get("converted_vocal") and Path(h["converted_vocal"]).exists() else None,
-        })
-    return out
+    return [cover_row(h, metas) for h in history()]
+
+
+def cover_row(h: dict, metas: dict) -> dict:
+    """One cover as the Library lists it. metas: the songs whose details it may carry (a guest's list passes only the
+    songs that guest holds)."""
+    o = Path(h["output"])
+    song_id = Path(h["song"]).stem
+    m = metas.get(song_id, {})
+    opts = h.get("options", {})
+    return {
+        "id": h["id"], "title": h.get("title") or o.stem, "voice": h["voice"],
+        "kept": h["kept"], "kept_at": h.get("kept_at"), "recent": h["recent"],
+        "backing_voice": opts.get("backing_voice") if opts.get("backing_voice") != h["voice"] else None,
+        "duet_voice": opts.get("duet_voice") or None,
+        "created": h.get("created", ""), "seconds": h.get("seconds", {}), "options": opts, "notes": h.get("notes", []),
+        "file": o.name, "format": o.suffix.lstrip(".").upper(), "size": _size(o), "duration": m.get("duration"),
+        "song_id": song_id if m else None, "song_source": m.get("source_url"),
+        "url": file_url(o), "original": file_url(h["song"]) if Path(h["song"]).exists() else None,
+        "vocal": file_url(h.get("converted_vocal")) if h.get("converted_vocal") and Path(h["converted_vocal"]).exists() else None,
+    }
 
 
 def speech() -> list[dict]:
@@ -369,34 +372,36 @@ def songs() -> list[dict]:
     by_song: dict = {}   # song id -> its covers, once (a pass over the history per song cost seconds at 300 x 2,000)
     for h in history():
         by_song.setdefault(Path(h["song"]).stem, []).append(h)
-    uploads, cache = path("uploads_dir"), path("cache_dir")
-    out = []
-    for sid, m in _song_metas().items():
-        f = uploads / m.get("file", "")
-        used = by_song.get(sid, [])
-        stems = _stems_for(sid, cache / "stems")
-        cov = max((_mtime(Path(h["output"])) for h in used), default=0.0)   # its newest cover ("Used ...")
-        last = max(cov, _mtime(f))
-        key = None
-        kf = cache / "keys" / f"{sid}.json"
-        if kf.exists():
-            try:
-                key = json.loads(kf.read_text(encoding="utf-8")).get("name")
-            except ValueError:
-                pass
-        old_model = bool(stems) and not any(s["model"].startswith(current) for s in stems)
-        out.append({
-            "id": sid, "title": m.get("title") or m.get("name"), "duration": m.get("duration"), "key": key,
-            "sample_rate": m.get("sample_rate"), "channels": m.get("channels"), "lufs": m.get("lufs"),
-            "source": "YouTube" if m.get("youtube_id") or m.get("source_url") else "dropped file", "source_url": m.get("source_url"),
-            "size": _size(f), "stems": stems, "stems_size": sum(s["size"] for s in stems), "stems_old_model": old_model,
-            "covers": len(used), "cover_titles": [Path(h["output"]).stem for h in used][:5], "last_used": last,
-            "used": cov or None,   # (said "Used ...": a cover's, never the file's own date)
-            "url": file_url(f) if f.exists() else None,
-            "sample": bool(m.get("sample")), "artist": m.get("artist") or "",   # the sample song (the first run's)
-        })
+    cache = path("cache_dir")
+    out = [song_row(sid, m, by_song.get(sid, []), _stems_for(sid, cache / "stems"), current) for sid, m in _song_metas().items()]
     out.sort(key=lambda x: -x["last_used"])
     return out
+
+
+def song_row(sid: str, m: dict, used: list, stems: list, current: str = "") -> dict:
+    """One song as the Library lists it. used: the covers of it to count and name; stems: its separated parts (a
+    guest's list passes their own covers and no stems: those are the PC's working files)."""
+    f = path("uploads_dir") / m.get("file", "")
+    cov = max((_mtime(Path(h["output"])) for h in used), default=0.0)   # its newest cover ("Used ...")
+    last = max(cov, _mtime(f))
+    key = None
+    kf = path("cache_dir") / "keys" / f"{sid}.json"
+    if kf.exists():
+        try:
+            key = json.loads(kf.read_text(encoding="utf-8")).get("name")
+        except ValueError:
+            pass
+    old_model = bool(stems) and not any(s["model"].startswith(current) for s in stems)
+    return {
+        "id": sid, "title": m.get("title") or m.get("name"), "duration": m.get("duration"), "key": key,
+        "sample_rate": m.get("sample_rate"), "channels": m.get("channels"), "lufs": m.get("lufs"),
+        "source": "YouTube" if m.get("youtube_id") or m.get("source_url") else "dropped file", "source_url": m.get("source_url"),
+        "size": _size(f), "stems": stems, "stems_size": sum(s["size"] for s in stems), "stems_old_model": old_model,
+        "covers": len(used), "cover_titles": [Path(h["output"]).stem for h in used][:5], "last_used": last,
+        "used": cov or None,   # (said "Used ...": a cover's, never the file's own date)
+        "url": file_url(f) if f.exists() else None,
+        "sample": bool(m.get("sample")), "artist": m.get("artist") or "",   # the sample song (the first run's)
+    }
 
 
 def _full_index(vdir):
