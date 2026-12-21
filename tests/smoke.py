@@ -22073,6 +22073,8 @@ def u_remote_shares():
     from undercover.core import remote
     from undercover.core import remotelink as L
     OWNER, ROBIN, DANA, SAM, LEE = "11111111-2222-3333-4444-555555555555", "robin-sub", "dana-sub", "sam-sub", "lee-sub"
+    if time.time() % 86400 > 86400 - 15:   # (the counts are by the relay's day: not across its turn)
+        time.sleep(16)
     served = []
     link = L.Link(lambda req: served.append(req.path))
     real_valid = remote.still_valid
@@ -22180,9 +22182,16 @@ def u_remote_shares():
         req = json.dumps({"m": "GET", "p": "/api/status"}).encode()
         robin._request(1, req)
         wait_for(lambda: served == ["/api/status"], 5, 0.01, "a guest inside their share being answered")
+        long_answer, other = L.Stream(robin, 7, 0), come(ROBIN)[0]   # an answer of Robin's on its way as the share runs out, and their other page
+        link.room(long_answer)
         link._sent_for(ROBIN)
         assert link.spent(ROBIN) and not link.spent(DANA)
         link._queue.clear()
+        try:
+            link.room(L.Stream(other, 7, 0))
+            assert False, "a guest's answer went on past their share of the day"
+        except L.Gone:
+            assert other.state == "closed" and told(other) == [L.DAY_SPENT]
         robin._request(2, req)
         assert robin.state == "closed" and told(robin) == [L.DAY_SPENT] and served == ["/api/status"], (robin.state, served)
         back, why = come(ROBIN)
@@ -23195,7 +23204,7 @@ def u_remote_link():
             # the browser grants, goes on once the connection has taken some, and ends if it takes nothing for too long
             wait_for(lambda: link._waiting == 0, 5, 0.05, "the count of waiting bytes going back to nothing")
             import types
-            held, went = L.Stream(types.SimpleNamespace(link=link, state="open"), 99, 0), []
+            held, went = L.Stream(types.SimpleNamespace(link=link, state="open", guest=None), 99, 0), []
             with link._cv:
                 link._waiting += L.OUT_QUEUE + 1
             writer = threading.Thread(target=lambda: (link.room(held), went.append(1)), daemon=True)
@@ -23466,7 +23475,8 @@ def u_remote_link():
             assert link.status()["until"] > time.time() and link.status()["text"].endswith(f"today's share of the relay. Trying again at {at}."), link.status()["text"]
             relay.refuse = (503, {"error": "resting", "until": (time.time() + 3600) * 1000})
             link.poke()   # (looked at again: it asks, and is told the same in the ticket's answer)
-            wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700, 10, 0.05, "resting, from the ticket")
+            wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700   # (the text too: for twelve minutes
+                     and "resting until" in link.status()["text"], 10, 0.05, "resting, from the ticket")   # a day the rest above ends an hour away as well)
             at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
             assert link.status()["text"] == f"The relay is resting until {at}; trying again then.", link.status()["text"]
             relay.refuse = (503, {"error": "slow", "until": (time.time() + 1800) * 1000})   # too many tries from this address
@@ -24619,7 +24629,7 @@ def u_remote_gate():
 
             class _Watching:
                 def __init__(self, dev, key):
-                    self.device, self.key, self.state, self.sent = dev, key, "open", []
+                    self.device, self.key, self.state, self.sent, self.guest = dev, key, "open", [], None
                     self.watch = {"on": True, "hidden": False, "soon": False, "sent": {}, "at": 0.0, "said": 0.0}
 
                 def send(self, kind, sid, payload=b"", wait=0.0):

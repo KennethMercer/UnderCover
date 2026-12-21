@@ -634,6 +634,10 @@ class Link:
         faster than the connection carries bytes, and a file is read faster still: without this, what is queued would
         grow as fast as the disk reads. A connection that takes nothing for too long ends the stream."""
         g = stream.session.guest
+        if self.spent(g):   # (a guest's share of the day ran out while their answer was on its way: it stops here,
+            stream.cancelled = True   # not only at their next request: sixteen long answers would run far past it)
+            stream.session.close(error=DAY_SPENT)
+            raise Gone("a guest's share of the day is used up")
         with self._cv:
             deadline = time.monotonic() + CREDIT_STALL_S
             while self._full(g) and not stream.cancelled and stream.session.state != "closed":
