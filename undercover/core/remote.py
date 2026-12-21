@@ -63,6 +63,7 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _PCID = re.compile(r"[0-9a-f]{32}")
 _B64U = re.compile(r"[A-Za-z0-9_-]*")
 _KID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_HOST = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
 _UNSEEN = re.compile(r"[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
 
 _LOCK = threading.RLock()
@@ -167,20 +168,27 @@ def _blank() -> dict:
 
 
 def _address(v, site: bool) -> str | None:
-    """An https address with a host and no login, query or fragment (a site: nothing after the host either), without
-    its last slash; None for anything else. Plain http to this machine only in test mode."""
+    """An https address with a host name and no login, query or fragment (a site: nothing after the host either) ->
+    the one way this app writes it: the host in lower case, no port that is the default anyway, no last slash. None
+    for anything else. So two spellings of one host are one host wherever addresses are compared, and a list of
+    sites (which must be written this way already) holds nothing that only looks like a host. Plain http to this
+    machine only in test mode."""
     try:
-        u = urlsplit(v) if isinstance(v, str) and len(v) <= 200 and not _UNSEEN.search(v) and v.isascii() else None
-        if u is not None:
-            u.port   # (a port that isn't a number raises here)
+        ok = isinstance(v, str) and len(v) <= 200 and not _UNSEEN.search(v) and v.isascii() and not re.search(r"\s", v)
+        u = urlsplit(v) if ok else None
+        port = u.port if u is not None else None   # (a port that isn't a number raises here)
     except ValueError:
-        u = None
-    local = bool(u) and u.scheme == "http" and u.hostname == "127.0.0.1" and _test_mode()
-    if not u or not (u.scheme == "https" or local) or not u.hostname or u.username or u.password or u.query or u.fragment:
+        u = port = None
+    host = (u.hostname or "") if u else ""
+    local = bool(u) and u.scheme == "http" and host == "127.0.0.1" and _test_mode()
+    if (not u or not (u.scheme == "https" or local) or not _HOST.fullmatch(host) or u.username or u.password or "@" in u.netloc
+            or u.query or u.fragment or "?" in v or "#" in v or port == 0):
         return None
     if site and u.path not in ("", "/"):
         return None
-    return v.rstrip("/")
+    if port == (443 if u.scheme == "https" else 80):
+        port = None
+    return f"{u.scheme}://{host}{'' if port is None else f':{port}'}{u.path.rstrip('/')}"
 
 
 def clean_profile(p) -> dict:
@@ -260,14 +268,29 @@ def _clean_state(data: dict) -> dict:
 
 
 def _clean_sites(st: dict, data: dict):
-    """The relay's site list as this PC kept it, and the owner's pick from it (both dropped if they can't be read)."""
+    """The relay's site list as this PC kept it, and the owner's pick from it (both dropped if they can't be read, or
+    if the list is no longer its profile's: _sites)."""
     kept = data.get("sites")
     if (isinstance(kept, dict) and type(kept.get("v")) is int and kept["v"] >= 1 and isinstance(kept.get("list"), list)
             and 1 <= len(kept["list"]) <= MAX_SITES and all(_address(s, site=True) == s for s in kept["list"])
-            and len(set(kept["list"])) == len(kept["list"])):
-        st["sites"] = {"list": list(kept["list"]), "v": kept["v"], "at": float(kept.get("at") or 0) if isinstance(kept.get("at"), (int, float)) else 0.0}
+            and len(set(kept["list"])) == len(kept["list"]) and isinstance(kept.get("kid"), str) and isinstance(kept.get("relay"), str)):
+        st["sites"] = {"list": list(kept["list"]), "v": kept["v"], "at": float(kept.get("at") or 0) if isinstance(kept.get("at"), (int, float)) else 0.0,
+                       "kid": kept["kid"], "relay": kept["relay"]}
+        if _sites(st) is None:
+            st["sites"] = None
     if isinstance(data.get("site"), str) and st["sites"] and data["site"] in st["sites"]["list"]:
         st["site"] = data["site"]
+
+
+def _sites(st: dict) -> dict | None:
+    """The kept site list, while it is still its profile's: signed by a key the profile pins today and asked of the
+    relay the profile names today. A list never outlives its key or its relay: when the app's own pin for the default
+    host changes, or the record's profile does, what the earlier key said about where links lead is gone with it (and
+    so is its number, which a later key's lists are not measured against)."""
+    kept = st["sites"]
+    if kept and kept.get("kid") in st["profile"]["keys"] and kept.get("relay") == st["profile"]["relay"]:
+        return kept
+    return None
 
 
 def _load() -> dict:
@@ -437,7 +460,8 @@ def unlink() -> dict | None:
     with _LOCK:
         st = _edit()
         old = {"pcid": st["pcid"], "secret": st["secret"], "profile": st["profile"]} if st["pcid"] else None
-        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "sites": st["sites"], "site": st["site"], "name": st["name"]}
+        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "name": st["name"]}   # (not the relay's site
+        #         list or the pick from it: the next Link starts from the site the profile pins, and asks again)
         st.clear()
         st.update(_blank())
         st.update(keep)
@@ -600,7 +624,7 @@ def public() -> dict:
         now = time.time()
         return {"on": st["on"], "linked": st["owner"] is not None, "full_rights": st["full_rights"],
                 "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(), "named": bool(st["name"]),
-                "site": _site(st), "sites": list(st["sites"]["list"]) if st["sites"] else [st["profile"]["site"]],
+                "site": _site(st), "sites": list(_sites(st)["list"]) if _sites(st) else [st["profile"]["site"]],
                 "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
                             "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}
                                         for d in p["devices"]]} for p in st["people"]],
@@ -635,8 +659,9 @@ def _signed(jws, typ: str, keys: dict, bad: RemoteError) -> dict:
 def _site(st: dict) -> str:
     """Where this PC's links lead: the owner's pick from the relay's site list, else the list's first, else the site
     the profile pins."""
-    if st["sites"]:
-        return st["site"] if st["site"] in st["sites"]["list"] else st["sites"]["list"][0]
+    kept = _sites(st)
+    if kept:
+        return st["site"] if st["site"] in kept["list"] else kept["list"][0]
     return st["profile"]["site"]
 
 
@@ -650,7 +675,7 @@ def keep_sites(jws: str, relay: str, now: float | None = None) -> bool:
     profile pins, typ uc-sites; claims {sites: 1 to 8 https origins, v: the list's number, iat}. Signed within the
     last day; never a lower v than the list this PC has, and never another list under the same v, so a site the
     host took off can't be handed back by whoever sits in between. relay: the address it was asked at (refused if the
-    profile changed meanwhile)."""
+    profile changed meanwhile). Kept with the kid that signed it and that relay (_sites)."""
     bad = RemoteError("The relay's site list wasn't accepted.", 403)
     with _LOCK:
         st = _load()
@@ -663,13 +688,14 @@ def keep_sites(jws: str, relay: str, now: float | None = None) -> bool:
                 or not isinstance(got, list) or not 1 <= len(got) <= MAX_SITES
                 or any(_address(s, site=True) != s or len(s) > 100 for s in got) or len(set(got)) != len(got)):
             raise bad
-        kept = st["sites"]
+        kept = _sites(st)
         if kept and (v < kept["v"] or (v == kept["v"] and got != kept["list"])):
             raise bad
         if kept and v == kept["v"]:   # (the list this PC has)
             return True
+        kid = json.loads(unb64u(jws.split(".")[0]))["kid"]   # (checked in _signed: a kid the profile pins)
         st = _edit()
-        st["sites"] = {"list": list(got), "v": v, "at": float(now)}
+        st["sites"] = {"list": list(got), "v": v, "at": float(now), "kid": kid, "relay": relay}
         if st["site"] not in got:
             st["site"] = None
         _save()
@@ -681,7 +707,7 @@ def set_site(pick):
     list's first."""
     with _LOCK:
         st = _edit()
-        if pick is not None and not (st["sites"] and pick in st["sites"]["list"]):
+        if pick is not None and not (_sites(st) and pick in _sites(st)["list"]):
             raise RemoteError("That site isn't one this relay lists.", 400)
         if st["site"] != pick:
             st["site"] = pick

@@ -20609,7 +20609,8 @@ def u_remote_store():
        "pinned key as uc-sites is kept and its first site is where links lead, or the owner's pick from it; anything else is "
        "refused and changes nothing (another typ, key or kid, an old or future date, a lower number, another list under the same "
        "number, a site that isn't a bare https origin, nine sites, a list asked of another relay); an enrolment proof is no site "
-       "list and a site list no proof; the list and the pick outlive a restart and Unlink, and go with another host; the pick is "
+       "list and a site list no proof; the list and the pick outlive a restart; they go at Unlink, with another host, and with "
+       "the key that signed the list or the relay it was asked of; an address is taken in one written form only; the pick is "
        "made at the PC only; the connector asks once per relay, not again for hours, and a refused list is said in the Doctor's log")
 def u_remote_sites():
     from types import SimpleNamespace
@@ -20633,7 +20634,7 @@ def u_remote_sites():
             assert remote.keep_sites(listed([B, A], 3), prof["relay"])
             assert remote.site() == B and remote.public()["sites"] == [B, A] and remote.link_code()["url"].startswith(B + "/link#")
             kept = json.loads(remote.state_file().read_text(encoding="utf-8"))["sites"]
-            assert kept["list"] == [B, A] and kept["v"] == 3
+            assert kept["list"] == [B, A] and kept["v"] == 3 and kept["kid"] == kid and kept["relay"] == prof["relay"]
             # refused, and nothing changes
             _, _, other = _remote_signer()
             from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -20650,6 +20651,10 @@ def u_remote_sites():
                 "a login in it": listed(["https://u:p@two.example"], 4), "a query": listed([B + "?x"], 4), "the same site twice": listed([B, B], 4),
                 "a site that is a number": listed([7], 4), "a long site": listed(["https://" + "a" * 90 + ".example"], 4),
                 "unseen letters": listed(["https://two.example\u200b"], 4), "not a JWS": "a.b", "nothing": "",
+                "a host in capitals": listed(["https://TWO.example"], 4), "a host with a last dot": listed(["https://two.example."], 4),
+                "the default port written out": listed(["https://two.example:443"], 4), "a space in the host": listed(["https://two .example"], 4),
+                "a host that is no name": listed(["https://two_.example"], 4), "an empty query": listed([B + "?"], 4),
+                "an empty login": listed(["https://@two.example"], 4), "port 0": listed(["https://two.example:0"], 4),
                 "too long": listed([B], 4) + "A" * 3000,
             }
             before = remote.state_file().read_bytes()
@@ -20701,7 +20706,13 @@ def u_remote_sites():
             assert remote.keep_sites(listed([B, C], 4), prof["relay"]) and remote.site() == B and remote.public()["sites"] == [B, C]
             data = json.loads(remote.state_file().read_text(encoding="utf-8"))
             assert data["site"] is None
-            for broken in ({"list": [B + "/x"], "v": 4}, {"list": [B], "v": "4"}, {"list": [], "v": 4}, "x", {"list": [B] * 2, "v": 4}):
+            assert data["sites"]["kid"] == kid and data["sites"]["relay"] == prof["relay"]
+            mine = {"kid": kid, "relay": prof["relay"]}
+            for broken in ({"list": [B + "/x"], "v": 4, **mine}, {"list": [B], "v": "4", **mine}, {"list": [], "v": 4, **mine}, "x",
+                           {"list": [B] * 2, "v": 4, **mine},
+                           # a list is its key's and its relay's: without them, or with others, it isn't kept
+                           {"list": [B], "v": 4}, {"list": [B], "v": 4, **mine, "kid": "uc-other"}, {"list": [B], "v": 4, **mine, "kid": 7},
+                           {"list": [B], "v": 4, **mine, "relay": prof["relay"] + "/other"}, {"list": [B], "v": 4, "kid": kid}):
                 remote.state_file().write_text(json.dumps({**data, "sites": broken, "site": B}), encoding="utf-8")
                 remote.forget_cache()
                 assert remote.site() == A and remote.public()["sites"] == [A] and not remote.public()["unreadable"] and remote.identity()["pcid"] == ident["pcid"], broken
@@ -20735,17 +20746,59 @@ def u_remote_sites():
             finally:
                 remote_api.doctor_log = was_log
             assert log_said and "site list" in log_said[0]
-            # Unlink keeps the relay's list; another host starts without one
-            remote.set_site(B)
+            # a list goes with the key that signed it: one at the highest number, from a key the profile then stops
+            # pinning, leads nowhere, and doesn't stand in the way of the next key's first list
+            top = 2 ** 31 - 1
+            assert remote.keep_sites(listed([C], top), prof["relay"]) and remote.site() == C
+            kid2, x2, sign2 = _remote_signer("uc-test-2")
+            data = json.loads(remote.state_file().read_text(encoding="utf-8"))
+            assert data["sites"]["v"] == top and data["profile"]["keys"] == {kid: x}
+            both = dict(remote._load()["profile"]["keys"])
+            remote._load()["profile"]["keys"] = {kid2: x2}   # (in a running app: the list is weighed each time it is used)
+            assert remote.site() == A and remote.public()["sites"] == [A] and remote.link_code()["url"].startswith(A + "/link#")
+            remote._load()["profile"]["keys"] = both
+            assert remote.site() == C
+            remote.state_file().write_text(json.dumps({**data, "profile": {**data["profile"], "keys": {kid2: x2}}}), encoding="utf-8")
+            remote.forget_cache()   # (and at the next start)
+            assert remote.site() == A and remote.public()["sites"] == [A] and remote.identity()["pcid"] == ident["pcid"]
+            assert remote.link_code()["url"].startswith(A + "/link#")
+            for jws in (listed([C], top), listed([C], 5)):
+                try:
+                    remote.keep_sites(jws, prof["relay"])
+                    raise AssertionError("a list from a key that is no longer pinned was kept")
+                except remote.RemoteError:
+                    pass
+            assert remote.keep_sites(sign2({"sites": [B, A], "v": 1, "iat": now}, typ="uc-sites"), prof["relay"]) and remote.site() == B
+            assert json.loads(remote.state_file().read_text(encoding="utf-8"))["sites"]["kid"] == kid2
+            # Unlink forgets the list and the pick; so does another host
+            remote.set_site(A)
             remote.unlink()
-            assert remote.site() == B and remote.link_code()["url"].startswith(B + "/link#")
-            remote.unlink()
-            remote.link_code({**prof, "relay": relay.base + "/other"})
             assert remote.site() == A and remote.public()["sites"] == [A]
+            st = json.loads(remote.state_file().read_text(encoding="utf-8"))
+            assert st["sites"] is None and st["site"] is None
+            assert remote.keep_sites(sign2({"sites": [B, A], "v": 1, "iat": now}, typ="uc-sites"), prof["relay"]) is True
+            remote.link_code({**prof, "keys": {kid2: x2}})
+            assert remote.keep_sites(sign2({"sites": [B, A], "v": 2, "iat": now}, typ="uc-sites"), prof["relay"]) and remote.site() == B
+            remote.unlink()
+            remote.link_code({**prof, "keys": {kid2: x2}, "relay": relay.base + "/other"})
+            assert remote.site() == A and remote.public()["sites"] == [A]
+            # one host, one spelling: the default host written another way is still the default host (the app's own
+            # relay and keys), and what is no host name is no host
+            for spelt in ("https://GOUNDERCOVER.APP", "https://goundercover.app:443", "HTTPS://GoUnderCover.app/"):
+                got = remote.clean_profile({"name": "x", "site": spelt, "relay": "https://elsewhere.example/relay", "keys": {kid: x}})
+                assert got == remote.HOME, (spelt, got)
+            for spelt in ("https://goundercover.app.", "https://goundercover .app", "https://goundercover.app:0", "https://[::1]", "https://-a.example"):
+                try:
+                    remote.clean_profile({"name": "x", "site": spelt, "relay": "https://elsewhere.example/relay", "keys": {kid: x}})
+                    raise AssertionError(f"{spelt} was taken as a site")
+                except remote.RemoteError:
+                    pass
+            got = remote.clean_profile({"name": "x", "site": "https://Two.Example:443/", "relay": "https://Two.Example:8443/relay/", "keys": {kid: x}})
+            assert got["site"] == "https://two.example" and got["relay"] == "https://two.example:8443/relay", got
         finally:
             relay.close()
             remote.forget_cache()
-    return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host; the connector's asking"
+    return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
 @check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
