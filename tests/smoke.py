@@ -20571,6 +20571,14 @@ def u_remote_store():
             f.write_text(json.dumps({**data, "profile": {**host, "site": "https://undercover.catcave.gg", "relay": "https://undercover.catcave.gg/relay"}}), encoding="utf-8")
             assert remote.profile()["site"] == "https://goundercover.app" and remote.profile()["relay"] == "https://goundercover.app/relay", remote.profile()
             assert remote.identity()["pcid"] == ident["pcid"], "the move dropped the PC's identity"
+            # the default host's relay and keys are the app's own, whatever the record or a handed-in profile says
+            for site in ("https://goundercover.app", "https://goundercover.app/", "https://undercover.catcave.gg"):
+                stored = {"name": "x", "site": site, "relay": "https://elsewhere.example/relay", "keys": {"uc-old": x}}
+                time.sleep(0.02)
+                f.write_text(json.dumps({**data, "profile": stored}), encoding="utf-8")
+                assert remote.profile() == remote.HOME and remote.identity()["pcid"] == ident["pcid"], (site, remote.profile())
+                assert remote.clean_profile(stored) == remote.HOME, site
+            assert remote.clean_profile(host) == host and "uc-old" not in remote.HOME["keys"], "a chosen host lost what was stored for it"
             time.sleep(0.02)
             f.write_text(raw, encoding="utf-8")
             # Unlink: everyone dropped, a new identity next time, the old one handed back for the relay to forget

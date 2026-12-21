@@ -202,6 +202,11 @@ def clean_profile(p) -> dict:
         if not isinstance(kid, str) or not _KID.fullmatch(kid) or not isinstance(x, str) or len(x) != 43 or len(unb64u(x)) != 32:
             raise RemoteError("That host's profile has a signing key that can't be read.")
         out["keys"][kid] = x
+    if out["site"] == HOME["site"] or out["site"] in RETIRED:
+        # the default host, wherever the profile came from (the record, or a host handed in at Link): its relay
+        # address and its keys are the app's own, so a pin an update changes reaches every PC, and a stored copy can't
+        # keep an old key or name another relay for it. Only a host the owner chose keeps what was stored.
+        return json.loads(json.dumps(HOME))
     return out
 
 
@@ -213,8 +218,6 @@ def _clean_state(data: dict) -> dict:
         st["profile"] = clean_profile(data.get("profile"))
     except RemoteError:
         pass   # (the default host)
-    if st["profile"]["site"] in RETIRED:   # the site moved: the default host replaces it (nothing was ever released there)
-        st["profile"] = json.loads(json.dumps(HOME))
     if (isinstance(data.get("pcid"), str) and _PCID.fullmatch(data["pcid"]) and isinstance(data.get("secret"), str)
             and re.fullmatch(r"[0-9a-f]{32}", data["secret"]) and isinstance(data.get("key"), str)):
         try:
