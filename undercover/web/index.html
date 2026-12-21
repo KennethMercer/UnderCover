@@ -162,7 +162,7 @@
     <div id="os-running" hidden>
       <div class="plan">
         <div class="pstep" data-s="song"><span class="k">1 · Song</span><b></b><small></small><div class="bar"><i></i></div></div>
-        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><div class="bar"><i></i></div></div>
+        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><button class="linkbtn os-steps" type="button" hidden>Steps ›</button><div class="bar"><i></i></div></div>
         <div class="pstep" data-s="cover"><span class="k">3 · Cover</span><b></b><small></small><div class="bar"><i></i></div></div>
       </div>
       <p class="meta" id="os-foot"></p>
@@ -905,6 +905,22 @@
   <div class="glance" id="qd-glance"></div>
   <button class="btn" type="button" id="qd-open">Open in SafeHouse</button>
 </aside>
+<!-- drill into a running job (jobsheet.js): its steps, what the time is made of; Deep Cover: the engine and the log -->
+<div class="scrim" id="jd-scrim" hidden></div>
+<aside class="drawer jd" id="jd" hidden role="dialog" aria-modal="true" aria-labelledby="jd-h">
+  <span class="grab" aria-hidden="true"></span>
+  <div class="jd-head"><div data-jd id="jd-head"></div><button class="linkbtn" id="jd-close" type="button">Close</button></div>
+  <div class="jmix" data-jd id="jd-mix" aria-label="What the time left is made of"></div>
+  <ol class="jparts" data-jd id="jd-steps"></ol>
+  <div data-jd id="jd-acts"></div>
+  <section class="jd-deep" data-deep>
+    <h3><svg class="ico" aria-hidden="true"><use href="#g-deep"/></svg>Engine</h3>
+    <div data-jd id="jd-engine"></div>
+    <h3>Log</h3>
+    <pre class="jtail" data-jd id="jd-log" tabindex="0" aria-label="The job's log, newest first"></pre>
+    <div class="jd-acts"><button class="linkbtn" type="button" id="jd-copy">Copy the log</button></div>
+  </section>
+</aside>
 
 <script src="/static/app.js"></script>
 <script src="/static/jobs.js"></script>
@@ -919,6 +935,7 @@
 <script src="/static/aside.js"></script>
 <script src="/static/themes.js"></script>
 <script src="/static/work.js"></script>
+<script src="/static/jobsheet.js"></script>
 <script src="/static/lowprofile.js"></script>
 <script src="/static/firstrun.js"></script>
 <script src="/static/doubleagent.js"></script>

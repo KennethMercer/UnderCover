@@ -13,7 +13,14 @@ export const DAY = 25000;          // everything the relay may use in a day (UTC
 export const PER_PC = 8000;        // one account's PCs, together
 export const PER_SUB = 8000;       // one Discord account
 export const PRE_DAY = 2000;       // connections that never got as far as a PC vouching for them
-export const ANON_DAY = 500;       // wrong tries at a PC's secret (the one thing here that needs no login)
+export const ANON_DAY = 1500;      // tries at a PC's secret that opened nothing (the one thing here that needs no login)
+export const WAIT_PER_SUB = 30;    // one account's connections that reached a PC and weren't vouched for (yet), a day
+export const REPORT_AFTER = 4;     // a Relay tells the Ledger its PC's vouches once this many are untold (and as the PC goes)
+// Tries at a PC's secret from one address (an IPv6 address counts as its /64): a wrong secret at a registered PC, and a
+// PC nobody has registered yet (a PC waiting for its owner to link it asks every few seconds, for up to ten minutes).
+export const WRONG_PER_IP_HOUR = 3;
+export const EARLY_PER_IP_HOUR = 60;
+export const EARLY_PER_IP_DAY = 150;
 export const BLOCK = 250;          // what a Relay asks the Ledger for at a time (never one call per message)
 export const PCS_PER_SUB = 3;
 
@@ -53,4 +60,5 @@ export const CLOSE = {
   resting: 4290,    // the day's budget is used up: back at 00:00 UTC
   pcShare: 4291,    // this PC's account has used its PCs' share of the day
   subShare: 4292,   // this account has used its share of the day
+  waits: 4293,      // this account has had too many connections today that no PC let in
 };
