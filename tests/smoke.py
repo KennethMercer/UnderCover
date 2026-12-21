@@ -5778,7 +5778,8 @@ def u_layout():
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
     assert sorted(f for f in files if f.startswith("tests/")) == ["tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
-                                                                  "tests/smoke.py"]   # (installer_e2e: the installer's release check; noise_*: Remote's test vectors)
+                                                                  "tests/remote_e2e.py", "tests/session_frames.json", "tests/smoke.py"]
+    # (installer_e2e: the installer's release check; noise_*, session_frames: Remote's test vectors; remote_e2e: Remote's shell end to end)
     assert sorted(f for f in files if f.startswith("scripts/")) == ["scripts/UnderCover.bat", "scripts/check_env.py", "scripts/cover.bat",
                                                                     "scripts/make_demo_voice.py", "scripts/reader_prints.py"]
     for f in ("installer/constraints.txt", "undercover/config.default.toml"):
@@ -14443,8 +14444,10 @@ def _chrome():
         (c for c in (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe") if Path(c).is_file()), None)
 
 
-@check("the public landing page (remote/web): a strict CSP and no inline script or style, every local file it names is there, fonts with "
-       "their licences, the page asks no server anything, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
+@check("the public page and Remote's shell (remote/web): the shell's exact CSP (scripts from the site only, no frame may navigate, "
+       "connections only to the site, its relay and the pinned sign-in project) and no inline script or style, every local file it names "
+       "is there, fonts with their licences, the landing script asks no server anything, the shell's modules reach only what the CSP "
+       "allows and write no markup, and the release baked into it is undercover/VERSION's (installer/bake_landing.py)")
 def u_landing_page():
     web = ROOT / "remote" / "web"
     html = (web / "index.html").read_text(encoding="utf-8")
@@ -14453,8 +14456,31 @@ def u_landing_page():
     csp = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html)
     assert csp, "no CSP meta"
     rules = dict(r.strip().split(" ", 1) for r in csp.group(1).split(";") if r.strip())
-    assert rules.get("default-src") == "'none'" and rules.get("script-src") == "'self'" and rules.get("style-src") == "'self'", rules
-    assert rules.get("connect-src") == "'none'" and rules.get("base-uri") == "'none'", rules
+    # The shell's policy, pinned whole. The sealed frame (a srcdoc) inherits it, so styles allow 'unsafe-inline' (the
+    # page's style attributes) and media/images allow blob:; frame-src 'none' is what keeps a frame from navigating away
+    # (the maintainers' notes, Remote, C7); base-uri 'self' lets the frame's <base> pass.
+    cfg = dict(re.findall(r'export const ([A-Z_]+) = "([^"]+)";', (web / "config.js").read_text(encoding="utf-8")))
+    assert cfg.get("SITE") == "https://goundercover.app" and cfg.get("RELAY_WS", "").startswith("wss://goundercover.app/"), cfg
+    ws_origin = "/".join(cfg["RELAY_WS"].split("/")[:3])
+    relay = (ROOT / "remote" / "worker" / "config.js").read_text(encoding="utf-8")
+    sites = re.search(r'export const SITES = \[([^\]]*)\];', relay)
+    assert sites and f'SUPABASE = "{cfg["SUPABASE"]}"' in relay and cfg["SITE"] in re.findall(r'"([^"]+)"', sites.group(1)), "the shell and the relay name different hosts"
+    want = {"default-src": "'none'", "script-src": "'self'", "style-src": "'self' 'unsafe-inline'", "img-src": "'self' blob: data:",
+            "media-src": "blob:", "font-src": "'self' data:",
+            "connect-src": f"'self' {ws_origin} {cfg['SUPABASE']}",
+            "frame-src": "'none'", "child-src": "'none'", "worker-src": "'none'", "object-src": "'none'", "manifest-src": "'none'",
+            "base-uri": "'self'", "form-action": "'none'"}
+    assert rules == want, {k: (rules.get(k), want.get(k)) for k in set(rules) | set(want) if rules.get(k) != want.get(k)}
+    assert '<script type="module" src="remote.js"></script>' in html, "the shell's entry"
+    shell = {f.name: f.read_text(encoding="utf-8") for f in web.glob("*.js") if f.name not in ("site.js",)}
+    for name, src in shell.items():
+        assert not re.search(r"\.(innerHTML|outerHTML)\s*=|insertAdjacentHTML|document\.write|\beval\(|new Function\(", src), f"{name} writes markup or runs text"
+        for url in re.findall(r"""["'`](https?://[^"'`/$]+|wss://[^"'`/$]+)""", src):
+            assert name == "config.js" or url in (cfg["SITE"], ws_origin, cfg["SUPABASE"]), f"{name} names {url}: hosts live in config.js"
+    assert "loc.origin === SITE" in shell["store.js"] and 'import { SITE } from "./config.js"' in shell["store.js"], "the shell's origin check (CI-97)"
+    other = [n for n, s in shell.items() if n != "config.js" and re.search(r"raydsuowrphalwtaiaog|trufuzbpuagdbhcnuqnr|sb_publishable_", s)]
+    assert not other, f"the sign-in project is named outside config.js: {other}"
+    assert (web / "_redirects").read_text(encoding="utf-8").split() == ["/link", "/", "200"], "/link serves the shell"
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
         "inline script, style or handler"
     local = [u for u in re.findall(r'(?:src|href)="([^"#:]+)"', html)] + re.findall(r'url\("([^":]+)"\)', css)
@@ -14480,7 +14506,128 @@ def u_landing_page():
     got = dict(line.strip().split(": ", 1) for line in hdr.splitlines()[1:] if line.strip())
     assert got.get("Content-Security-Policy") == csp.group(1) + "; frame-ancestors 'none'", got.get("Content-Security-Policy")
     assert got.get("X-Content-Type-Options") == "nosniff" and got.get("Referrer-Policy") == "no-referrer", got
+    assert got.get("Cross-Origin-Opener-Policy") == "same-origin", got   # a page that opened the shell keeps no handle on it
     return f"CSP {len(rules)} rules, {len(local)} local files, fonts with licences; offers {name}"
+
+
+@check("Remote's released page (remote/web/v/<hash>/, installer/build_remote_page.py): versions.json names this version's folder and a min "
+       "no newer than it; page.txt has no inline script, on* handler or javascript: URL; nothing names /static/; every file the page and "
+       "its CSS name is in the folder, fonts inlined; the folder's name is its content's hash")
+def u_remote_page_release():
+    import hashlib
+    site = ROOT / "remote" / "web"
+    vf = site / "v"
+    version = (ROOT / "undercover" / "VERSION").read_text(encoding="utf-8").strip()
+    vt = lambda v: tuple(int(x) for x in v.split("."))
+    vj = json.loads((site / "versions.json").read_text(encoding="utf-8"))
+    assert set(vj) == {"min", "versions"} and isinstance(vj["versions"], dict), vj
+    assert re.fullmatch(r"\d+\.\d+\.\d+", vj["min"]) and vt(vj["min"]) <= vt(version), f"min {vj['min']} is above {version}"
+    h = vj["versions"].get(version)
+    assert h and re.fullmatch(r"[0-9a-f]{16}", h), f"versions.json has no folder for {version}: run installer/build_remote_page.py"
+    named = set(vj["versions"].values())
+    on_disk = {p.name for p in vf.iterdir() if p.is_dir()}
+    assert named <= on_disk, f"named but missing: {sorted(named - on_disk)}"
+    assert on_disk <= named and len(named) <= 3, f"folders versions.json doesn't keep: {sorted(on_disk - named)}"
+    root = vf / h
+    files = {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
+    text_ext = (".html", ".js", ".css", ".json", ".txt")
+    body = {r: p.read_bytes().replace(b"\r\n", b"\n") if p.suffix in text_ext else p.read_bytes() for r, p in files.items()}
+    sha = hashlib.sha256()   # (installer/build_remote_page.py's folder_hash: LF text, sorted paths)
+    for r in sorted(body):
+        sha.update(r.encode("utf-8") + b"\0" + str(len(body[r])).encode() + b"\0" + body[r])
+    assert sha.hexdigest()[:16] == h, f"v/{h} holds other bytes than its name says (hand-edited?): run installer/build_remote_page.py"
+    assert "page.txt" in files and "index.html" not in files, sorted(files)[:10]
+    assert not [r for r in files if r.endswith((".woff2", ".woff", ".ttf", ".otf"))], "a font left as a file"
+    page = body["page.txt"].decode("utf-8")
+    assert not re.search(r"<script(?![^>]*\bsrc\s*=)[^>]*>", page), "an inline <script> in page.txt"
+    assert not re.search(r"<[a-zA-Z][^<>]*\son[a-z]+\s*=", page), "an on* handler in page.txt"
+    stat = [r for r in body if r.endswith(text_ext) and "/static/" in body[r].decode("utf-8")]
+    assert not stat, f"still naming /static/: {stat}"
+    js_urls = [r for r in body if r.endswith(text_ext) and re.search(r"javascript:", body[r].decode("utf-8"), re.I)]
+    assert not js_urls, f"a javascript: URL in {js_urls}"
+    refs = re.findall(r'<(?:script|link|img)\b[^>]*\b(?:src|href)="([^"]*)"', page)
+    local = [u for u in refs if u and not re.match(r"(#|data:|/|[a-z][a-z0-9+.-]*:)", u, re.I)]
+    missing = [u for u in local if u not in files]
+    assert local and not missing, f"page.txt names files the folder lacks: {missing}"
+    scripts = re.findall(r'<script src="([^"]+)"', page)
+    assert scripts and scripts[0] == "theme-boot.js" and page.index('src="theme-boot.js"') < page.index("</head>"), "the theme script runs first, in the head"
+    urls = 0
+    for r in [r for r in body if r.endswith(".css")]:
+        here = r.rpartition("/")[0]
+        for u in re.findall(r"""url\(\s*["']?([^"')]+)["']?\s*\)""", body[r].decode("utf-8")):
+            urls += 1
+            assert u.startswith("data:") or os.path.normpath(os.path.join(here, u)).replace("\\", "/") in files, f"{r}: url({u[:60]})"
+    assert "data:font/woff2;base64," in body["app.css"].decode("utf-8"), "app.css's fonts aren't inlined"
+    size = sum(len(b) for b in body.values())
+    return f"{version} -> v/{h}: {len(files)} files, {size / 1e6:.2f} MB, {len(local)} page refs, {urls} CSS urls; min {vj['min']}; {len(named)} folder(s) kept"
+
+
+@check("the sealed frame's tunnel shim (remote/web/shim.js) in headless Chrome: fetch, the upload's XHR with credit and progress, EventSource, "
+       "audio and images from blob: URLs, theme sheets, downloads, static files, the pushed status, storage seeded and saved, cancels, "
+       "and a frame that never leaves (remote/tests/shim.html plays the shell; skipped without Chrome)")
+def u_remote_shim():
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return "skipped: no Chrome here"
+    root = (ROOT / "remote").resolve()
+    done = threading.Event()
+    types = {".js": "text/javascript", ".html": "text/html", ".css": "text/css", ".json": "application/json"}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/done":
+                done.set()
+                body, ctype = b"", "text/plain"
+            elif path == "/hold":   # holds the test page's load event (and so --dump-dom) until the test is over
+                done.wait(20)
+                body, ctype = b"GIF89a", "image/gif"
+            else:
+                f = (root / path.lstrip("/")).resolve()
+                if root not in f.parents or not f.is_file():
+                    self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+                body, ctype = f.read_bytes(), types.get(f.suffix, "application/octet-stream")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
+                                f"--user-data-dir={prof}", "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/tests/shim.html"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+    finally:
+        done.set()
+        srv.shutdown()
+    m = re.search(r"<title>([^<]*)</title>", r.stdout)
+    assert m, r.stdout[-300:] or r.stderr[-300:]
+    title = html.unescape(m.group(1))
+    assert title.startswith("PASS "), title
+    return title.lower().replace("pass", "passed") + " checks"
+
+
+@check("Remote's shell end to end (tests/remote_e2e.py --check): headless Chrome at the real origin (a throwaway certificate, the names "
+       "mapped to 127.0.0.1) with stand-ins for the sign-in, the relay and the PC: a /link address, sign-in, register, assert, ticket, "
+       "the handshake, ENROL, HELLO, the sealed frame rendering the page, an upload and audio through it, a frame that tries to leave, "
+       "and a second visit without enrolment (skipped without Chrome)")
+def u_remote_e2e():
+    import subprocess
+    if not _chrome():
+        return "skipped: no Chrome here"
+    r = subprocess.run([sys.executable, str(ROOT / "tests" / "remote_e2e.py"), "--check"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=90, cwd=str(ROOT))
+    lines = [line for line in r.stdout.splitlines() if line.strip()]
+    last = lines[-1] if lines else (r.stderr.strip().splitlines() or ["no output"])[-1]
+    assert last.startswith("PASS"), last
+    return last[5:]
 
 
 # bundled faces allowed to miss 0-9, a-z and A-Z in their latin file: none (1.2.2 bundled the real latin halves of Schibsted Grotesk,
@@ -14688,7 +14835,9 @@ def _tpl_exprs(src: str) -> list:
 # names a page sets itself (markup it built from escaped parts, labels it wrote, numbers, ids) or plain-text templates that are
 # escaped where they're drawn (from, to, part, what); everything else in a ${...} must be esc(...) or a number
 _TEXT_OK = {"chips", "head", "st", "h", "cls", "lab", "part", "from", "to", "id", "what", "i", "c", "live.length", "SH.id", "SH.heard",
-            "SH.doc.result", "e.t0", "e.t1", "SH.said.k", "land.k", "bl.k", "d.words[a][1]", "d.words[b][2]"}
+            "SH.doc.result", "e.t0", "e.t1", "SH.said.k", "land.k", "bl.k", "d.words[a][1]", "d.words[b][2]",
+            # the bands (shBands): numbers (n, k, the wave's path), and parts built from templates this lint reads too
+            "bandsN", "bandsK", "bandsPath", "bandsWave", "bandsQuiet", "bandsPick", "bandsEdges", "bandsTicks"}
 
 
 def _text_ok(x: str) -> bool:
@@ -14697,7 +14846,7 @@ def _text_ok(x: str) -> bool:
         return True
     if x.startswith("esc(") and x.endswith(")") and _balanced(x[3:]):
         return True
-    if re.match(r"^(?:shClock|shLand|vinitial|vname|row|shBar)\(", x) and x.endswith(")") and _balanced(x[x.index("("):]):
+    if re.match(r"^(?:shClock|shLand|vinitial|vname|row|shBar|shPct|shBandRow)\(", x) and x.endswith(")") and _balanced(x[x.index("("):]):
         return True
     if re.match(r"^(?:Math\.(?:abs|floor|round)\(|String\(Math\.)", x) or re.fullmatch(r"[\w.\[\]]+\.(?:length|indexOf\(\w+\))", x):
         return True
@@ -14835,6 +14984,185 @@ def u_shape_keys():
             p = self.path.split("?")[0]
             if p == "/hold":
                 said.wait(100)   # (the page says when it's done; this only ends the wait if it never does)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return got.replace(" | ", "; ")
+
+
+@check("the duet bands (Shape it, Deep Cover): the lead's take drawn as 0-99 peaks kept beside the list and made again for a new list; in headless Chrome the bands follow the plan, a band picks its words, an edge let go away from any pause springs back and says so, one let go at a pause sends the stretch to the singer it grew into, the arrow keys walk an edge from pause to pause, the backing's row only when it differs (skipped in Chrome's part when there is no Chrome)")
+def u_shape_bands():
+    import html, http.server, subprocess, tempfile, threading
+    import numpy as np
+    from undercover.frontman import edits as ED
+    pk = ED.peaks(np.concatenate([np.zeros(1000, np.float32), np.full(1000, 0.5, np.float32)]), n=10)
+    assert len(pk) == 10 and pk[:5] == [0] * 5 and all(v == 89 for v in pk[5:])   # (-6 dB: 54 of 60), pk
+    assert ED.peaks(np.zeros(0, np.float32)) == [] and len(ED.peaks(np.ones((50000, 2), np.float32))) == ED.PEAKS_N
+    src = (ROOT / "undercover" / "frontman" / "edits.py").read_text(encoding="utf-8")
+    assert '(d / "peaks.json").unlink(missing_ok=True)' in src and src.count("save(doc, new=True)") == 2   # (a new list: drawn again)
+    assert "if (moved) shDropEdge(k" in (ROOT / "undercover" / "web" / "shape.js").read_text(encoding="utf-8")   # (a click on an edge sends nothing)
+    assert '"peaks": peaks_ or []' in src and "edits.view(doc, pk)" in (ROOT / "undercover" / "frontman" / "api.py").read_text(encoding="utf-8")
+    exe = _chrome()
+    if not exe:
+        return "peaks; no Chrome here: the page skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const words = [["la", 1, 1.5], ["la", 1.6, 2], ["line", 2.1, 2.3], ["one", 2.4, 2.9], ["la", 3, 3.5], ["line", 6, 6.2], ["two", 6.3, 6.7], ["la", 6.8, 7.2]];
+    const doc = { cover: "bbbbbbbbbb", duration: 10, words, words_hash: "h", sections: [], plan: [[0, 4.5, "A"], [4.5, 10, "B"]], backing_plan: [[0, 4.5, "A"], [4.5, 10, "B"]],
+      octaves: { A: 0, B: 0 }, points: { lead: [[4.3, 4.7]], backing: [], dips: [2.05] }, duet: true, backing: true, edits: [], cursor: 0,
+      compiled: { lead: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]], backing: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]] },
+      peaks: [0, 40, 80, 99, 10, 0, 50, 60, 0, 0], result: "/wav", keep_as: "T (edited)" };
+    const item = { id: "bbbbbbbbbb", title: "T", voice: "a-uc", duet_voice: "b-uc", output: "/wav", created: "2026-12-21 10:00:00" };
+    HIST.length = 0; HIST.push(item);
+    const sent = [];
+    window.api = async (u, o) => {
+      if (/edits\/price$/.test(u)) return { edit: { t0: 0, t1: 4.5, words: o.json.words }, fit: null };
+      if (/\/edits$/.test(u) && o) { sent.push(o.json); return { job: "j1", edit: {}, fit: null }; }
+      if (/\/edits$/.test(u) && !o) return doc;
+      throw new Error("stub");
+    };
+    window.watchJob = () => () => {};
+    shapeOpen("bbbbbbbbbb"); await wait(100);
+    const box = $("#shape");
+    ok("two lead bands, singer A then B", $$('[data-band^="lead:"]', box).map(b => b.className).join(",") === "sh-band a,sh-band b");
+    ok("one edge, at the hand-over", $$("[data-edge]", box).length === 1 && parseFloat($('[data-edge="0"]', box).style.left) === 45);
+    ok("the waveform is drawn", !!$(".sh-wave path", box));
+    ok("the backing follows the lead: no row, a Show", !$(".sh-bands.back", box) && !!$('[data-sh="showback"]', box));
+    $('[data-sh="showback"]', box).click(); await wait(20);
+    ok("Show brings the backing's row", $$('[data-band^="backing:"]', box).length === 2);
+    $('[data-band="lead:1"]', box).click(); await wait(50);
+    ok("a band picks its words", JSON.stringify(SH.pick) === "[5,7]" && !!$(".sh-pickbox", box));
+    $('[data-sh="unpick"]', box)?.click(); await wait(20);
+    await shDropEdge(0, 8.6); await wait(20);
+    ok("no pause near: it springs back and says so", sent.length === 0 && /No pause near there/.test($(".sh-bandsbox", box).textContent));
+    ok("a pause within reach beats a nearer dip, as edits.snap() does", Math.abs(shSnap(2.6) - 4.32) < 1e-9 && shSnap(1.0) === 2.05);
+    await shDropEdge(0, 1.0); await wait(20);
+    const s0 = sent[0] || {};
+    ok("at a pause: the stretch goes to the singer it grew into", sent.length === 1 && s0.who === "B" && s0.part === "lead" && s0.t0 === 2.05 && s0.t1 === 4.5);
+    SH.busy = null; shDraw();
+    const edge = $('[data-edge="0"]', box);
+    edge.focus(); edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); await wait(20);
+    ok("ArrowLeft walks the edge to the pause before", SH.drag?.t === 2.05);
+    $('[data-edge="0"]', box).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(20);
+    ok("Escape puts it back", SH.drag === null);
+    shapeClose();
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace('<script src="/static/shape.js"></script>',
+                                                                   '<script src="/static/shape.js"></script><script src="/selftest.js"></script><img src="/hold" alt="">')
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return "peaks; " + got.replace(" | ", "; ")
+
+
+@check("the work strip in headless Chrome, the drill-in and the update together: a running job's strip opens its steps (the ›) and ends \" · then the update\" when one waits for the work; with nothing running and an update ready it goes to SafeHouse, with no Running button (skipped when there is no Chrome)")
+def u_strip_update():
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return "no Chrome here: skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const m = $("#wb-main");
+    W.last = null; W.work = {};
+    JF.list = [{ id: "j1", kind: "cover", title: "A cover", message: "Singing", state: "running" }];
+    UP.st = { version: "1.3.0", offer: { version: "9.9.9", notes: "https://x" }, armed: true, can_install: true };
+    renderBar();
+    ok("a running job opens its steps", m.dataset.jsheet === "j1" && !("goto" in m.dataset) && m.getAttribute("aria-label") === "Show the steps of A cover");
+    ok("the line ends: then the update", $("#wb-text").textContent.includes("Singing · then the update") && !!$("#wb-text .wb-go"));
+    ok("the Running button stays", !$("#wb-open").hidden);
+    JF.list = [];
+    UP.st = { version: "1.3.0", offer: { version: "9.9.9", notes: "https://x" }, armed: false, can_install: true };
+    renderBar();
+    ok("nothing running, an update ready: SafeHouse", $("#workbar").dataset.state === "update" && m.dataset.goto === "safehouse" && !("jsheet" in m.dataset));
+    ok("named SafeHouse, no Running button", m.getAttribute("aria-label") === "Open SafeHouse" && $("#wb-open").hidden && $("#wb-text").textContent.includes("9.9.9 is ready"));
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace("</body>", '<script src="/selftest.js"></script><img src="/hold" alt=""></body>', 1)
+    assert "/selftest.js" in page and 'src="/static/update.js' in page
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)
                 body, ctype = b"", "image/gif"
             elif p == "/said":
                 said.set(); body, ctype = b"ok", "text/plain"
@@ -19519,6 +19847,82 @@ def u_updater():
     return "signature, 9 field refusals, downgrade/seen, both hosts, redirects, size and hash, built-name deletes, routes, the key file"
 
 
+@check("drill into a running job: a job says its steps (planned, now, done with their time, skipped, failed), Deep Cover's facts once per change, and a short log whose progress lines fold; /api/jobs carries the log only while a job runs (and for the one that ended last); the page opens the sheet from the strip and says hours over 90 min")
+def u_drill_in():
+    from undercover.core import jobs as J
+    j = J.Job("oneshot", "drill")
+    j.plan_steps([{"key": "get", "part": "song", "label": "Get the song", "est_s": 60},
+                  {"key": "look", "part": "voice:A", "label": "Look", "est_s": 30},
+                  {"key": "clips", "part": "voice:A", "label": "Clips", "est_s": 600},
+                  {"key": "make", "part": "cover", "label": "Make it", "est_s": 120}])
+    assert [s["state"] for s in j.steps] == ["next"] * 4
+    j.step("get", part="song")
+    j.push(stage="song", message="Downloading 10%", step_frac=0.1)
+    ev = j.events[-1]
+    assert ev["sid"] == "song/get" and "plan_steps" in ev and ev["log"][0]["text"] == "Downloading 10%", ev
+    j.push(stage="song", message="Downloading 55%", step_frac=0.55)
+    ev = j.events[-1]
+    assert "plan_steps" not in ev and len(j.log) == 1 and j.log[0]["text"] == "Downloading 55%", (ev, j.log)
+    assert ev["log"] == [{"i": 1, "at": j.log[0]["at"], "text": "Downloading 55%"}]   # (the same line, updated)
+    j.note("Kept: the clean take")
+    j.push(stage="song", message="Downloading 55%")          # said again after a note: not twice
+    assert [x["text"] for x in j.log] == ["Downloading 55%", "Kept: the clean take"], j.log
+    j.part = "voice:A"
+    j.step("look")
+    assert j.steps[0]["state"] == "done" and j.steps[0]["took_s"] is not None and j.steps[1]["state"] == "now"
+    j.step("look")                                           # (again: nothing moves)
+    assert j.steps[1]["state"] == "now"
+    j.step_done(sub="Found one")
+    j.steps_skip()                                           # the voice is there: nothing is trained
+    assert [s["state"] for s in j.steps] == ["done", "done", "skipped", "next"] and j.steps[1]["sub"] == "Found one"
+    j.step("extra", label="Unplanned", est_s=5)              # an unplanned step goes after its part's last step
+    assert [s["id"] for s in j.steps] == ["song/get", "voice:A/look", "voice:A/clips", "voice:A/extra", "cover/make"]
+    j.step_say("make", part="cover", est_s=90)
+    assert j.steps[-1]["est_s"] == 90.0
+    j.facts("song", model="X")
+    j.push(stage="voice", message="x")
+    assert j.events[-1]["engine"] == {"song": {"model": "X"}}
+    j.facts("song", model="X")                               # unchanged: the next event doesn't carry it
+    j.push(stage="voice", message="y")
+    assert "engine" not in j.events[-1]
+    snap = j.snapshot()
+    assert snap["sid"] == "voice:A/extra" and snap["plan_steps"][3]["state"] == "now" and snap["log"] and snap["engine"]
+    assert j.running_step()["id"] == "voice:A/extra"
+    for i in range(J.LOG_N + 10):
+        j.note(f"line {chr(65 + i % 26)}{i}")
+    assert len(j.log) == J.LOG_N and j.log[-1]["i"] == j._log_i
+    j.finish("error", message="It broke")
+    assert j.steps[3]["state"] == "failed" and j.log[-1]["text"] == "It broke" and "sid" not in j.events[-1]
+    assert "log" not in j.snapshot() and j.snapshot(log=True)["log"]   # an ended job's log only when asked
+    m = J.Job("auto", "fold")
+    for v in ("pg-1", "pg-2"):
+        m.push(stage="voice", message=f"Checking whether “{v}” sounds like X")
+    m.push(stage="voice", message="Training: epoch 3 of 300")
+    m.push(stage="voice", message="Training: epoch 4 of 300")
+    assert [x["text"] for x in m.log] == ["Checking whether “pg-1” sounds like X", "Checking whether “pg-2” sounds like X",
+                                          "Training: epoch 4 of 300"], m.log   # two voices stay two lines; epochs fold
+    d = J.Job("cover", "skip")
+    d.plan_steps([{"key": "separating", "label": "Separate"}, {"key": "converting", "label": "Sing"}])
+    d.step("converting")
+    d.finish("done")
+    assert [s["state"] for s in d.steps] == ["skipped", "done"], d.steps   # a step it never needed isn't left to come
+    k = J.Job("cover", "c")
+    k.plan_steps([{"key": "separating", "label": "Separate", "est_s": 10}])
+    k.step("separating")
+    k.finish("cancelled")
+    assert k.steps[0]["state"] == "now"   # (the page shows a stopped job's now-step as stopped)
+    srv = (ROOT / "undercover" / "app" / "server.py").read_text(encoding="utf-8")
+    assert "j.snapshot(log=not j.finished or j.id == last)" in srv and "LAST_LOG_S" in srv
+    web = ROOT / "undercover" / "web"
+    page = (web / "index.html").read_text(encoding="utf-8")
+    assert page.index('src="/static/work.js') < page.index('src="/static/jobsheet.js') and 'id="jd"' in page
+    assert "data-jsheet" in (web / "work.js").read_text(encoding="utf-8")
+    assert "dataset.jsheet = OS.job" in (web / "oneshot.js").read_text(encoding="utf-8")
+    sheet = (web / "jobsheet.js").read_text(encoding="utf-8")
+    assert "onJobs(() => renderJobSheet())" in sheet and "new EventSource" not in sheet   # (jobs.js owns the streams)
+    assert "s >= 5400 ? hoursText(s)" in (web / "app.js").read_text(encoding="utf-8")
+
+
 @check("the server's log keeps real errors only: a client that went away mid-request (closed tab, dropped connection) leaves nothing; any other error still leaves its traceback; two known library warnings are filtered by their own words")
 def u_quiet_drops():
     import contextlib, http.server, io, socket, threading
@@ -20263,17 +20667,21 @@ class _FakeBrowser:
         self.t = None
         self.sid = 0
 
-    def open(self, m1_change=None):
+    def open(self, m1_change=None, ready=True):
+        """-> HELLO. ready: answer a known device's HELLO with READY, as the shell does (the PC lets it in on that)."""
         from undercover.core import noise
         self.relay.note(t="open", s=self.n)
         hs = noise.Handshake(True, self.key, noise.prologue(self.pcid), rs=self.pc_public)
-        m1 = hs.write_message(b"")
+        self.m1 = m1 = hs.write_message(b"")
         self.relay.data(self.n, [m1_change(m1) if m1_change else m1])
         if m1_change:
             return None
         assert hs.read_message(self.relay.msg(self.n)) == b"", "the PC's handshake message carried something"
         self.t = noise.Transport(*hs.split())
-        return self.frame()   # HELLO
+        hello = self.frame()
+        if ready and hello[0] == 0x01 and b'"enrol"' not in hello[2]:
+            self.send(0x04, 0)
+        return hello
 
     def send(self, kind: int, sid: int, payload: bytes = b""):
         import struct
@@ -20365,7 +20773,7 @@ def u_remote_store():
                         {**host, "keys": {"a b": x}}, {**host, "relay": "http://192.0.2.1/relay"}, "nonsense"):
                 assert refused(remote.clean_profile, bad), bad
             assert remote.clean_profile({**host, "relay": "http://127.0.0.1:9/relay"})["relay"].startswith("http://127.0.0.1")   # (test mode only)
-            assert not remote.enabled() and not remote.linked() and remote.identity() is None and remote.profile()["site"] == "https://undercover.catcave.gg"
+            assert not remote.enabled() and not remote.linked() and remote.identity() is None and remote.profile()["site"] == "https://goundercover.app"
             first = _link_parts(remote.link_code()["url"])   # (the default host; then another is chosen before anyone links)
             got = remote.link_code(host)
             link = _link_parts(got["url"])
@@ -20501,7 +20909,14 @@ def u_remote_store():
                 assert refused(remote.set_enabled, True, status=500)
             time.sleep(0.02)   # a host that can't be read is the default host; a code that can't be read is no code
             f.write_text(json.dumps({**data, "profile": {**host, "site": "https://[::1"}, "codes": [{"hash": 7}]}), encoding="utf-8")
-            assert remote.profile()["site"] == "https://undercover.catcave.gg" and not remote.public()["codes"] and not remote.public()["unreadable"]
+            assert remote.profile()["site"] == "https://goundercover.app" and not remote.public()["codes"] and not remote.public()["unreadable"]
+            time.sleep(0.02)   # the site's earlier address is retired: the default host takes its place, the link kept
+            f.write_text(json.dumps({**data, "profile": {**host, "site": "https://undercover.catcave.gg", "relay": "https://undercover.catcave.gg/relay"}}), encoding="utf-8")
+            assert remote.profile()["site"] == "https://goundercover.app" and remote.profile()["relay"] == "https://goundercover.app/relay", remote.profile()
+            assert remote.identity()["pcid"] == ident["pcid"], "the move dropped the PC's identity"
+            time.sleep(0.02)   # the default host's stored copy with other keys: the app's own keys and relay win (CI-111)
+            f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"], "relay": "https://goundercover.app/old"}}), encoding="utf-8")
+            assert remote.profile() == remote.HOME, remote.profile()
             time.sleep(0.02)
             f.write_text(raw, encoding="utf-8")
             # Unlink: everyone dropped, a new identity next time, the old one handed back for the relay to forget
@@ -20515,7 +20930,7 @@ def u_remote_store():
     return f"{len(bad_proofs) + 1} assertions refused; one Link, one account, five devices; codes used once"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes; a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -20662,6 +21077,28 @@ def u_remote_link():
             b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
             kind, sid, payload = b2.open()
             assert kind == L.HELLO and json.loads(payload)["owner"] and relay.saw("auth", 2)
+            # a known device is let in on its first sealed frame, not on the handshake's first message (which whoever carried
+            # it can send again): the same first message on another session gets an answer nobody else can read, and no
+            # place, no line on the card and no "last used"; it is dropped when its time is up
+            used = lambda: remote.public()["people"][0]["devices"][0]["used"]
+            live, before = len(link.status()["sessions"]), used()
+            remote._USED_AT.clear()   # ("last used" is written every five minutes at most: the next real use writes it)
+            time.sleep(0.05)
+            relay.note(t="open", s=40)
+            relay.data(40, [b2.m1])
+            relay.msg(40)
+            time.sleep(0.4)
+            assert not any(n == {"t": "auth", "s": 40} for n in relay.notes), "vouched for a first message sent again"
+            assert len(link.status()["sessions"]) == live and used() == before, "a first message sent again is listed or marked as used"
+            relay.saw("drop", 40, 5)
+            b41 = _FakeBrowser(relay, 41, parts["pcid"], parts["public"], key=b1.key)   # the real device, saying nothing yet
+            assert b41.open(ready=False)[0] == L.HELLO
+            time.sleep(0.3)
+            assert not any(n == {"t": "auth", "s": 41} for n in relay.notes) and len(link.status()["sessions"]) == live
+            sid = b41.request("GET", "/hello")   # ... is let in by its first request, which is answered
+            assert relay.saw("auth", 41) and b41.frame()[:2] == (L.RES, sid) and used() > before
+            b41.send(L.READY, 0)   # (a late READY changes nothing)
+            assert len(link.status()["sessions"]) == live + 1
             # refused
             b3 = _FakeBrowser(relay, 3, parts["pcid"], parts["public"])
             b3.open(m1_change=lambda m: m[:40] + bytes([m[40] ^ 1]) + m[41:])
@@ -20731,10 +21168,13 @@ def u_remote_link():
             # the relay says a share is used up: the PC waits for the day to turn
             relay.hang_up(4291)
             wait_for(lambda: link.status()["state"] == "resting", 10, 0.05, "resting")
-            assert link.status()["until"] > time.time() and "00:00 UTC" in link.status()["text"]
+            at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
+            assert link.status()["until"] > time.time() and link.status()["text"].endswith(f"today's share of the relay. Trying again at {at}."), link.status()["text"]
             relay.refuse = (503, {"error": "resting", "until": (time.time() + 3600) * 1000})
             link.poke()   # (looked at again: it asks, and is told the same in the ticket's answer)
             wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700, 10, 0.05, "resting, from the ticket")
+            at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
+            assert link.status()["text"] == f"The relay is resting until {at}; trying again then.", link.status()["text"]
             relay.refuse = (503, {"error": "slow", "until": (time.time() + 1800) * 1000})   # too many tries from this address
             link.poke()
             wait_for(lambda: "too many tries" in link.status()["text"] and 1500 < link.status()["until"] - time.time() < 1900, 10, 0.05, "slowed, from the ticket")
@@ -21028,6 +21468,121 @@ def a_remote():
     return "Link, enrol, the real routes through a sealed session, refusals, Remove, Unlink"
 
 
+@check("Remote's card on the PC's page (web/index.html, rooms.js; app/remote_api): hidden until a release offers it (core/remote.OFFERED, "
+       "off in the tree; a linked PC keeps its card, a test copy always has it) and Link is refused then; in headless Chrome (skipped "
+       "without it): Link to Discord shows the QR and the address once, with its time; after a reload only the time and a new link; a "
+       "linked PC lists its devices with Remove, Add a device, full rights and what was done from afar, with every name shown as text; "
+       "off says so and offers Turn on; an unreadable record offers nothing; a page opened from afar hides the PC's controls")
+def u_remote_card():
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import remote
+    web = ROOT / "undercover" / "web"
+    page, rooms, css = ((web / n).read_text(encoding="utf-8") for n in ("index.html", "rooms.js", "app.css"))
+    for i in ("set-remote-row", "set-remote-say", "remote-link", "remote-on", "remote-box", "remote-status", "remote-linking", "remote-qr",
+              "remote-how", "remote-open", "remote-left", "remote-out", "remote-again", "remote-people", "remote-add", "remote-rights",
+              "remote-notices", "remote-off", "remote-unlink"):
+        assert page.count(f'id="{i}"') == 1, i
+    assert re.search(r'<div class="setting" id="set-remote-row" hidden data-pc ', page) and re.search(r'id="remote-box" hidden data-pc ', page)
+    assert 'id="remote-open" target="_blank" rel="noopener noreferrer"' in page, "the link opens with its opener or referrer"
+    assert 'body[data-client="remote"] [data-pc] { display: none !important; }' in css
+    assert 'if (room === "settings") { loadPhone(); loadRemote(); }' in rooms
+    # the flag
+    src = (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8")
+    assert re.search(r"^OFFERED = False\b", src, re.M), "Remote is offered in the tree: only the release that opens it flips this (and this check)"
+    said = []
+    h = SimpleNamespace(afar=None, _body=lambda: {"on": True}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
+    with isolated_data():
+        remote.forget_cache()
+        was_mode, was_flag = remote._test_mode, remote.OFFERED
+        try:
+            assert remote.offered() and remote_api.state()["offered"], "a test copy has no card"
+            remote._test_mode = lambda: False
+            assert not remote.offered() and not remote_api.state()["offered"], "offered outside a test copy with the flag off"
+            for path in ("/api/remote/link", "/api/remote"):
+                assert remote_api.handle(h, "POST", path) and said.pop() == (409, remote.NOT_OFFERED_WHY), path
+            assert not remote.enabled() and not remote.linking() and not remote.state_file().exists(), "something was made anyway"
+            remote.state_file().write_text("{not json", encoding="utf-8")   # a record that can't be read keeps its card, which says why
+            remote.forget_cache()
+            assert remote.offered() and remote_api.state()["unreadable"] and not remote.enabled()
+            remote.state_file().unlink()
+            remote.forget_cache()
+            assert not remote.offered()
+            remote.OFFERED = True
+            assert remote.offered()
+        finally:
+            remote._test_mode, remote.OFFERED = was_mode, was_flag
+            remote.forget_cache()
+    # the page
+    body = r"""
+    const gone = el => el.hidden || getComputedStyle(el).display === "none" || el.closest("[hidden]") !== null;
+    const now = Date.now() / 1000, evil = '<img src=x onerror="document.title=1">';
+    const base = { on: false, linked: false, full_rights: true, offered: true, unreadable: false, name: "DESK", host: { name: "catcave", site: "https://undercover.example" },
+                   people: [], codes: [], notices: [], link: { state: "off", text: "", until: null, sessions: [] } };
+    const show = (st, url) => { RM.st = { ...base, ...st }; RM.url = url || null; renderRemote(); };
+    // the client isn't known yet (no /api/status here): the cards' loaders still ask, as on a PC whose last room was Settings
+    const asked = [], wasApi = api;
+    delete document.body.dataset.client;
+    api = async (p, o) => { asked.push(p); throw new Error("absent"); };
+    showTab("safehouse"); showRoom("settings");
+    ok("the cards ask before the client is known", asked.includes("/api/remote") && asked.includes("/api/phone"));
+    for (const c of ["phone", "remote"]) { asked.length = 0; document.body.dataset.client = c; await loadRemote(); await loadPhone();
+      ok(`a ${c === "phone" ? "phone's page" : "page from afar"} doesn't ask`, !asked.length); }
+    document.body.dataset.client = "pc";
+    asked.length = 0; RM.st = null; FIND.askedRemote = false; showRoom("system"); await wait(50);
+    ok("Find a setting asks for Remote's state from another room, once", asked.filter(p => p === "/api/remote").length === 1);
+    showRoom("settings"); api = wasApi;
+    ok("no card before the server says so", gone($("#set-remote-row")) && gone($("#remote-box")));
+    show({ offered: false });
+    ok("not offered: no row", gone($("#set-remote-row")) && gone($("#remote-box")));
+    show({});
+    ok("offered: the row with Link to Discord, nothing else", !gone($("#set-remote-row")) && !gone($("#remote-link")) && gone($("#remote-on")) && gone($("#remote-box"))
+       && $("#set-remote-say").textContent.includes("undercover.example"));
+    const link = "https://undercover.example/link#pc.key.code.hash";
+    const out = { on: true, codes: [{ kind: "link", until: now + 600 }], link: { state: "linking", text: "Waiting for the link to be opened.", until: null, sessions: [] } };
+    show(out, { url: link, qr: "<svg id='t-qr'></svg>", until: now + 600 });
+    ok("a link: the QR, the address and its time", !gone($("#remote-linking")) && !!$("#remote-qr #t-qr") && $("#remote-open").href === link
+       && /Works once, for another (9:5\d|10:00)/.test($("#remote-left").textContent) && gone($("#remote-link")) && gone($("#remote-out"))
+       && $("#remote-status").textContent === "Waiting for the link to be opened." && gone($("#remote-add-row")) && gone($("#remote-rights-row")));
+    show(out);
+    ok("after a reload: only its time and a new link", gone($("#remote-linking")) && !gone($("#remote-out")) && /A link is out for another/.test($("#remote-out-left").textContent));
+    show({ ...out, codes: [] }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("a used link leaves the page", gone($("#remote-box")) && RM.url === null);
+    show({ ...out, codes: [{ kind: "device", until: now + 500 }] }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("... also while another code is out", RM.url === null && gone($("#remote-linking")) && !gone($("#remote-out")));
+    show({ ...out, on: false, link: base.link }, { url: link, qr: "<svg></svg>", until: now + 600 });
+    ok("off with a link out: Turn on, and no QR that nothing would answer", !gone($("#remote-on")) && gone($("#remote-linking")) && /Remote is off/.test($("#remote-status").textContent));
+    asked.length = 0; api = async p => { asked.push(p); return RM.st; };   // (a server that still lists the code until it is past)
+    show({ ...out, codes: [{ kind: "link", until: Date.now() / 1000 + 0.4 }] });
+    await wait(1400);
+    ok(`a link's last moments ask the server once, when it is past (${asked.join(" ")})`, asked.filter(p => p === "/api/remote").length === 1 && gone($("#remote-box")));
+    api = wasApi;
+    const dev = { id: "d1", name: evil, added: now - 86400 * 3, added_by: "link", used: now - 3600 };
+    const linked = { on: true, linked: true, people: [{ sub: "s", label: "Tom & <b>Jerry</b>", owner: true, groups: [], may_add: true, devices: [dev, { ...dev, id: "d2", name: "Laptop" }] }],
+                     notices: [1, 2, 3, 4, 5, 6, 7].map(i => ({ at: now - 100 + i, who: evil, device: "Laptop", what: "did thing " + i })),
+                     link: { state: "connected", text: "", until: null, sessions: [{ device: "d1", person: "x", name: "y" }] } };
+    show(linked);
+    ok("linked: the devices with Remove, Add a device, full rights on", $$("#remote-people [data-remove]").length === 2 && !gone($("#remote-add-row"))
+       && !gone($("#remote-rights-row")) && $("#remote-rights").getAttribute("aria-checked") === "true" && gone($("#remote-link")) && gone($("#remote-on"))
+       && !gone($("#remote-unlink")) && !gone($("#remote-off")) && $("#remote-status").textContent === "1 device is in right now.");
+    ok("names are text", !$("#remote-box img") && document.title !== "1" && $("#remote-people").textContent.includes("<img src=x") && $("#remote-notices").textContent.includes("<img src=x"));
+    ok("a person's name is shown as typed, once escaped", $("#remote-people .fact").textContent === "Tom & <b>Jerry</b> (you)");
+    ok("the last five things done from afar, newest first", $$("#remote-notices .sys").length === 5 && $$("#remote-notices .sys")[0].textContent.includes("did thing 7"));
+    show({ ...linked, full_rights: false, link: { ...linked.link, sessions: [] } });
+    ok("full rights off shows off; nobody in", $("#remote-rights").getAttribute("aria-checked") === "false" && $("#remote-status").textContent === "Ready. Nobody is in right now.");
+    show({ ...linked, on: false, link: base.link });
+    ok("off: says so and offers Turn on", !gone($("#remote-on")) && gone($("#remote-off")) && /Remote is off/.test($("#remote-status").textContent) && !gone($("#remote-unlink")));
+    show({ ...linked, unreadable: true });
+    ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
+    show(linked);
+    document.body.dataset.client = "remote";
+    ok("opened from afar: the PC's controls are hidden", gone($("#set-remote-row")) && gone($("#remote-box")) && gone($("#set-phone-row")));
+    clearInterval(RM.tick); clearInterval(RM.poll);
+"""
+    got = _page_selftest(body)
+    return got or "the flag and the refusals; no Chrome here: the page walk was skipped"
+
+
 @check("Remote, the WebSocket client keeps to its bounds (core/wsclient.py): a flood of pings to a client whose answers aren't being read queues one pong, not one each, and the latest is the one sent; our own pings stop being queued when the outbox is full; a message in fragments without end is refused, also when they carry nothing; an answer to the upgrade that comes a byte at a time ends at the one deadline")
 def u_wsclient_bounds():
     import socket
@@ -21214,9 +21769,9 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_plain_error2,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

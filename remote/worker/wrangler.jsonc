@@ -3,14 +3,16 @@
   "name": "undercover-relay",
   "main": "worker.js",
   "compatibility_date": "2026-12-20",
-  // Leave plain dashboard variables alone on deploy. One secret, ENROL_SIGNING_KEY (Ed25519 JWK), set in the
-  // dashboard by the host; deploys keep it. Never put keys in this file.
+  // Leave plain dashboard variables alone on deploy. One secret, ENROL_SIGNING_KEY (Ed25519 JWK), made by a script and
+  // handed straight to `wrangler secret put`; deploys keep it. Never put keys in this file.
   "keep_vars": true,
-  // Served on the site's subdomain only: undercover.catcave.gg/relay/*. The rest of
-  // undercover.catcave.gg is the "undercover" Pages project (catcave-gg/undercover/).
+  // "1" opens the relay; anything else answers only /relay/health and /relay/sites (a first deploy, before PCs pin its key).
+  "vars": { "RELAY_OPEN": "0" },
+  // Served under the site's own address only: goundercover.app/relay/*, the same origin as the shell (no CORS). A
+  // route runs before the site's Worker on the same hostname, which serves everything else.
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "undercover.catcave.gg/relay/*", "zone_name": "catcave.gg" }],
+  "routes": [{ "pattern": "goundercover.app/relay/*", "zone_name": "goundercover.app" }],
   // Logins, secrets and passes reach this Worker only in POST bodies, which request logs don't record; the code
   // prints nothing. A ticket in a WebSocket's Sec-WebSocket-Protocol header lasts a minute, works from one address
   // for one PC, and every connection it opens is charged.
@@ -27,8 +29,8 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Relay"] },
     { "tag": "v2", "new_sqlite_classes": ["Ledger"] }
-  ]
-  // Optional, the host's call: a rate-limit binding named CONNECT_LIMIT (keyed by address) is used when present,
-  // on top of the Worker's own per-address limit:
-  //   "ratelimits": [{ "name": "CONNECT_LIMIT", "namespace_id": "1220", "simple": { "limit": 60, "period": 60 } }]
+  ],
+  // Cloudflare's own per-address limit (keyed by the door's address: an IPv6 /64), on top of the Worker's per-isolate
+  // one. The account's 100,000 requests a day are shared with the site, and plain requests to /relay/* use them.
+  "ratelimits": [{ "name": "CONNECT_LIMIT", "namespace_id": "1220", "simple": { "limit": 60, "period": 60 } }]
 }

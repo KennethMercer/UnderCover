@@ -97,7 +97,11 @@ function renderBar() {
   $("#wb-text").textContent = text;
   // the strip while Low profile is on (lowprofile.js): the mark and "Working at a low profile" before the time; the short form on a phone, where the line never wraps
   const low = main && typeof lowProfileOn === "function" && lowProfileOn() ? `<span class="lp-wbmark">${glyph("lowprofile")}${matchMedia("(max-width: 520px)").matches ? "Low profile" : "Working at a low profile"}</span>${jobLine(main) ? " · " : ""}` : "";
-  if (main) $("#wb-text").innerHTML = `<span class="wb-t">${esc(jobName(main))}</span>${low || jobLine(main) || tail ? `<span class="wb-l">${low}${esc((jobLine(main) || "") + tail)}</span>` : ""}`;   // two lines on a phone
+  // the line opens the job's steps (drill-in, 1.3: a › says so); on a phone the time left leads, the line is cut short there;
+  // " · then the update" (update.js) ends it when an update waits for the work
+  const phone = matchMedia("(max-width: 680px)").matches, mainLeft = main && !main.pausing ? main.total_left ?? main.eta : null;
+  const line = main && phone && mainLeft != null && mainLeft >= 5 ? [`${fmtSecs(mainLeft)} left`, jobLine(main, false).replace(/^./, c => c.toLowerCase())].filter(Boolean).join(" · ") : main ? jobLine(main) : "";
+  if (main) $("#wb-text").innerHTML = `<span class="wb-t">${esc(jobName(main))}</span>${low || line || tail ? `<span class="wb-l">${low}${esc((line || "") + tail)}</span>` : ""}<span class="wb-go" aria-hidden="true">›</span>`;   // two lines on a phone
   $("#wb-more").hidden = run.length < 2;
   $("#wb-more").textContent = run.length > 1 ? `+${run.length - 1} more` : "";
   const frac = main ? jobProgress(main) : null;
@@ -108,9 +112,12 @@ function renderBar() {
   $("#wb-resume").hidden = !w.held;
   $("#wb-forget").hidden = !w.held || !(w.resume || []).length;
   $("#wb-open").hidden = state === "update";   // (nothing runs: the Running room would be empty)
-  $("#wb-main").dataset.goto = main ? owner : state === "update" ? "safehouse" : "doubleagent";
-  $("#wb-main").title = main ? `Open ${MOD_NAME[owner]}` : "";
-  $("#wb-main").setAttribute("aria-label", `Open ${MOD_NAME[main || state === "update" ? owner : "doubleagent"]}`);   // (a focus stop: the keyboard follows a running job to its page)
+  // a running job: the strip opens its steps (jobsheet.js); nothing running: an update ready goes to SafeHouse, else DoubleAgent
+  const goto = state === "update" ? "safehouse" : "doubleagent";
+  if (main) { delete $("#wb-main").dataset.goto; $("#wb-main").dataset.jsheet = main.id; }
+  else { $("#wb-main").dataset.goto = goto; delete $("#wb-main").dataset.jsheet; }
+  $("#wb-main").title = main ? "Show this job's steps" : "";
+  $("#wb-main").setAttribute("aria-label", main ? `Show the steps of ${jobName(main)}` : `Open ${MOD_NAME[goto]}`);   // (a focus stop: the keyboard opens the running job's steps)
   $("#chip-train").hidden = true;   // the bar says it all
   document.documentElement.style.setProperty("--wb-h", $(".workbar-wrap").offsetHeight + "px");   // now its text is in
 }
@@ -188,16 +195,17 @@ function renderRunRoom() {
   if (main) {
     const owner = ownerOf(main.kind), f = jobProgress(main), left = main.total_left ?? main.eta, line = jobLine(main, false);
     now = `<div class="rn-now" data-owner="${owner}"><div class="who">${MOD_NAME[owner]} · ${esc(JOB_KIND[main.kind] || main.kind)}</div>
-      <div class="rn-pl"><span><b>${esc(jobName(main))}</b>${line ? ` · ${esc(line)}` : ""}</span>${left != null && !main.pausing ? `<span class="meta">${esc(leftText(left))}</span>` : ""}</div>
+      <div class="rn-pl"><span><button class="rn-title" type="button" data-jsheet="${esc(main.id)}"><b>${esc(jobName(main))}</b></button>${line ? ` · ${esc(line)}` : ""}</span>${left != null && !main.pausing ? `<span class="meta">${esc(leftText(left))}</span>` : ""}</div>
       ${f != null ? `<div class="bar"><i style="width:${Math.round(f * 100)}%"></i></div>` : ""}
       <div class="row">${PAUSABLE_KINDS.has(main.kind) ? `<button class="btn" type="button" data-rn-pause>Pause</button>`
         : W.cancelAsk === main.id ? `<button class="btn confirm" type="button" data-jcancel="${esc(main.id)}">Cancel it?</button>` : `<button class="btn" type="button" data-jcancel="${esc(main.id)}">Cancel</button>`}
         <button class="linkbtn" type="button" data-goto="${owner}">Open in ${MOD_NAME[owner]}</button>
+        <button class="linkbtn" type="button" data-jsheet="${esc(main.id)}">Steps ›</button>
         <span class="meta mono" data-deep>job ${esc(main.id)} · started ${hhmm(main.created)}</span></div></div>` +
       (rest.length ? `<div class="rn-list">${rest.map(j => {
         const o = ownerOf(j.kind);
         return `<div class="rn-li"><span><b>${esc(jobName(j))}</b>${facts([MOD_NAME[o], ...(jobLine(j) || JOB_KIND[j.kind] || j.kind).split(" · ").map(t => ({ t: upFirst(t), muted: true }))])}</span>
-          <span class="acts"><button class="linkbtn" type="button" data-goto="${o}">Open</button></span></div>`; }).join("")}</div>` : "");
+          <span class="acts"><button class="linkbtn" type="button" data-jsheet="${esc(j.id)}">Steps ›</button><button class="linkbtn" type="button" data-goto="${o}">Open</button></span></div>`; }).join("")}</div>` : "");
   } else if (work.held) {
     const res = (work.resume || []).map(r => typeof r === "string" ? { label: r } : r);   // {id, kind, label, held_at, queue_as}
     // held work is NOT running: no bar, no running look, a plain "not running" label, and what to do with it

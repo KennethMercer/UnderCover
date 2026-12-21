@@ -43,6 +43,11 @@ p { margin: 0 0 12px; max-width: 68ch; }
 .lead { font-size: 19px; color: var(--fg); max-width: 56ch; }
 .meta { color: var(--muted); font-size: 14px; }
 .note { color: var(--fg); background: var(--panel-2); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 0 8px 8px 0; font-size: 15px; }
+.unsigned { margin: 14px 0 12px; max-width: 640px; display: grid; gap: 10px; }
+.unsigned[hidden] { display: none; }
+.unsigned figcaption { color: var(--muted); font-size: 14px; max-width: 68ch; }
+.unsigned figcaption b { color: var(--fg); font-weight: 600; }
+.unsigned img { display: block; width: 100%; height: auto; border-radius: 12px; }
 
 .parts { list-style: none; margin: 26px 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .parts li { background: var(--panel); border-radius: 12px; padding: 14px 16px 14px 18px; border-left: 3px solid var(--c); display: grid; gap: 2px; align-content: start; }
@@ -93,4 +98,91 @@ footer p { border-top: 1px solid var(--line); padding-top: 26px; max-width: none
   .top, main, footer { padding-inline: 16px; }
   .mark { width: 220px; }
   .go .btn { flex: 1 1 100%; justify-content: center; }
+}
+
+/* UnderCover Remote's shell (remote.js): the PCs, a link from a PC, and a PC's own page under a thin bar */
+button.btn { border: 0; cursor: pointer; font: 600 16px var(--display); }
+.app { padding: 28px 0 12px; display: grid; gap: 22px; }
+.app[hidden] { display: none; }   /* (the grid above would show a hidden #app: its rule and gap off-site) */
+.app:not([hidden]) ~ .hero { border-top: 1px solid var(--line); padding-top: 44px; }   /* (no PCs: the install offer, under a rule) */
+.app h2 { margin: 0 0 10px; }
+.app p:last-child { margin-bottom: 0; }
+.small { color: var(--muted); font-size: 14.5px; }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.offsite { margin-top: 24px; }
+
+/* signed out, and a link from a PC: one card each (a link holder sees only the link: Continue signs in) */
+#signed-out, .linking { background: var(--panel); border-radius: 14px; padding: 22px 24px; max-width: 680px; }
+.linking { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.linking #linking-what { font-size: 18px; color: var(--fg); }
+#linking:not([hidden]) ~ #signed-out { display: none; }
+#signed-out .go, .linking .go { margin-bottom: 0; }
+
+/* your PCs: a row each, the name first, Open on the right; More folds the per-browser actions away */
+.pcs { list-style: none; padding: 0; margin: 0 0 14px; display: grid; gap: 10px; max-width: 760px; }
+.pc { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name open" "meta open" "more more"; gap: 2px 20px; align-items: center;
+      background: var(--panel); border-radius: 14px; padding: 16px 20px 10px 22px; }
+.pc > b { grid-area: name; font: 700 19px/1.25 var(--display); letter-spacing: -.01em; overflow-wrap: anywhere; }
+.pc-meta { grid-area: meta; color: var(--muted); font-size: 14.5px; }
+.pc > .btn { grid-area: open; padding: 0 26px; }
+.pc-more { grid-area: more; margin-top: 4px; color: var(--muted); font-size: 14.5px; }
+.pc-more summary { cursor: pointer; width: max-content; list-style: none; padding: 6px 0; }
+.pc-more summary::-webkit-details-marker { display: none; }
+.pc-more summary::after { content: "›"; display: inline-block; margin-left: 6px; transition: transform .15s; }
+.pc-more[open] summary::after { transform: rotate(90deg); }
+.pc-more summary:hover { color: var(--fg); }
+.pc-more .btn { min-height: 38px; margin: 4px 8px 8px 0; padding: 0 14px; font-size: 14.5px; background: none; box-shadow: inset 0 0 0 1px var(--line); }
+.pc-more .btn:hover { background: var(--panel-2); }
+#no-pcs { max-width: 680px; border-left: 3px solid var(--accent); }
+.account { margin: 0; }
+body.has-pcs .hero { display: none; }
+
+/* inside a PC: the PC's page fills the window under one thin bar */
+body.in-pc { overflow: hidden; }
+body.in-pc > header, body.in-pc > main, body.in-pc > footer { display: none; }
+.pc-view { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--base); }
+.pc-view[hidden] { display: none; }
+.pc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; padding: 0 10px; min-height: 44px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 14.5px; }
+#pc-back { min-height: 44px; padding: 0 10px; margin-left: -8px; background: none; color: var(--muted); font: 500 14.5px var(--body); }
+#pc-back:hover { color: var(--fg); }
+#pc-name { font: 600 15px var(--display); min-width: 0; max-width: 40%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-bar .btn { min-height: 32px; padding: 0 14px; font-size: 14.5px; }
+.btn[hidden] { display: none; }
+.pc-state { color: var(--muted); margin-right: auto; display: inline-flex; align-items: baseline; gap: 8px; padding-block: 6px; }
+.pc-state::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); align-self: center; }
+.pc-bar[data-state="busy"] .pc-state::before { background: var(--accent); animation: pc-wait 1.2s ease-in-out infinite; }
+.pc-bar[data-state="open"] .pc-state::before { background: #7fae7a; }
+.pc-bar[data-state="ended"] .pc-state { color: var(--fg); min-width: 0; flex: 1 1 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.pc-bar[data-state="ended"] .pc-state::before { display: inline-block; margin-right: 8px; vertical-align: 1px; }
+.pc-bar[data-state="ended"] #pc-retry { display: none; }   /* (the panel below has it) */
+.pc-bar[data-state="ended"] .pc-state::before { background: #c0705f; }
+@keyframes pc-wait { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .pc-bar[data-state="busy"] .pc-state::before { animation: none; } }
+.pc-link { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; font-size: 14.5px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-bottom: 1px solid var(--line); }
+.pc-link > span { margin-right: auto; }
+.pc-link[hidden] { display: none; }
+.pc-link .btn { min-height: 32px; padding: 0 14px; font-size: 14.5px; }
+#pc-link-go { background: var(--accent); color: var(--accent-ink); }
+.pc-frame { flex: 1; min-height: 0; }
+/* ended: the reason in full, in the middle of the screen, with what to do */
+.pc-gone { display: none; flex: 1; place-content: center; justify-items: start; gap: 6px; padding: 24px; max-width: 560px; margin: 0 auto; }
+.pc-bar[data-state="ended"] ~ .pc-gone { display: grid; }
+.pc-bar[data-state="ended"] ~ .pc-frame { display: none; }
+.pc-gone h2 { margin: 0; font-size: 26px; }
+.pc-gone p { margin: 0; color: var(--muted); font-size: 17px; }
+.pc-gone .go { margin: 14px 0 0; }
+.pc-page { display: block; width: 100%; height: 100%; border: 0; background: var(--base); }
+
+@media (max-width: 560px) {
+  #signed-out, .linking { padding: 18px 18px; }
+  .pc { grid-template-areas: "name open" "meta meta" "more more"; padding: 14px 16px 8px 18px; gap: 2px 12px; }
+  .pc > .btn { padding: 0 20px; }
+  .pc-more summary { padding: 12px 0; }
+  .pc-more .btn { min-height: 44px; }
+  .pc-bar { gap: 0 10px; }
+  .pc-link .btn { min-height: 40px; padding: 0 18px; }
+  .pc-gone h2 { font-size: 22px; }
+  .pc-gone { width: 100%; grid-template-columns: minmax(0, 1fr); justify-items: stretch; place-content: center stretch; }   /* (full width: no shrinking to the text) */
+  .pc-gone .go .btn { flex: 1 1 100%; justify-content: center; }
 }

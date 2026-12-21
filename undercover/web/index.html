@@ -162,7 +162,7 @@
     <div id="os-running" hidden>
       <div class="plan">
         <div class="pstep" data-s="song"><span class="k">1 · Song</span><b></b><small></small><div class="bar"><i></i></div></div>
-        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><div class="bar"><i></i></div></div>
+        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><button class="linkbtn os-steps" type="button" hidden>Steps ›</button><div class="bar"><i></i></div></div>
         <div class="pstep" data-s="cover"><span class="k">3 · Cover</span><b></b><small></small><div class="bar"><i></i></div></div>
       </div>
       <p class="meta" id="os-foot"></p>
@@ -216,7 +216,7 @@
             <div class="seg" id="fm-duet-way" role="group" aria-labelledby="fm-duet-way-l">
               <button type="button" data-v="turns">Take turns</button>
               <button type="button" data-v="lines" hidden>Line by line</button>
-              <!-- "I'll choose" (Deep Cover: draw the split on the song) comes back with its editor, after 1.2 -->
+              <!-- "I'll choose" lives on a made cover: Shape it's bands (Deep Cover, shape.js shBands) -->
             </div>
             <p class="meta" id="fm-duet-note"></p>
             <div class="strip" id="fm-duet-strip" aria-hidden="true" hidden></div>
@@ -784,6 +784,26 @@
           <button class="switch" id="set-away-private" type="button" role="switch" aria-checked="false" aria-label="Private: my phone runs Tailscale"></button></div>
         <p class="meta phone-foot"><button class="linkbtn" id="phone-off" type="button">Turn off the phone link</button><span id="phone-all-wrap" hidden> · <button class="linkbtn" id="phone-all" type="button">Remove all phones</button></span><span data-deep> · <button class="linkbtn" id="away-forget" type="button">Forget this PC's Tailscale sign-in</button></span></p>
       </div>
+      <!-- UnderCover Remote (app/remote_api.state): this PC from any browser, through the host's relay, sealed end to
+           end. Hidden until a release offers it (core/remote.OFFERED) -->
+      <div class="setting" id="set-remote-row" hidden data-pc data-find="remote, discord, anywhere, browser, away, outside, friends, share, relay, link"><span><b>UnderCover Remote</b><small id="set-remote-say">Use this PC from any browser, anywhere: log in with Discord. Sealed end to end, so the site in the middle carries it and can't read it.</small></span>
+        <button class="btn" id="remote-link" type="button">Link to Discord</button><button class="btn" id="remote-on" type="button" hidden>Turn on</button></div>
+      <div class="phone-box" id="remote-box" hidden data-pc data-find-with="set-remote-row">
+        <p class="meta" id="remote-status" hidden></p>
+        <div class="phone-pairing" id="remote-linking" hidden>
+          <div class="phone-qr" id="remote-qr"></div>
+          <p id="remote-how"></p>
+          <div class="row"><a class="btn" id="remote-open" target="_blank" rel="noopener noreferrer">Open it in this browser</a></div>
+          <p class="meta" id="remote-left"></p>
+        </div>
+        <p class="meta" id="remote-out" hidden><span id="remote-out-left"></span> · <button class="linkbtn" id="remote-again" type="button">Make a new one</button></p>
+        <div class="rn-list" id="remote-people"></div>
+        <div class="row" id="remote-add-row" hidden><button class="btn" id="remote-add" type="button">Add a device</button></div>
+        <div class="setting" id="remote-rights-row" hidden data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
+          <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
+        <div class="rn-list" id="remote-notices"></div>
+        <p class="meta phone-foot"><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
+      </div>
       <div class="setting" data-phone data-find="away from home, away, remote, outside, mobile, android, iphone, tailscale, phone link, qr, pair, connect, link"><span><b>Your phone</b><small id="set-phone-me">This phone is connected. Phones are added and removed on the PC.</small></span></div>
     </div>
     </div>
@@ -888,6 +908,22 @@
   <div class="glance" id="qd-glance"></div>
   <button class="btn" type="button" id="qd-open">Open in SafeHouse</button>
 </aside>
+<!-- drill into a running job (jobsheet.js): its steps, what the time is made of; Deep Cover: the engine and the log -->
+<div class="scrim" id="jd-scrim" hidden></div>
+<aside class="drawer jd" id="jd" hidden role="dialog" aria-modal="true" aria-labelledby="jd-h">
+  <span class="grab" aria-hidden="true"></span>
+  <div class="jd-head"><div data-jd id="jd-head"></div><button class="linkbtn" id="jd-close" type="button">Close</button></div>
+  <div class="jmix" data-jd id="jd-mix" aria-label="What the time left is made of"></div>
+  <ol class="jparts" data-jd id="jd-steps"></ol>
+  <div data-jd id="jd-acts"></div>
+  <section class="jd-deep" data-deep>
+    <h3><svg class="ico" aria-hidden="true"><use href="#g-deep"/></svg>Engine</h3>
+    <div data-jd id="jd-engine"></div>
+    <h3>Log</h3>
+    <pre class="jtail" data-jd id="jd-log" tabindex="0" aria-label="The job's log, newest first"></pre>
+    <div class="jd-acts"><button class="linkbtn" type="button" id="jd-copy">Copy the log</button></div>
+  </section>
+</aside>
 
 <script src="/static/app.js"></script>
 <script src="/static/jobs.js"></script>
@@ -903,6 +939,7 @@
 <script src="/static/aside.js"></script>
 <script src="/static/themes.js"></script>
 <script src="/static/work.js"></script>
+<script src="/static/jobsheet.js"></script>
 <script src="/static/lowprofile.js"></script>
 <script src="/static/firstrun.js"></script>
 <script src="/static/doubleagent.js"></script>

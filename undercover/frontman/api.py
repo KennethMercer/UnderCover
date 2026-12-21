@@ -39,6 +39,8 @@ from .pipeline import ENGINE, cancel_presep as _cancel_presep, history_items
 from .songs import register_song, song_meta
 
 UCFG = CONFIG["ui"]
+COVER_STEPS = {"separating": "Separate the voice from the music", "converting": "Sing it in the new voice",
+               "mixing": "Mix the cover"}   # a cover's steps on the job sheet, in order
 
 
 def handle(h, method: str, p: str) -> bool:
@@ -64,9 +66,10 @@ def handle(h, method: str, p: str) -> bool:
             item = get(m.group(1))
             doc = edits.load(item["id"])
             if doc:   # keep_as: the name a Keep would give it now (edits.keep_name), so the page's sheet says the name it gets
+                pk = edits.peaks_of(item, doc) if doc["duet"] else []   # (the bands' waveform, made once)
                 res = edits.result_of(doc["cover"])
                 keep_as = edits.keep_name(item, (res or Path(item["output"])).suffix.lstrip(".") or "wav")[1]
-            h._json({**edits.view(doc), "result": file_url(res), "keep_as": keep_as} if doc else {"none": True})
+            h._json({**edits.view(doc, pk), "result": file_url(res), "keep_as": keep_as} if doc else {"none": True})
         elif m := re.fullmatch(r"/api/songs/([0-9a-f]{16})/key", p):
             from .pipeline import song_key
             h._json(song_key(path("uploads_dir") / song_meta(m.group(1))["file"]))
@@ -189,15 +192,19 @@ def _start_cover(h, body: dict):
         est = estimate(song, opts)
         clock = Countdown(est)
         t0 = time.perf_counter()
+        job.plan_steps([{"key": k, "label": COVER_STEPS[k], "est_s": est.get(k)} for k in COVER_STEPS])   # (the job sheet)
 
         def progress(stage, frac, msg):
             if job.cancel:
                 raise Cancelled()
             if stage == "done":
                 return
+            if stage in COVER_STEPS:
+                job.step(stage)
             left = clock.left(stage, frac)
             job.push(stage=stage, frac=round(frac, 3), message=msg, elapsed=round(time.perf_counter() - t0, 1),
-                     **({"stage_left": left[0], "total_left": left[1]} if left else {}))
+                     **({"stage_left": left[0], "total_left": left[1]} if left else {}),
+                     **({"step_frac": round(frac, 3)} if stage in COVER_STEPS else {}))
 
         job.push(stage="queued", frac=0, message="Starting", estimate=est, elapsed=0)
         res = ENGINE.make_cover(song, opts, progress=progress, title=meta["title"])

@@ -40,8 +40,9 @@ from urllib.parse import urlsplit
 
 from . import config, fsutil
 
-CATCAVE = {"name": "catcave", "site": "https://undercover.catcave.gg", "relay": "https://undercover.catcave.gg/relay",
+HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay",
            "keys": {"uc-enrol-2026-12-20": "NcneXesYaUv-2FkFD8jNdr1pRBr_inhjHCi7imMpYcs"}}
+RETIRED = ("https://undercover.catcave.gg",)   # the default host's earlier address, before the site's own domain
 LINK_S = 600            # a Link code
 DEVICE_CODE_S = 600     # an Add a device code
 MAX_DEVICES = 5         # per person
@@ -102,6 +103,18 @@ def clean_name(name, fallback: str = "") -> str:
 
 
 # ------------------------------------------------------------------------------------------------ the file
+OFFERED = False   # Remote's card and Link are hidden until the site and the relay are live. Flip it only with its
+#                   check (u_remote_card). A PC that is linked already keeps its card; a test copy always has it (it
+#                   only ever reaches a relay on its own machine).
+NOT_OFFERED_WHY = "UnderCover Remote isn't part of this release yet."
+
+
+def offered() -> bool:
+    if OFFERED or _test_mode() or linked():
+        return True
+    return _UNREADABLE[0] is not None   # (a record that can't be read may be a linked PC's: its card says why Remote is off)
+
+
 def pc_name() -> str:
     """What this PC is called on a visitor's screen: said only to a device that is let in (HELLO)."""
     import socket
@@ -129,7 +142,7 @@ def _file_key(f: Path):
 
 
 def _blank() -> dict:
-    return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(CATCAVE)), "pcid": None,
+    return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(HOME)), "pcid": None,
             "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None}
 
 
@@ -169,6 +182,11 @@ def _clean_state(data: dict) -> dict:
         st["profile"] = clean_profile(data.get("profile"))
     except RemoteError:
         pass   # (the default host)
+    # The default host (or its earlier address) is the app's to describe: its relay and signing keys come from this
+    # version, never from the stored copy, so a moved site or a new signing key reaches every PC on its next start
+    # (the maintainers' notes, CounterIntelligence, CI-111). Only a host the owner chose keeps what was stored.
+    if st["profile"]["site"] in RETIRED or st["profile"]["site"] == HOME["site"]:
+        st["profile"] = json.loads(json.dumps(HOME))
     if (isinstance(data.get("pcid"), str) and _PCID.fullmatch(data["pcid"]) and isinstance(data.get("secret"), str)
             and re.fullmatch(r"[0-9a-f]{32}", data["secret"]) and isinstance(data.get("key"), str)):
         try:
