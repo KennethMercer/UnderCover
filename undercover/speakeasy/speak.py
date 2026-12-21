@@ -7,6 +7,7 @@ Results live in output/speech/: <name>.wav (+ .mp3) and <id>.json describing it 
 SafeHouse lists, renames and deletes them through this file. A speech job is short GPU work like a cover: never paused.
 """
 import json
+import os
 import queue
 import re
 import shutil
@@ -602,6 +603,7 @@ def _save(y: np.ndarray, sr: int, text: str, p: dict, seconds: dict, job_id: str
     if by:
         meta["by"] = by
     with LOCK:
+        _claim(sid, meta)   # (its names were free: a description that still names one lost that file)
         fsutil.write_text(d / f"{sid}.json", json.dumps(meta, indent=1))
         try:
             roll_off(sid)   # the recent tray: the latest 15 stay (core/tray.py); never lets a failure here fail the speech
@@ -682,17 +684,50 @@ def _item(m: dict) -> dict:
 
 
 def _meta(sid: str) -> tuple[Path, dict]:
+    """A speech found by its id: its description's file and what it says. One whose audio is another speech's now
+    (`lost`, or the earlier of two that name one file) is not there any more."""
     if not re.fullmatch(r"[0-9a-f]{10}", sid or ""):
         raise LookupError("That speech isn't there any more.")
     f = speech_dir() / f"{sid}.json"
     try:
-        return f, json.loads(f.read_text(encoding="utf-8"))
+        m = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise LookupError("That speech isn't there any more.")
+    if isinstance(m, dict) and (m.get("lost") or (isinstance(m.get("file"), str) and m["file"] and (speech_dir() / m["file"]).is_file()
+                                                  and sid not in {x["id"] for x in _finished()})):
+        raise LookupError("That speech isn't there any more.")
+    return f, m
+
+
+def _claim(sid: str, meta: dict):
+    """The file names in `meta` have just been given to the speech sid (a new speech's free name, a rename to a free
+    name, a speech back from the trash). Another description that names its audio had lost it, or the name wasn't
+    free: its claim ends here, for good (`lost`). One that names only its mp3 loses just that name."""
+    audio, mp3 = (os.path.normcase(n) if isinstance(n, str) and n else None for n in (meta.get("file"), meta.get("mp3")))
+    mine = {n for n in (audio, mp3) if n}
+    for f in speech_dir().glob("*.json"):
+        if f.stem == sid:
+            continue
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(m, dict) or m.get("lost"):
+            continue
+        theirs = {k: os.path.normcase(m[k]) for k in ("file", "mp3") if isinstance(m.get(k), str) and m[k]}
+        if theirs.get("file") in mine:
+            m["lost"] = True
+        elif theirs.get("mp3") in mine:
+            m["mp3"] = None
+        else:
+            continue
+        fsutil.write_text(f, json.dumps(m, indent=1))
 
 
 def _finished() -> list[dict]:
-    """The stored descriptions of every finished speech (its file is there), oldest first."""
+    """The stored descriptions of every finished speech (its file is there), oldest first. One file, one speech: a
+    description whose own audio went and whose file name a later speech has since been given is not a finished
+    speech any more (the audio there is the later one's)."""
     out = []
     for f in speech_dir().glob("*.json"):
         try:
@@ -702,7 +737,21 @@ def _finished() -> list[dict]:
         if isinstance(m, dict) and re.fullmatch(r"[0-9a-f]{10}", m.get("id") or "") and (speech_dir() / m.get("file", "")).exists():
             out.append((m.get("created") or "", m.get("finished") or 0.0, m))
     out.sort(key=lambda x: x[:2])   # when it finished; `finished` breaks ties inside one second
-    return [m for _, _, m in out]
+    metas = [m for _, _, m in out]
+    metas = [m for m in metas if not m.get("lost")]   # (noted when its file's name was given to another: _claim)
+    last = {os.path.normcase(str(m.get("file"))): n for n, m in enumerate(metas)}
+    return [m for n, m in enumerate(metas) if last[os.path.normcase(str(m.get("file")))] == n]
+
+
+def files_for(mark) -> list:
+    """The files of the speech made for the guest with this mark (core/guest.py's index is made from these)."""
+    from ..core import guest
+    d, last = speech_dir(), {}   # (a file is the last speech's that names it, as its audio or as its mp3)
+    for m in _finished():
+        for n in (m.get("file"), m.get("mp3")):
+            if isinstance(n, str) and n and Path(n).name == n:
+                last[os.path.normcase(n)] = (m, d / n)
+    return [f for m, f in last.values() if guest.may(m, mark)]
 
 
 def list_speech(everything: bool = True) -> list[dict]:
@@ -815,7 +864,18 @@ def _trash_check(record: dict, parts: list) -> dict:
     return {"id": sid}
 
 
-trash.KINDS["speech"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None, "lock": LOCK}
+def _trash_back(record: dict, places: list):
+    """Its files are back at their names: nothing else names them now."""
+    with LOCK:
+        try:
+            m = json.loads((speech_dir() / f"{record['id']}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(m, dict):
+            _claim(record["id"], m)
+
+
+trash.KINDS["speech"] = {"check": _trash_check, "free": lambda record: None, "back": _trash_back, "lock": LOCK}
 
 
 def rename_speech(sid: str, name: str) -> dict:
@@ -844,6 +904,7 @@ def rename_speech(sid: str, name: str) -> dict:
                 except OSError:   # can't go back either: the record follows the file, so the speech still lists
                     m[k], stuck = new.name, True
             if stuck:
+                _claim(sid, m)
                 fsutil.write_text(f, json.dumps(m, indent=1))
             if isinstance(e, PermissionError):
                 raise SpeakError(f"\"{held.name}\" is open somewhere (a download or a player?), so the speech "
@@ -854,6 +915,7 @@ def rename_speech(sid: str, name: str) -> dict:
         if m.get("mp3"):
             m["mp3"] = name + ".mp3"
         m["title"] = name
+        _claim(sid, m)   # (the names were free: a description that still names one lost that file)
         fsutil.write_text(f, json.dumps(m, indent=1))
         return _item(m)
 

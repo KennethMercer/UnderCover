@@ -313,6 +313,19 @@ anything moves, under the list's lock, `tray.refusal` asks that the new thing's 
 for and is the owner's or a current person's (`core.remote.current_marks`); a refusal removes nothing and logs ids
 only. A removed guest's things keep their mark and are never rolled off again.
 
+What a guest may reach (`core/guest.py`; nothing asks yet, the gate does in its own part): a cover, a speech or a
+job whose mark is theirs to the letter (`may`, `visible`), a song they hold (`holds`), and nothing else, the owner's
+and another guest's alike. A guest never names a path: `/files/` resolves the path it would open and asks whether
+that real path is in the index of the guest's own files (`app/guest_api.files`, made when asked from
+`history.files_for`, `speak.files_for` and `songs.files_for`; a path counts only inside UnderCover's folders and
+outside every trash, by `core.trash.place`). So a dressed-up name or a link opens a file of theirs or nothing.
+One path, one thing, in every list, decided when the path is given: a new cover or speech takes a free name, a
+rename moves to a free name, a thing comes back from the trash to its own. Under the store's lock, any other line or
+description that still names that path had lost its file, and its claim ends there (`lost`, set by `_claim` in
+`frontman/history.py` and `speakeasy/speak.py`). A lost one is not finished (`history.finished`, `speak._finished`):
+it is in no list, no tray and no index, and found by its id it isn't there any more (`history._standing`,
+`speak._meta`). Two from before that note that name one file: the later has it.
+
 ### Jobs
 
 `core.jobs.Job(kind, title=None)` with SSE events at `/api/jobs/<id>/events`. `GET /api/jobs` lists jobs running or
