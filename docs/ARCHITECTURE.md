@@ -1012,7 +1012,10 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   folder or file from outside UnderCover (storage moves, the vault's folder and restore, importing a theme file),
   opening a window on the PC, Doctor fixes, the phone link and pairing, the yt-dlp update, and Link, Unlink, Remote
   on or off, or switching full rights back on. A route that isn't in the table is `never`. Until sharing is built,
-  only the owner's devices come in. A device is looked up again on every request and between a stream's events, so
+  only the owner's devices come in. The table's sixth column is ready for it: per route, what a person the owner
+  invited would need (`all`: every guest; `make`: one who may make covers and speech; nothing: never a guest's,
+  which is every route that isn't `yes` and every new row until someone decides otherwise). A row holds one route,
+  or routes with the same answer for a guest; the gate doesn't read the column yet. A device is looked up again on every request and between a stream's events, so
   Remove ends what it was doing. Host, Origin, cookies and addresses are not read at all, and the checks for the PC's
   own page refuse if a remote request ever reaches one. Only a few response headers pass (never Set-Cookie: Remote
   has no cookies), and a job feed's keep-alive comments are dropped.
