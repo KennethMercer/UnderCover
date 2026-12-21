@@ -67,6 +67,7 @@ GUESTS_SESSIONS = 6            # all guests' pages together, of SESSIONS; and th
 GUEST_DAY = 1000               # what the relay takes from this PC's day because of one guest (the relay's day: UTC),
 GUESTS_DAY = 4000              # and because of all guests together: half of what it carries for a PC, the rest the owner's
 LET_IN = 8                     # what the relay takes for a page this PC lets in (remote/worker/config.js CLIENT_COST)
+ENDED_KEPT = 256               # guests' pages ended here whose numbers are remembered, newest first to stay (Link._ended)
 GUEST_QUEUE = 1 << 20          # sealed bytes of one guest's waiting for the connection, past it their body waits,
 GUESTS_QUEUE = 2 << 20         # and of all guests' together: the most an answer of the owner's is ever queued behind
 FULL = "This PC is full. Try again in a moment."
@@ -537,7 +538,10 @@ class Link:
         self._waiting = 0                  # sealed bytes queued or on their way into the connection (room())
         self._waiting_g: dict = {}         # ... of those, each guest's
         self._day_lock = threading.Lock()
-        self._day: tuple = ("", {})        # the relay's day, and the messages sent in it for each guest
+        self._day: tuple = ("", {})        # the relay's day, and what it took in it because of each guest (_charge)
+        self._ended: dict = {}             # a guest's let-in page ended here: its number -> the guest, until the relay
+        #                                    opens or closes that number or the connection ends. Until the relay has our
+        #                                    drop note it still passes on, and takes one for, what that page sends
         self._polls = 0                    # tries since a Link code went out
         self._sites = ("", 0.0)            # the relay whose site list was asked for, and when it may be asked again
         self._poll_t0 = time.monotonic()   # ... and when it did
@@ -793,7 +797,14 @@ class Link:
         if tell:
             self._note({"t": "drop", "s": session.n})
             if session.vouched:   # (a page never let in is paid for by the visitor's own share at the relay, not this PC's)
-                self._charge(session.guest)
+                g = session.guest
+                if g is not None:
+                    with self._day_lock:
+                        self._ended.pop(session.n, None)
+                        self._ended[session.n] = g
+                        while len(self._ended) > ENDED_KEPT:
+                            self._ended.pop(next(iter(self._ended)))
+                self._charge(g)
 
     # ---- the connection
     def _set(self, state: str, text: str = "", until: float | None = None):
@@ -968,6 +979,8 @@ class Link:
                 self._queue.clear()
                 self._queued, self._due, self._waiting = 0, None, 0
                 self._waiting_g.clear()
+            with self._day_lock:
+                self._ended.clear()
                 self._cv.notify_all()
             ws.close()
 
@@ -1003,6 +1016,9 @@ class Link:
         if not isinstance(note, dict) or type(note.get("s")) is not int or not 0 < note["s"] < 2**32:
             return
         n, old = note["s"], self._sessions.get(note["s"])
+        if note.get("t") in ("close", "open"):   # (the relay has done with that number, or gives it out anew)
+            with self._day_lock:
+                self._ended.pop(n, None)
         if note.get("t") == "close":
             if old is not None:
                 old.close(tell=False)
@@ -1023,6 +1039,10 @@ class Link:
         s = self._sessions.get(n)
         if s is not None and s.vouched:   # (one relay message from a let-in page, whatever is in it: the relay took one for it)
             self._charge(s.guest)
+        elif s is None:   # a guest's page ended here a moment ago: the relay took one for this too. Counted, and nothing is fed
+            with self._day_lock:
+                g = self._ended.get(n)
+            return self._charge(g)
         for m in msgs:
             s = self._sessions.get(n)
             if s is None:

@@ -22112,6 +22112,7 @@ def u_remote_shares():
         link._queue.clear()
         link._waiting, link._queued, link._day = 0, 0, ("", {})
         link._waiting_g.clear()
+        link._ended.clear()
     try:
         assert sess(OWNER).guest is None and sess(ROBIN).guest == ROBIN and L.Session(link, 99, None).guest is None
         assert (L.GUEST_SESSIONS, L.GUESTS_SESSIONS, L.SESSIONS) == (2, 6, 8) and L.GUESTS_DAY * 2 <= 8000 and L.GUEST_DAY < L.GUESTS_DAY and L.GUEST_QUEUE <= L.GUESTS_QUEUE < L.OUT_QUEUE
@@ -22208,8 +22209,9 @@ def u_remote_shares():
         link._relay_data(nothing(robin))
         assert robin.state == other.state == "closed" and spent_told(robin) and spent_told(other), (robin.state, other.state, told(robin), told(other))
         assert link.spent(ROBIN) and not link.spent(DANA) and len(fed) == 33 + 150 and dana.state == own.state == "open"
-        link._relay_data(nothing(robin))   # (its page is gone: nothing is fed, nothing more is counted)
-        assert len(fed) == 33 + 150
+        was = link._day[1][ROBIN]
+        link._relay_data(nothing(robin))   # its page is gone here, and the relay doesn't know yet: nothing is fed, and it is still counted
+        assert len(fed) == 33 + 150 and link._day[1][ROBIN] == was + 1 and link._ended.get(robin.n) == ROBIN and link._ended.get(other.n) == ROBIN, link._ended
         # and each place that sends for a guest asks for itself: an answer on its way, a request, a new page
         try:
             link.room(L.Stream(other, 8, 0))
@@ -22246,6 +22248,44 @@ def u_remote_shares():
             assert let_in <= L.GUEST_DAY, "a guest came in without end"
         assert said.fullmatch(why) and 2 < let_in < L.GUEST_DAY // L.LET_IN and link._day[1] == {ROBIN: L.LET_IN * let_in + (let_in - 2)}, (let_in, link._day)
         assert L.GUEST_DAY - L.LET_IN <= link._day[1][ROBIN] < L.GUEST_DAY and come(DANA)[1] == "" and come(OWNER)[1] == ""
+        # a page the PC ends is forgotten here at once, and the relay goes on passing what it sends until our note arrives:
+        # that is counted too, so ending one's own page with a frame that can't be read and sending a burst behind it buys nothing
+        fresh()
+        page, mine = come(ROBIN)[0], come(OWNER)[0]
+        page.transport = mine.transport = None   # (nothing sealed can be opened: the frame ends the page, as any fault in one does)
+        link._relay_data(nothing(page))
+        assert page.state == "closed" and page.n not in link._sessions and link._day[1] == {ROBIN: L.LET_IN + 2} and link._ended == {page.n: ROBIN}, (link._day, link._ended)
+        for _ in range(500):
+            link._relay_data(nothing(page))
+        assert link._day[1] == {ROBIN: L.LET_IN + 502}, link._day
+        again = come(ROBIN)[0]
+        for _ in range(L.GUEST_DAY):
+            link._relay_data(nothing(page))
+        assert again.state == "closed" and spent_told(again) and said.fullmatch(come(ROBIN)[1]), "what a page sent after it was ended here wasn't the guest's to pay"
+        link._relay_data(nothing(mine))   # the owner's page ended the same way: not remembered, never counted
+        link._relay_data(nothing(mine))
+        assert mine.state == "closed" and mine.n not in link._ended and set(link._day[1]) == {ROBIN}
+        # remembered until the relay has done with the number or gives it out anew; a page the relay closed is not; the newest stay
+        link._relay_note(json.dumps({"t": "close", "s": page.n}), None, b"")
+        assert page.n not in link._ended
+        link._day = ("", {})
+        a, b_, c = come(DANA)[0], come(DANA)[0], come(SAM)[0]
+        a.close(tell=False)   # (as when the relay said so: it sends nothing more for it)
+        b_.close()
+        assert list(link._ended) == [again.n, b_.n], link._ended
+        from undercover.core import noise
+        link._relay_note(json.dumps({"t": "open", "s": b_.n}), noise.private_key(), b"a prologue")
+        assert b_.n not in link._ended and link._sessions[b_.n].state == "handshake" and not link._sessions[b_.n].vouched
+        kept, L.ENDED_KEPT = L.ENDED_KEPT, 3
+        try:
+            gone = []
+            for _ in range(5):
+                gone.append(come(SAM)[0])
+                gone[-1].close()
+            assert list(link._ended) == [s.n for s in gone[-3:]], (list(link._ended), [s.n for s in gone])
+        finally:
+            L.ENDED_KEPT = kept
+        assert L.ENDED_KEPT == 256
         fresh()
         full = [come(sub)[1] for sub in (ROBIN, ROBIN, DANA, DANA, SAM, SAM)]
         was = dict(link._day[1])

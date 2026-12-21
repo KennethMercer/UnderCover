@@ -365,7 +365,9 @@ the owner is let in while a guest holds a place (the guest's page open longest e
 (`Link.vouch`). The relay's day: the relay takes from this PC's day for everything a let-in page causes, so one
 count per guest (`Link._charge`) holds all of it: a message sent for their page (`_sender`), a message that
 arrives from it whatever is in it (`_relay_data`), `LET_IN` for each page let in (held equal to the relay's
-`CLIENT_COST` by a check) and one for the note that drops it; by the relay's day (UTC), in memory. At 1,000 for a
+`CLIENT_COST` by a check) and one for the note that drops it; by the relay's day (UTC), in memory. A page ended
+here is still the guest's to pay for until the relay has the note: its number is remembered (`Link._ended`) and
+what arrives for it is counted and never fed. At 1,000 for a
 guest or 4,000 for all guests their open pages end then, and nothing more is answered, watched or let in for a
 guest until the day turns (`Link.spent`); the sentence says how long that is. The queue: a guest's bytes
 waiting for the connection have their own share (1 MiB, all guests 2 MiB), and the owner's body waits only for the
