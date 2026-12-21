@@ -5,6 +5,9 @@
 //
 //   GET  /relay/health                     "ok"
 //   GET  /relay/sites                      the sites that may use this relay, signed (a compact JWS, typ uc-sites)
+//
+// Until the host opens it (the variable RELAY_OPEN = "1" in wrangler.jsonc), only those two answer; everything else is
+// 503 {"error":"resting"}. A first deploy can so make its key and publish its list before anyone can connect.
 //   POST /relay/ticket   {token, pcid}     a visitor's login (a Supabase token, in the body) -> {ticket}
 //   POST /relay/ticket   {pcid, secret}    a PC's own secret (in the body) -> {ticket, pass}
 //   POST /relay/ticket   {pcid, pass}      a PC's pass (in the body) -> {ticket}
@@ -133,6 +136,7 @@ export async function handle(request, env) {
   if (tooFast(ip, now) || (env.CONNECT_LIMIT && !(await env.CONNECT_LIMIT.limit({ key: ip })).success)) return reply(429, { error: "slow down" });
   try {
     if (path === "/relay/sites" && request.method === "GET") return await sites(env, now);
+    if (env.RELAY_OPEN !== "1") return reply(503, { error: "resting" });
     if (request.method === "POST") return await post(request, env, path, ip, now);
     if (request.method === "GET") return await connect(request, env, path, ip, now);
   } catch (e) {
