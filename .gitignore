@@ -30,3 +30,9 @@ golden/
 
 # The chats' rules: a local copy of D:\UnderCover-dev\CLAUDE.md (the dev repo holds the original).
 /CLAUDE.md
+# The update's own folder (core/update.py): its state, the installers it fetched, the helper's running copy.
+/update/
+# Release signing keys never go in the repository (installer/release_key.py writes them outside both repos).
+*.pem
+# A release signing key, if one were ever made in here by mistake (installer/release_key.py refuses).
+*.uckey

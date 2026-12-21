@@ -35,6 +35,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def urlopen_with(req, redirects: type, timeout: float = 60):
+    """As urlopen, with redirects judged by `redirects` (an HTTPRedirectHandler subclass that raises for one it won't
+    follow): for a fetch that may follow some redirects only (core/update.py: GitHub's own release hosts)."""
+    opener = urllib.request.build_opener(redirects, urllib.request.HTTPSHandler(context=context()))
+    return opener.open(req, timeout=timeout)
+
+
 def urlopen_direct(req, timeout: float = 60):
     """As urlopen, and a redirect is an error: for a request that must be answered by the host it names (one that
     carries a secret, or whose answer is trusted because of who gave it)."""

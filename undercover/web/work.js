@@ -65,8 +65,11 @@ function renderBar() {
   const run = byWait(runningJobs());
   const main = run[0];
   let text = "", state = "";
+  const up = typeof updateStrip === "function" ? updateStrip() : null;   // (update.js: an update's line, the PC's only)
+  const tail = main && typeof updateStripTail === "function" ? updateStripTail() : "";
+  if (main && typeof updateSaid === "function") updateSaid();   // (something started: "Updated to" has had its turn)
   if (main) {
-    text = [jobName(main), jobLine(main)].filter(Boolean).join(" · ");
+    text = [jobName(main), jobLine(main)].filter(Boolean).join(" · ") + tail;
     state = "run";
   } else if (w.held) {
     const res = (w.resume || []).map(r => r.label ?? r);   // entries are {id, kind, label, ...} (stop-now)
@@ -77,35 +80,44 @@ function renderBar() {
     const rw = retryWait(W.last);
     text = `Tonight: ${w.queued} job${w.queued > 1 ? "s" : ""}` + (rw ? `, waiting for YouTube, tries again at ${clockAt(rw)}` : (w.start || w.start_at) ? `, starts at ${clock(w.start || w.start_at)}` : ", starting when the GPU is free");
     state = "armed";
+  } else if (up) {
+    text = up.text;
+    state = "update";
   }
+  $("#wb-up-notes").hidden = state !== "update" || !up.notes;
+  if (state === "update") $("#wb-up-notes").textContent = up.label || "What's new";
+  $("#wb-up-go").hidden = state !== "update" || !up.go;
   bar.hidden = !text;
   document.documentElement.style.setProperty("--wb-h", text ? $(".workbar-wrap").offsetHeight + "px" : "0px");
   if (!text) return;
   bar.dataset.state = state;
-  const owner = main ? ownerOf(main.kind) : "doubleagent";
+  const owner = main ? ownerOf(main.kind) : state === "update" ? "safehouse" : "doubleagent";
   bar.dataset.owner = owner;
   $("#wb-who").innerHTML = `${glyph(owner)}${MOD_NAME[owner]}`;
   $("#wb-text").textContent = text;
   // the strip while Low profile is on (lowprofile.js): the mark and "Working at a low profile" before the time; the short form on a phone, where the line never wraps
-  const low = typeof lowProfileOn === "function" && lowProfileOn() ? `<span class="lp-wbmark">${glyph("lowprofile")}${matchMedia("(max-width: 520px)").matches ? "Low profile" : "Working at a low profile"}</span>${jobLine(main) ? " · " : ""}` : "";
-  // the line opens the job's steps (drill-in, 1.3: a › says so); on a phone the time left leads, the line is cut short there
+  const low = main && typeof lowProfileOn === "function" && lowProfileOn() ? `<span class="lp-wbmark">${glyph("lowprofile")}${matchMedia("(max-width: 520px)").matches ? "Low profile" : "Working at a low profile"}</span>${jobLine(main) ? " · " : ""}` : "";
+  // the line opens the job's steps (drill-in, 1.3: a › says so); on a phone the time left leads, the line is cut short there;
+  // " · then the update" (update.js) ends it when an update waits for the work
   const phone = matchMedia("(max-width: 680px)").matches, mainLeft = main && !main.pausing ? main.total_left ?? main.eta : null;
   const line = main && phone && mainLeft != null && mainLeft >= 5 ? [`${fmtSecs(mainLeft)} left`, jobLine(main, false).replace(/^./, c => c.toLowerCase())].filter(Boolean).join(" · ") : main ? jobLine(main) : "";
-  if (main) $("#wb-text").innerHTML = `<span class="wb-t">${esc(jobName(main))}</span>${low || line ? `<span class="wb-l">${low}${esc(line || "")}</span>` : ""}<span class="wb-go" aria-hidden="true">›</span>`;   // two lines on a phone
+  if (main) $("#wb-text").innerHTML = `<span class="wb-t">${esc(jobName(main))}</span>${low || line || tail ? `<span class="wb-l">${low}${esc((line || "") + tail)}</span>` : ""}<span class="wb-go" aria-hidden="true">›</span>`;   // two lines on a phone
   $("#wb-more").hidden = run.length < 2;
   $("#wb-more").textContent = run.length > 1 ? `+${run.length - 1} more` : "";
   const frac = main ? jobProgress(main) : null;
   $("#wb-bar").hidden = frac == null;
   if (frac != null) $("#wb-bar i").style.width = Math.round(frac * 100) + "%";
   const pausable = run.some(j => PAUSABLE_KINDS.has(j.kind)) || (w.running || []).length > 0;
-  $("#wb-pause").hidden = state === "held" || !pausable;
+  $("#wb-pause").hidden = state === "held" || state === "update" || !pausable;
   $("#wb-resume").hidden = !w.held;
   $("#wb-forget").hidden = !w.held || !(w.resume || []).length;
-  // a running job: the strip opens its steps (jobsheet.js); nothing running: it goes to DoubleAgent as before
+  $("#wb-open").hidden = state === "update";   // (nothing runs: the Running room would be empty)
+  // a running job: the strip opens its steps (jobsheet.js); nothing running: an update ready goes to SafeHouse, else DoubleAgent
+  const goto = state === "update" ? "safehouse" : "doubleagent";
   if (main) { delete $("#wb-main").dataset.goto; $("#wb-main").dataset.jsheet = main.id; }
-  else { $("#wb-main").dataset.goto = "doubleagent"; delete $("#wb-main").dataset.jsheet; }
+  else { $("#wb-main").dataset.goto = goto; delete $("#wb-main").dataset.jsheet; }
   $("#wb-main").title = main ? "Show this job's steps" : "";
-  $("#wb-main").setAttribute("aria-label", main ? `Show the steps of ${jobName(main)}` : `Open ${MOD_NAME.doubleagent}`);   // (a focus stop: the keyboard opens the running job's steps)
+  $("#wb-main").setAttribute("aria-label", main ? `Show the steps of ${jobName(main)}` : `Open ${MOD_NAME[goto]}`);   // (a focus stop: the keyboard opens the running job's steps)
   $("#chip-train").hidden = true;   // the bar says it all
   document.documentElement.style.setProperty("--wb-h", $(".workbar-wrap").offsetHeight + "px");   // now its text is in
 }

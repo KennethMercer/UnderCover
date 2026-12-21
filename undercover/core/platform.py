@@ -9,6 +9,7 @@ Kept light on purpose: the standard library only at the top, so the restart help
 torch, the config or the jobs.
 """
 import os
+import re
 import subprocess
 import sys
 import time
@@ -63,7 +64,12 @@ def _ps(command: str) -> list[str]:
     """A PowerShell command line that never prompts and whose output comes back as UTF-8 (so TEXT reads it right; the
     console's own code page would turn an accented network or adapter name into the wrong letters)."""
     utf8 = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-    return [_powershell(), "-NoProfile", "-NonInteractive", "-Command", utf8 + command]
+    return [*_ps_start(), "-Command", utf8 + command]
+
+
+def _ps_start() -> list[str]:
+    """PowerShell by its full path, never prompting: the one way it's started (a command, or the update's script)."""
+    return [_powershell(), "-NoProfile", "-NonInteractive"]
 
 
 def _ps_values(**values) -> dict:
@@ -92,7 +98,8 @@ def supports(feature: str) -> tuple[bool, str]:
         except ImportError:
             return False, "pystray isn't installed (installer/requirements/common.txt)."
         return True, ""
-    if feature in ("startup", "firewall", "keep_awake", "drives", "gpu_driver", "show_in_folder", "fullscreen", "away"):
+    if feature in ("startup", "firewall", "keep_awake", "drives", "gpu_driver", "show_in_folder", "fullscreen", "away",
+                   "update"):
         return (True, "") if WINDOWS else (False, f"{feature} is Windows-only for now.")
     return False, f"Unknown feature '{feature}'."
 
@@ -449,6 +456,25 @@ def start_detached(cmd: list, cwd=None, log=None) -> subprocess.Popen:
     out = log if log is not None else subprocess.DEVNULL
     return subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                             creationflags=DETACHED, close_fds=True, start_new_session=not WINDOWS)
+
+
+UPDATE_INSTALLER_RX = re.compile(r"UnderCover-Setup-(\d{1,4}\.\d{1,4}\.\d{1,4})\.exe")   # the Windows release's installer
+
+
+def update_installer(version: str) -> str:
+    """The release's installer for this OS, by name (the Windows one for now; a Linux release will have its own)."""
+    return f"UnderCover-Setup-{version}.exe"
+
+
+def start_update_helper(script, **values) -> subprocess.Popen:
+    """The update's helper (installer/update-helper.ps1, core/update.py): Windows PowerShell by its full path with an
+    argument list, the script's own path as the one argument; every other value (paths, the expected hash, the port) as
+    $env:UC_<NAME>, never inside a command. It outlives this process, which quits right after."""
+    if not WINDOWS:
+        raise _not("Updating in place")
+    cmd = [*_ps_start(), "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(script)]
+    return subprocess.Popen(cmd, cwd=str(Path(script).parent), env=_ps_values(**values), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=DETACHED, close_fds=True)
 
 
 def windowless_python() -> str:

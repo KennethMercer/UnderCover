@@ -15126,6 +15126,78 @@ def u_shape_bands():
     return "peaks; " + got.replace(" | ", "; ")
 
 
+@check("the work strip in headless Chrome, the drill-in and the update together: a running job's strip opens its steps (the ›) and ends \" · then the update\" when one waits for the work; with nothing running and an update ready it goes to SafeHouse, with no Running button (skipped when there is no Chrome)")
+def u_strip_update():
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return "no Chrome here: skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const m = $("#wb-main");
+    W.last = null; W.work = {};
+    JF.list = [{ id: "j1", kind: "cover", title: "A cover", message: "Singing", state: "running" }];
+    UP.st = { version: "1.3.0", offer: { version: "9.9.9", notes: "https://x" }, armed: true, can_install: true };
+    renderBar();
+    ok("a running job opens its steps", m.dataset.jsheet === "j1" && !("goto" in m.dataset) && m.getAttribute("aria-label") === "Show the steps of A cover");
+    ok("the line ends: then the update", $("#wb-text").textContent.includes("Singing · then the update") && !!$("#wb-text .wb-go"));
+    ok("the Running button stays", !$("#wb-open").hidden);
+    JF.list = [];
+    UP.st = { version: "1.3.0", offer: { version: "9.9.9", notes: "https://x" }, armed: false, can_install: true };
+    renderBar();
+    ok("nothing running, an update ready: SafeHouse", $("#workbar").dataset.state === "update" && m.dataset.goto === "safehouse" && !("jsheet" in m.dataset));
+    ok("named SafeHouse, no Running button", m.getAttribute("aria-label") === "Open SafeHouse" && $("#wb-open").hidden && $("#wb-text").textContent.includes("9.9.9 is ready"));
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace("</body>", '<script src="/selftest.js"></script><img src="/hold" alt=""></body>', 1)
+    assert "/selftest.js" in page and 'src="/static/update.js' in page
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return got.replace(" | ", "; ")
+
+
 @check("the edit list's page in headless Chrome: Hear it takes the page's volume and mute, one player at a time with the voice line and the cover (both ways), the price probes drawn as the gate's sentences and a late answer dropped (skipped when there is no Chrome)")
 def u_shape_page():
     """index.html on the static server with a test script after shape.js: it stubs the API, stages a list, presses the page's own
@@ -17263,6 +17335,8 @@ PHONE_SAMPLES = [
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
     ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"), ("POST", "/api/remote/name"),
     ("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty"),
+    ("GET", "/api/update"), ("POST", "/api/update/check"), ("POST", "/api/update/settings"), ("POST", "/api/update/install"),
+    ("POST", "/api/update/cancel"),
 ]
 
 
@@ -19607,6 +19681,185 @@ def u_body_close():
                 twice += [f"{f.name}:{node.name}.{n}" for n in set(names) if names.count(n) > 1]
     assert not twice, f"a method defined twice in one class: {twice}"
     return "an unread body ends the connection; a read one keeps it; a dropped upload during a move says the move; no method twice"
+
+
+@check("updates (1.3): a release file counts only with UnderCover's signature over the context line and its exact bytes; no downgrade, nothing older than seen, addresses only this repository's; the installer capped at its signed size and hashed; both hosts asked when the first has nothing new for a week; only an installed copy installs, tests and sandboxes never check; the routes are the PC's; deletes by built names only")
+def u_updater():
+    import base64, io, json, sys, tempfile
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from undercover.core import update as U
+    from undercover.app import phone_api
+    sys.path.insert(0, str(ROOT / "installer"))
+    try:
+        import release_key as RK
+        import sign_release as SR
+    finally:
+        sys.path.remove(str(ROOT / "installer"))
+    assert SR.CONTEXT == U.CONTEXT
+    k, other = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    b64 = lambda key: base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    keys = {"test": b64(k)}
+    tmp = Path(tempfile.mkdtemp(prefix="uc-update-"))
+    exe = tmp / "UnderCover-Setup-9.9.9.exe"
+    exe.write_bytes(b"x" * 1000)
+    data = SR.release_file(exe, "9.9.9")
+    sig = SR.sign(k, data)
+
+    def refused(fn, *a):
+        try:
+            fn(*a)
+        except U.UpdateError:
+            return True
+        return False
+    assert U.verify(data, sig, keys)["version"] == "9.9.9"
+    assert refused(U.verify, data, sig, {"other": b64(other)}), "another key"
+    # two keys pinned (the main one and the spare, kept apart): a release signed by either verifies, whichever is
+    # listed first; a release signed by a key that a later release dropped doesn't
+    both = {"main": b64(other), "spare": b64(k)}
+    assert U.verify(data, sig, both)["version"] == "9.9.9"
+    assert U.verify(data, SR.sign(other, data), both)["version"] == "9.9.9"
+    assert U.verify(data, SR.sign(other, data), dict(reversed(both.items())))["version"] == "9.9.9"
+    assert refused(U.verify, data, SR.sign(other, data), {"spare": b64(k)}), "a dropped key"
+    assert refused(U.verify, data, SR.sign(Ed25519PrivateKey.generate(), data), both), "a third key"
+    assert refused(U.verify, data, sig, {}), "no key pinned"
+    assert refused(U.verify, data.replace(b"9.9.9", b"9.9.8", 1), sig, keys), "a changed byte"
+    assert refused(U.verify, data, base64.b64encode(k.sign(data)), keys), "signed without the context line"
+    assert refused(U.verify, data, b"not base64!", keys)
+    resign = lambda d: (json.dumps(d).encode(), SR.sign(k, json.dumps(d).encode()))
+    d = json.loads(data)
+    for bad in ({**d, "url": "https://example.com/UnderCover-Setup-9.9.9.exe"}, {**d, "url": d["url"].replace("v9.9.9", "v9.9.8")},
+                {**d, "notes": "https://example.com/"}, {**d, "exe": "x.exe"}, {**d, "size": -1}, {**d, "sha256": "AB" * 32},
+                {**d, "app": "Other"}, {**d, "v": 2}, {**d, "version": "9.9"}):
+        assert refused(U.verify, *resign(bad), keys), bad
+    assert U.newer(data, sig, keys, "1.3.0") and U.newer(data, sig, keys, "9.9.9") is None   # no downgrade, no same
+    assert U.newer(data, sig, keys, "1.3.0", seen="10.0.0") is None                         # older than seen: no news
+    assert U.same(data, sig, keys, "9.9.9") and refused(U.same, data, sig, keys, "9.9.8")   # rollback: that version only
+    # the check: the first host, then GitHub when it has nothing new and GitHub wasn't asked for a week, or it failed
+    asked = []
+
+    def host(answers):
+        def get(url, cap, follow):
+            asked.append((url.removesuffix(".sig"), follow))
+            a = answers.get(url.removesuffix(".sig"))
+            if a is None:
+                raise U.UpdateError("unreachable")
+            return a[1] if url.endswith(".sig") else a[0]
+        return get
+    home = tmp / "home"
+    o = U.check(keys, host({U.FIRST_URL: (data, sig), U.LATEST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9)
+    assert o["version"] == "9.9.9" and U.load(home)["seen"] == "9.9.9" and asked[:2] == [(U.FIRST_URL, False)] * 2, asked
+    assert (U.LATEST_URL, True) in asked, asked                                        # (GitHub weekly, whatever the site said)
+    asked.clear()
+    U.check(keys, host({U.FIRST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9 + 3600)
+    assert asked == [(U.FIRST_URL, False)] * 2, asked                                  # (and then not again that week)
+    asked.clear()
+    stale = {**d, "version": "1.3.0", "exe": "UnderCover-Setup-1.3.0.exe",
+             "url": d["url"].replace("9.9.9", "1.3.0"), "notes": d["notes"].replace("9.9.9", "1.3.0")}
+    home2 = tmp / "home2"
+    o = U.check(keys, host({U.FIRST_URL: resign(stale), U.LATEST_URL: (data, sig)}), running="1.3.0", home=home2, now=1e9)
+    assert o and o["version"] == "9.9.9" and (U.LATEST_URL, True) in asked, asked   # an old answer can't hide a new one
+    asked.clear()
+    U.check(keys, host({U.FIRST_URL: resign(stale)}), running="1.3.0", home=home2, now=1e9 + 3600)
+    assert (U.LATEST_URL, True) not in asked                                           # (GitHub asked this week already)
+    newer_there = {**d, "version": "9.9.10", "exe": "UnderCover-Setup-9.9.10.exe",
+                   "url": d["url"].replace("9.9.9", "9.9.10"), "notes": d["notes"].replace("9.9.9", "9.9.10")}
+    o = U.check(keys, host({U.FIRST_URL: (data, sig), U.LATEST_URL: resign(newer_there)}), running="1.3.0", home=home2,
+                now=1e9 + 8 * U.DAY_S)
+    assert o["version"] == "9.9.10", o   # a first host offering an older release still lets GitHub's newer one through, weekly
+    assert U.FIRST_URL == "https://goundercover.app/release.json"
+    # the signing tool checks what it signed with the app's own verify, against the pins, before writing
+    SR.check_pinned(data, sig, "9.9.9", keys)
+    for bad in (lambda: SR.check_pinned(data, sig, "9.9.9", {}), lambda: SR.check_pinned(data, sig, "9.9.8", keys)):
+        try:
+            bad()
+            raise AssertionError("sign_release wrote what the app wouldn't take")
+        except SystemExit:
+            pass
+    o = U.check(keys, host({U.LATEST_URL: (data, sig)}), running="1.3.0", home=tmp / "home3", now=1e9)
+    assert o["version"] == "9.9.9"                                                     # the first host down: GitHub
+    assert refused(U.check, keys, host({}), "1.3.0", tmp / "home4", 1e9)               # nobody answers: said
+    # GitHub's redirects: https to its own hosts only
+    red = U._Redirects()
+    for url in ("http://objects.githubusercontent.com/x", "https://evil.example/x", "https://github.com.evil.example/x"):
+        assert refused(red.redirect_request, None, None, 302, "", {}, url), url
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+    r = U.verify(data, sig, keys)
+    got = U.download(r, home, opener=lambda u: Resp(b"x" * 1000))
+    assert got.name == "UnderCover-Setup-9.9.9.exe" and U.sha256_file(got) == r["sha256"]
+    got.unlink()
+    assert refused(U.download, r, home, lambda u: Resp(b"x" * 1001)), "over the signed size"
+    assert refused(U.download, r, home, lambda u: Resp(b"y" * 1000)), "another file"
+    assert not list(home.glob("UnderCover-Setup-*")), list(home.iterdir())               # nothing left behind
+    # deletes by the names built from a version, inside the folder: nothing else
+    for n in ("UnderCover-Setup-9.9.9.exe", "UnderCover-Setup-9.9.8.exe.part", "pending.json", "keep.exe", "UnderCover-Setup-x.exe"):
+        (home / n).write_bytes(b"1")
+    U.clean(home)
+    assert sorted(x.name for x in home.iterdir()) == ["UnderCover-Setup-x.exe", "keep.exe", "state.json"], list(home.iterdir())
+    # who may: tests and sandboxes never check; a source checkout never installs; the routes are the PC's, never from afar
+    from undercover.core import storage as ST
+    assert not U.may_check(7860, 7860)[0] or (ST.ALLOWED_ROOTS is None and U.RELEASE_KEYS)   # (test mode, no key: never)
+    if not U.RELEASE_KEYS:
+        assert U.check_now(force=True) is None and not U.may_check(7860, 7860)[0]   # (nothing asked without a key)
+    # after an update: the helper's result (with Windows PowerShell's byte-order mark) is read; the installers stay
+    # until the helper has said how it ended, since it may still need the running version's to put it back
+    ah = tmp / "after"
+    ah.mkdir()
+    (ah / "pending.json").write_text(json.dumps({"from": "1.3.0", "to": "9.9.9"}), encoding="utf-8")
+    (ah / "UnderCover-Setup-1.3.0.exe").write_bytes(b"1")
+    got = U.after_start(ah, wait_s=60)
+    assert got and not got["ok"] and (ah / "UnderCover-Setup-1.3.0.exe").exists(), got   # (no result yet: kept)
+    (ah / "result.json").write_bytes(b'\xef\xbb\xbf{"ok":false,"rolled_back":true,"why":"The new version did not start."}')
+    t0 = time.time()
+    while (ah / "UnderCover-Setup-1.3.0.exe").exists() and time.time() - t0 < 15:
+        time.sleep(0.5)
+    assert not (ah / "UnderCover-Setup-1.3.0.exe").exists() and not (ah / "pending.json").exists()
+    (ah / "pending.json").write_text(json.dumps({"from": "1.3.0", "to": "9.9.9"}), encoding="utf-8")
+    (ah / "result.json").write_bytes(b'\xef\xbb\xbf{"ok":false,"rolled_back":true,"why":"The new version did not start."}')
+    got = U.after_start(ah)
+    assert got["rolled_back"] and got["why"] == "The new version did not start." and not (ah / "result.json").exists(), got
+    assert not U.may_check(7862, 7860)[0]
+    assert not U.can_install(ROOT)[0]   # (this checkout: git)
+    for m, p in (("GET", "/api/update"), ("POST", "/api/update/install"), ("POST", "/api/update/check")):
+        assert phone_api.policy(m, p)[0] == "pc" and phone_api.remote_policy(m, p)[0] == "never", p
+    src = (ROOT / "undercover" / "core" / "update.py").read_text(encoding="utf-8")
+    assert "environ" not in src and "CONFIG" not in src, "no setting or variable adds a release key"
+    api = (ROOT / "undercover" / "app" / "update_api.py").read_text(encoding="utf-8")
+    assert 'b.get("when")' in api and api.count("b.get(") == 2   # (install reads only when; settings only auto)
+    helper = (ROOT / "installer" / "update-helper.ps1").read_text(encoding="utf-8")
+    assert "$env:UC_SHA256" in helper and "Invoke-Expression" not in helper and "accept" not in helper.lower()
+    assert "[IO.FileShare]::Read)" in helper   # (held so nothing can change it between the hash and the run)
+    assert 'Source: "update-helper.ps1"' in (ROOT / "installer" / "UnderCover.iss").read_text(encoding="utf-8")
+    plat = (ROOT / "undercover" / "core" / "platform.py").read_text(encoding="utf-8")
+    assert "env=_ps_values(**values)" in plat
+    # the words (the maintainers' notes, updater-copy): the page's last line before the server goes, what an armed update
+    # waits for, the helper's whys naming the version
+    st = U.state()
+    assert st["handing"] is None and st["waiting_for"] == "", st
+    assert "to=p[\"to\"]" in src and "$env:UC_TO) didn't start." in helper and "The installer stopped partway." in helper
+    assert "is still being made." in api and "Something new started first." in api
+    js = (ROOT / "undercover" / "web" / "update.js").read_text(encoding="utf-8")
+    assert "Back in about a minute." in js and "Update when it's done" in js and "Don't update" in js and "is back, as it was." in js
+    assert "updateStrip()" in (ROOT / "undercover" / "web" / "work.js").read_text(encoding="utf-8")
+    # the key file: sealed with the passphrase, opened only with it
+    sealed = tmp / "k.uckey"
+    raw = Ed25519PrivateKey.generate()
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+    sealed.write_text(json.dumps(RK.seal(raw.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()), "a long test passphrase!")), encoding="utf-8")
+    assert RK.open_key(sealed, "a long test passphrase!")[1]["public"] == b64(raw)
+    try:
+        RK.open_key(sealed, "wrong")
+        raise AssertionError("a wrong passphrase opened the key")
+    except SystemExit:
+        pass
+    shutil.rmtree(tmp, ignore_errors=True)
+    return "signature, 9 field refusals, downgrade/seen, both hosts, redirects, size and hash, built-name deletes, routes, the key file"
 
 
 @check("drill into a running job: a job says its steps (planned, now, done with their time, skipped, failed), Deep Cover's facts once per change, and a short log whose progress lines fold; /api/jobs carries the log only while a job runs (and for the one that ended last); the page opens the sheet from the strip and says hours over 90 min")
@@ -22501,7 +22754,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2, u_drill_in,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
