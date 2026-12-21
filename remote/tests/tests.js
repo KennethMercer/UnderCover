@@ -763,7 +763,7 @@ async function doorChecks() {
   door.forget();
   door.jwks.load = kit.jwks.load; door.jwks.keys = new Map(); door.jwks.at = 0; door.jwks.tried = 0;
   const relayCalls = [];
-  const env = { ...w.env, ENROL_SIGNING_KEY: await signingKit(), RELAY: { idFromName: n => n, get: id => ({ fetch: async (url, init) => { relayCalls.push({ id, url, headers: new Head(init.headers instanceof Headers ? Object.fromEntries(init.headers) : init.headers) }); return new Response("relayed"); } }) } };
+  const env = { ...w.env, RELAY_OPEN: "1", ENROL_SIGNING_KEY: await signingKit(), RELAY: { idFromName: n => n, get: id => ({ fetch: async (url, init) => { relayCalls.push({ id, url, headers: new Head(init.headers instanceof Headers ? Object.fromEntries(init.headers) : init.headers) }); return new Response("relayed"); } }) } };
   const key = await auth.signer(env.ENROL_SIGNING_KEY);
   // -> [status, body]; for a WebSocket answered and closed at once: [101, { code, reason }]
   const go = async (r, e = env) => {
@@ -796,6 +796,17 @@ async function doorChecks() {
       "eyJhbGciOiJFZERTQSIsImtpZCI6InVjLXRlc3QtdmVjdG9yIiwidHlwIjoidWMtc2l0ZXMifQ.eyJzaXRlcyI6WyJodHRwczovL2dvdW5kZXJjb3Zlci5hcHAiLCJodHRwczovL3R3by5leGFtcGxlIl0sInYiOjcsImlhdCI6MTc5NzAwMDAwMH0.pZr_nFa2HtFyGFAvp3zUX3BM3u3eRLAXVKJFjG1Xm2jX6lJnGbi_tbMcAle7-AqMWOs-AeexUQ8QCIFSAvHPBQ");
     for (const typ of ["uc-ticket", "uc-pc", "uc-enrol"]) ok(await refused(() => auth.verify(key, typ, jws), auth.AuthError), "the site list passed for " + typ);
     eq((await door.handle(req("POST", "/relay/sites"), env)).status, 400);
+    // a relay not opened yet: its health and its list, nothing else, and no Durable Object asked
+    door.forget();
+    const shut = { ...env, RELAY_OPEN: "0" }, asked1 = w.calls.length;
+    eq([(await door.handle(req("GET", "/relay/health"), shut)).status, (await door.handle(req("GET", "/relay/sites"), shut)).status], [200, 200]);
+    eq(await go(post("/relay/ticket", { token: "junk", pcid: PC(1) }), shut), [503, { error: "resting" }]);
+    eq(await go(post("/relay/ticket", { pcid: PC(1), secret: "6".repeat(32) }, null), shut), [503, { error: "resting" }]);
+    eq((await door.handle(req("GET", "/relay/pc/" + PC(1)), shut)).status, 503);
+    eq((await door.handle(req("GET", "/relay/sites"), { ...env, RELAY_OPEN: undefined })).status, 200);
+    eq((await door.handle(req("POST", "/relay/register"), { ...env, RELAY_OPEN: undefined })).status, 503);
+    eq(w.calls.length, asked1);
+    door.forget();
   }
   const token = await kit.token({ sub: SUB(1) });
   const secret = "5".repeat(32), hash = await auth.sha256hex(secret);
