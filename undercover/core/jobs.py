@@ -206,6 +206,22 @@ def phone_of_request() -> str | None:
     return dev.get("id") if isinstance(dev, dict) else None
 
 
+def afar_of_request() -> dict | None:
+    """Who asked from afar (UnderCover Remote) for what this thread is answering: {label, device}; None at the PC or
+    for a phone."""
+    who = getattr(getattr(ORIGIN, "h", None), "afar", None)
+    return {"label": str(who.get("label") or "someone"), "device": str(who.get("name") or "")} if isinstance(who, dict) else None
+
+
+RUNNING = threading.local()   # .job = the job this thread is running now (run_job)
+
+
+def running_afar() -> dict | None:
+    """Who asked from afar for the job this thread is running, or None. What such a job makes room for by removing
+    goes to the trash instead (core/trash.py): nothing asked from afar deletes for good."""
+    return getattr(getattr(RUNNING, "job", None), "afar", None)
+
+
 _CAP_LOCK = threading.Lock()
 _MADE: dict = {}   # id -> a phone's job made but not in JOBS yet (counted from the moment it's made; see _Jobs)
 MADE_S = 60.0      # a job made and never put in JOBS (its route failed after) stops counting after this
@@ -276,6 +292,7 @@ class Job:
         self.kind = kind
         self.origin = getattr(ORIGIN, "h", None)   # which request made it (not serialised; only compared)
         self.device = phone_of_request()   # the phone that asked for it (None: the PC)
+        self.afar = afar_of_request()      # who asked from afar (None: the PC or a phone); not serialised
         self.created = time.time()
         self.state = "queued"     # (before the count: another phone request's count reads this one from then on)
         if self.device and kind not in UNCAPPED:
@@ -861,7 +878,11 @@ def run_job(job: "Job", fn):
         job.state = "running"
     for attempt in (1, 2):
         try:
-            fn(job)
+            RUNNING.job = job
+            try:
+                fn(job)
+            finally:
+                RUNNING.job = None
         except Cancelled:
             job.finish("cancelled", message="Cancelled.")
         except Exception as e:

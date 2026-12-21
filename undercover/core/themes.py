@@ -362,6 +362,8 @@ def _stage() -> Path:
 
 
 def _drop(d: Path):
+    """For good: a library theme's folder, or one being put in place (the PC's)."""
+    trash.never_afar("Deleting a theme")
     storage.remove_files([], [library()], dirs=[d])
 
 
@@ -514,7 +516,6 @@ def delete(theme_id: str) -> dict:
     if trash.marked() is not None:   # asked from afar: its folder goes to the trash
         trash.take("theme", f"the theme {theme_id}", [d], {"id": theme_id})
         return {"ok": True, "id": theme_id, "trash": True}
-    trash.never_afar("Deleting a theme")
     _drop(d)
     return {"ok": True, "id": theme_id}
 

@@ -445,9 +445,9 @@ def rename_into(moves, within: Path):
             raise ModelError(f"{s} isn't there, or is a link; nothing was moved.")
         if os.path.lexists(d):
             raise ModelError(f"{d} already exists; nothing was moved.")
-    places = [os.path.normcase(os.path.abspath(p)) for pair in todo for p in pair]
-    if len(set(places)) < len(places) or any(_inside(a, b) and not _same(a, b) for a, _ in todo for b, _ in todo):
-        raise ModelError("Two of those overlap; nothing was moved.")
+    places = [p for pair in todo for p in pair]
+    if any(_inside(a, b) for i, a in enumerate(places) for j, b in enumerate(places) if i != j):
+        raise ModelError("Two of those are the same place, or one is inside another; nothing was moved.")
     done = []
     try:
         for s, d in todo:

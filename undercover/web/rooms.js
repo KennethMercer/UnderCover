@@ -203,6 +203,7 @@ async function loadStorage() {
   if (typeof vaultLoad === "function") vaultLoad();   // the Vault section (vault.js)
   if (typeof smallerLoad === "function") smallerLoad();   // Make it smaller (smaller.js)
   if (typeof asideLoad === "function") asideLoad();   // voices set aside, with what they take (aside.js)
+  if (typeof trashLoad === "function") trashLoad();   // what was deleted from afar (trash.js)
 }
 
 // Storage's rows (consult 5): one row open at a time; its panel opens under it. Clean up's row loads its groups (library.js owns that click).

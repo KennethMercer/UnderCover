@@ -95,12 +95,14 @@ def never_afar(what: str):
 def allow(*paths):
     """Working files this delete may remove for good under the mark: re-made when needed, inside the working folder,
     built by the caller from the thing's own checked id. Never anything in a trash or a training project."""
+    if marked() is None:
+        return
     cache = path("cache_dir")
     for p in paths:
         p = Path(p)
         inside = storage._inside(p, cache) and not storage._same(p, cache)
         rel = os.path.relpath(p, cache).replace("\\", "/").split("/") if inside else [".."]
-        if not inside or DIR in rel or ".." in rel or rel[0] == "training":
+        if not inside or ".." in rel or any(n.lower() in (DIR, "training") for n in rel[:1]) or any(n.lower() == DIR for n in rel):
             raise AfarRefused(f"{p} isn't a working file a delete from afar may remove.")
         _MARK.allow.add(_norm(p))
 
@@ -108,6 +110,8 @@ def allow(*paths):
 def allow_record(*files):
     """A record file this delete rewrites under the mark (the covers' history): the write swaps a new file in over
     the old one, which the mark would otherwise refuse. Exactly these files, and their own temporary names."""
+    if marked() is None:
+        return
     for f in files:
         _MARK.allow.add(_norm(f))
 
@@ -125,8 +129,10 @@ def _audit(event: str, args):
         target, dir_fd = args[1], args[3] if len(args) > 3 else None
     else:
         return
-    if getattr(_MARK, "own", 0) or dir_fd is not None or not isinstance(target, (str, bytes, os.PathLike)):
-        return   # (this module's own item files; a name relative to a folder whose removal was already looked at)
+    if getattr(_MARK, "own", 0):
+        return   # (this module's own item files)
+    if dir_fd not in (None, -1) or not isinstance(target, (str, bytes, os.PathLike)):
+        return   # (a name relative to an open folder: shutil.rmtree's own steps, after its whole path was looked at)
     p = _norm(target)
     if event == "os.rename" and not os.path.lexists(p):
         return   # a rename to a free place replaces nothing
@@ -162,7 +168,7 @@ def _rel_ok(rel) -> bool:
     if not isinstance(rel, str) or not rel or len(rel) > 400 or _UNSEEN.search(rel) or "\\" in rel or ":" in rel:
         return False
     names = rel.split("/")
-    return all(n and n not in (".", "..", DIR) and n == n.strip() and not n.endswith(".") for n in names)
+    return all(n and n not in (".", "..") and n.lower() != DIR and n == n.strip() and not n.endswith(".") for n in names)
 
 
 def _key_of(p: Path) -> tuple[str, str] | None:
@@ -205,6 +211,18 @@ def _real_inside(p: Path, base: Path) -> bool:
     return storage._inside(Path(os.path.realpath(p)), Path(os.path.realpath(base)))
 
 
+def _home_ok(home: Path, key: str) -> bool:
+    """A place something goes back to: inside its key's folder and in no trash, by the folders that are really there
+    (a link, or another spelling of a folder's name, doesn't lead anywhere else)."""
+    base = path(key)
+    if not storage._inside(home, base) or storage._same(home, base):
+        return False
+    there = home.parent
+    while not there.exists() and there != there.parent:
+        there = there.parent
+    return _real_inside(there, base) and not any(_real_inside(there, root(k)) for k in KEYS)
+
+
 def _size(p: Path) -> int:
     try:
         if p.is_symlink():
@@ -217,13 +235,14 @@ def _size(p: Path) -> int:
 
 
 # ---------------------------------------------------------------------------------------------- taking
-def take(kind: str, label: str, parts, record: dict | None = None) -> dict:
+def take(kind: str, label: str, parts, record: dict | None = None, who: dict | None = None) -> dict:
     """Move one thing into the trash -> its item. parts: the files and folders that are the thing (what isn't there is
     left out). Refused, with nothing moved, when a part is outside every folder key, is a key's folder, a link, or
-    inside a trash, or when anything is in the way."""
+    inside a trash, or when anything is in the way. who: {label, device} when no request carries the mark (a job
+    asked from afar that makes room in a tray)."""
     if kind not in KINDS:
         raise ModelError("That kind of thing has no trash; it's deleted at the PC.")
-    who = marked() or {"label": "this PC", "device": ""}
+    who = marked() or who or {"label": "this PC", "device": ""}
     with _LOCK:
         todo, seen = [], set()
         for p in parts:
@@ -320,7 +339,7 @@ def _read(key: str, item_id: str) -> dict:
             raise ValueError("its record names a file outside UnderCover's folders")
         part = {"key": p["key"], "rel": p["rel"], "dir": p["dir"]}
         held, home = _held(item_id, part), _home(part)
-        if not storage._inside(held, root(part["key"]) / item_id) or not storage._inside(home, path(part["key"])) or DIR in home.parts[len(path(part["key"]).parts):]:
+        if not storage._inside(held, root(part["key"]) / item_id) or not _home_ok(home, part["key"]):
             raise ValueError("its record names a file outside UnderCover's folders")
         if os.path.lexists(held) and (held.is_symlink() or not _real_inside(held, root(part["key"]) / item_id)):
             raise ValueError("one of its files is a link")

@@ -49,8 +49,9 @@ def handle(h, method: str, p: str) -> bool:
         raise LookupError("Not found")
     b = h._body()
     if p == "/api/trash/empty":
-        if afar is not None:
-            raise ModelError("The trash is emptied at the PC.")
+        if afar is not None:   # (the gate refuses it first: this is the route's own word)
+            h._error("The trash is emptied at the PC.", 403)
+            return True
         ids = b.get("ids")
         got = trash.empty([i for i in ids if isinstance(i, str)] if isinstance(ids, list) else None)
         doctor_log(f"The trash: {len(got['removed'])} item{'s' if len(got['removed']) != 1 else ''} removed for good at the PC.")
@@ -58,7 +59,8 @@ def handle(h, method: str, p: str) -> bool:
         return True
     if b.get("all"):
         if afar is not None:
-            raise ModelError("Restore all is done at the PC. From afar, restore one thing at a time.")
+            h._error("Restore all is done at the PC. From afar, restore one thing at a time.", 403)
+            return True
         restored, failed = [], []
         for item in trash.items():
             if item["state"] == "unreadable":
@@ -70,10 +72,11 @@ def handle(h, method: str, p: str) -> bool:
         doctor_log(f"The trash: {len(restored)} restored at the PC, {len(failed)} couldn't be.")
         h._json({**state(), "restored": restored, "failed": failed})
         return True
-    got = trash.restore(b.get("id") if isinstance(b.get("id"), str) else "")
-    if afar is not None:
-        remote_api.announce(afar, f"restored {got['label']} from the trash")
-    else:
-        doctor_log(f"The trash: {got['label']} restored at the PC.")
+    try:
+        got = trash.restore(b.get("id") if isinstance(b.get("id"), str) else "")
+    except ModelError as e:   # something is in the way, or the item can't be trusted: nothing changed, and it says why
+        h._error(str(e), 409)
+        return True
+    doctor_log(f"The trash: {got['label']} restored {'from afar' if afar is not None else 'at the PC'}.")   # (from afar the gate said it on the PC already)
     h._json({**state(), "restored": [got["label"]]})
     return True

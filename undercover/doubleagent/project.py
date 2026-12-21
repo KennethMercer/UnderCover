@@ -132,6 +132,11 @@ class Project:
         if trash.marked() is not None:
             trash.take("project", f"the training project {self.name}", [self.dir], {"name": self.name})
             return
+        self._rm()
+
+    def _rm(self):
+        """For good (the PC's)."""
+        from ..core import trash
         trash.never_afar("Deleting a training project")
         shutil.rmtree(self.dir, ignore_errors=True)
 

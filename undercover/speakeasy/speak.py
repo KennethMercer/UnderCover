@@ -734,6 +734,12 @@ def roll_off(new_id: str) -> str | None:
         if lv is None:
             return None
         assert lv["id"] != new_id and not lv.get("kept"), "roll-off picked the new or a kept speech"
+        who = jobs.running_afar()
+        if who is not None:   # made room for by work asked from afar: to the trash, never for good (core/trash.py)
+            _bin_speech(lv["id"], who)
+            tray.log(f"roll-off (speech): {lv['id']} \"{lv.get('title')}\" went to the trash (the speech that took its "
+                     f"place was asked from afar); the tray holds the latest {tray.TRAY_SIZE}")
+            return lv["id"]
         d = speech_dir()
         files = [d / n for n in (lv.get("file"), lv.get("mp3"), f"{lv['id']}.json") if n]   # its JSON goes last
         dirs = [parts_dir(lv["job"])] if re.fullmatch(r"\w+", lv.get("job") or "") else []
@@ -749,8 +755,11 @@ def get_speech(sid: str) -> dict:
 
 def delete_speech(sid: str):
     """Asked from afar it goes to the trash (core/trash.py); at the PC it is for good."""
-    if trash.marked() is not None:
-        return _bin_speech(sid)
+    return _bin_speech(sid) if trash.marked() is not None else _rm_speech(sid)
+
+
+def _rm_speech(sid: str):
+    """For good (the PC's)."""
     trash.never_afar("Deleting a speech")
     with LOCK:
         f, m = _meta(sid)
@@ -762,13 +771,13 @@ def delete_speech(sid: str):
             shutil.rmtree(parts_dir(m["job"]), ignore_errors=True)   # its sentences, kept for the page's player
 
 
-def _bin_speech(sid: str):
+def _bin_speech(sid: str, who: dict | None = None):
     """A speech deleted from afar: its audio and its description are moved to the trash. Its sentences in the working
-    folder are re-made when needed, so they are removed."""
+    folder are re-made when needed, so they are removed. who: for the tray's roll-off under a job asked from afar."""
     with LOCK:
         f, m = _meta(sid)
         names = [n for n in (m.get("file"), m.get("mp3")) if isinstance(n, str) and n and Path(n).name == n]
-        trash.take("speech", m.get("title") or "a speech", [speech_dir() / n for n in names] + [f], {"id": sid})
+        trash.take("speech", m.get("title") or "a speech", [speech_dir() / n for n in names] + [f], {"id": sid}, who=who)
         if re.fullmatch(r"\w+", m.get("job") or ""):
             d = parts_dir(m["job"])
             trash.allow(d)

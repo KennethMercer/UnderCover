@@ -377,9 +377,12 @@ trash.KINDS["song"] = {"check": _trash_check, "free": lambda record: None, "back
 def remove_song(sid: str, stems_only: bool = False):
     """Delete a song's stems (and unless stems_only, the song file, its key and its YouTube link). Asked from afar
     the song goes to the trash (core/trash.py); at the PC it is for good."""
-    if trash.marked() is not None:
-        return _bin_song(sid, stems_only)
-    trash.never_afar("Deleting a song")
+    return _bin_song(sid, stems_only) if trash.marked() is not None else _rm_song(sid, stems_only)
+
+
+def _rm_song(sid: str, stems_only: bool = False):
+    """For good (the PC's)."""
+    trash.never_afar("Deleting a song or its stems")
     retry(lambda: shutil.rmtree(path("cache_dir") / "stems" / sid) if (path("cache_dir") / "stems" / sid).exists() else None)
     if stems_only:
         return

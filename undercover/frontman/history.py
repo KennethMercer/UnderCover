@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ..core import fsutil, trash, tray
+from ..core import fsutil, jobs, trash, tray
 from ..core.config import path
 
 LOCK = threading.RLock()
@@ -189,9 +189,10 @@ def remove_line(item_id: str):
 PATH_FIELDS = ("output", "converted_vocal", "converted_backing")
 
 
-def bin_cover(item_id: str):
+def bin_cover(item_id: str, who: dict | None = None):
     """A cover deleted from afar: its file, its converted vocals and its edit list are moved to the trash
-    (core/trash.py), and its line leaves the history and waits in the item, to come back with them."""
+    (core/trash.py), and its line leaves the history and waits in the item, to come back with them.
+    who: for the tray's roll-off under a job asked from afar (no request carries the mark there)."""
     with LOCK:
         line = next((i for i in _load() if i.get("id") == item_id), None)
         if line is None or not ID.fullmatch(item_id or ""):
@@ -206,8 +207,10 @@ def bin_cover(item_id: str):
                 files.append(f)
                 paths[k] = where
         song = trash.place(line["song"]) if isinstance(line.get("song"), str) and line["song"] else None
+        if song is not None and (song["key"] != "uploads_dir" or "/" in song["rel"]):
+            song = None   # (a song from somewhere else: its path in the line stays as it is)
         trash.take("cover", line.get("title") or Path(str(line.get("output") or "a cover")).stem,
-                   files + dirs_of(line), {"line": line, "paths": paths, "song": song})
+                   files + dirs_of(line), {"line": line, "paths": paths, "song": song}, who=who)
         trash.allow_record(_file())
         remove_line(item_id)
 
@@ -288,6 +291,12 @@ def roll_off(new_id_: str, spare: tuple = ()) -> str | None:
         if lv is None or lv.get("id") in spare:
             return None
         assert lv.get("id") != new_id_ and not lv.get("kept"), "roll-off picked the new or a kept cover"
+        who = jobs.running_afar()
+        if who is not None:   # made room for by work asked from afar: to the trash, never for good (core/trash.py)
+            bin_cover(lv["id"], who)
+            tray.log(f"roll-off (covers): {lv['id']} \"{lv.get('title') or Path(lv['output']).stem}\" went to the trash "
+                     f"(the cover that took its place was asked from afar); the tray holds the latest {tray.TRAY_SIZE}")
+            return lv["id"]
         within = [path("output_dir"), path("cache_dir") / "converted"]
         files = files_of(lv)
         try:

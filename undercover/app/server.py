@@ -732,6 +732,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self._gate("DELETE"):
             return
+        from ..core import trash
         from ..core.voices import ModelError, remove_to_aside
         p = urlparse(self.path).path
         try:
@@ -754,6 +755,10 @@ class Handler(BaseHTTPRequestHandler):
             self._error(str(e))
         except LookupError as e:
             self._error(str(e), 404)
+        except trash.AfarRefused as e:   # a delete for good was reached by a request from afar (core/trash.py)
+            from ..core.doctor import log as doctor_log
+            doctor_log(f"The trash: refused, nothing deleted. {e}")
+            self._error("That would delete something for good, which is never done from afar. Nothing was deleted; do it at the PC.", 403)
         except PermissionError:
             # still open after fsutil.retry's ~3 s: usually a player streaming it, here or in another app
             self._error("Windows wouldn't let go of that file: something still has it open (a player on this page, or "
@@ -1301,10 +1306,13 @@ class RemoteHandler(Handler):
         if do is None:
             return self._error("Not found", 404)
         from ..core import trash
+        rule, _, what = phone_api.remote_policy(self.command, urlparse(self.path).path)
         try:
+            if rule == "bin":   # a delete with a trash form: from here to the answer this thread deletes nothing for
+                trash.mark(self.afar, what)   # good (core/trash.py). Set before the gate: the mark only ever refuses
             do()
         finally:
-            trash.clear()   # the from-afar mark (set by the gate for a delete with a trash form): one request, this thread
+            trash.clear()   # one request, this thread, whatever happened in it
         if not self.wfile.answered:   # (a route that returned without a word)
             self.req.stream.respond(500, {})
 
@@ -1331,9 +1339,10 @@ class RemoteHandler(Handler):
             return self._no(f"That deletes something ({what}). From afar it waits for the trash; until then it's done at the PC.")
         if rule in ("owner", "bin") and not who["full"]:
             return self._no(f"Full rights from afar are switched off on this PC ({what}).")
-        if rule == "bin":   # a delete with a trash form: from here on this thread deletes nothing for good (core/trash.py)
+        if rule == "bin":   # a delete with a trash form runs under the from-afar mark, or not at all (run() sets it)
             from ..core import trash
-            trash.mark(who, what)
+            if trash.marked() is None:
+                return self._no(f"That deletes something ({what}); it's done at the PC.")
         self.remote = not who["full"]
         if self.remote:   # (a phone's rules: audio files only, its own cap on jobs)
             self.device = {"id": "remote-" + who["id"], "name": who["name"], "hash": None}

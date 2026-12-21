@@ -58,6 +58,21 @@ from . import library
 from .library import COVER_WORK, SPEECH_WORK, _cleanup_groups, _guard, _guard_cleanup, _update_ytdlp, _ytdlp_auto, covers
 
 
+def _rm_cover(item: dict):
+    """A cover, for good (the PC's): its files, its edit list, its line."""
+    from ..core import storage, trash
+    from ..frontman import history as cover_history
+    trash.never_afar("Deleting a cover")
+    for f in (item["output"], item.get("converted_vocal"), item.get("converted_backing")):
+        if f and f != "None":
+            _retry(lambda f=f: Path(f).unlink(missing_ok=True))
+    try:
+        storage.remove_files([], [path("cache_dir") / "converted"], dirs=cover_history.dirs_of(item))   # its edit list
+    except (OSError, ModelError) as e:   # (a file in use: Clean up takes the folder later, and the line still goes)
+        print(f"Edit list of {item['id']} not removed: {type(e).__name__}: {e}", flush=True)
+    cover_history.remove_line(item["id"])   # the line goes too: no hidden entries, ids are never reused
+
+
 def handle(h, method: str, p: str) -> bool:
     if not p.startswith(("/api/library/", "/api/addons", "/api/storage")):
         return False
@@ -138,16 +153,7 @@ def _route(h, method, p):
             if trash.marked() is not None:   # asked from afar: to the trash, with its line
                 cover_history.bin_cover(item["id"])
                 return h._json({"ok": True, "trash": True})
-            trash.never_afar("Deleting a cover")
-            for f in (item["output"], item.get("converted_vocal"), item.get("converted_backing")):
-                if f and f != "None":
-                    _retry(lambda f=f: Path(f).unlink(missing_ok=True))
-            try:
-                from ..core import storage
-                storage.remove_files([], [path("cache_dir") / "converted"], dirs=cover_history.dirs_of(item))   # its edit list
-            except (OSError, ModelError) as e:   # (a file in use: Clean up takes the folder later, and the line still goes)
-                print(f"Edit list of {item['id']} not removed: {type(e).__name__}: {e}", flush=True)
-            cover_history.remove_line(item["id"])   # the line goes too: no hidden entries, ids are never reused
+            _rm_cover(item)
             return h._json({"ok": True})
         if method == "POST" and m.group(2) in ("keep", "unkeep"):
             h._body()   # read what the page sent, or it's taken for the start of its next request on the same connection
