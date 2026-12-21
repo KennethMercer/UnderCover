@@ -1,11 +1,12 @@
 """Signs a release for in-place updates: writes release.json and release.json.sig beside the installer, for the GitHub
-release's assets and the copy on undercover.catcave.gg (remote/web/). Run after build.ps1 and before bake_landing.py, in
+release's assets and the copy on goundercover.app (remote/web/). Run after build.ps1 and before bake_landing.py, in
 your own terminal (the passphrase is typed there):
 
     .venv\\Scripts\\python.exe installer\\sign_release.py <key file> [the exe]      (default: installer\\dist\\UnderCover-Setup-<VERSION>.exe)
 
 It shows what it signs (version, size, SHA-256) and asks for a yes. It refuses an exe whose version isn't undercover/VERSION,
-and a version not newer than the last one this key signed. What is signed: b"undercover-release/1\\n" + release.json's exact
+and a version not newer than the last one this key signed. Before writing, it checks the two files with the app's own
+verify against the keys pinned in core/update.py, so a key that isn't pinned (or a mistake here) writes nothing. What is signed: b"undercover-release/1\\n" + release.json's exact
 bytes (core/update.py CONTEXT); the app checks that before it reads the file.
 """
 import base64
@@ -47,6 +48,20 @@ def sign(private_key, data: bytes) -> bytes:
     return base64.b64encode(private_key.sign(CONTEXT + data)) + b"\n"
 
 
+def check_pinned(data: bytes, sig: bytes, version: str, keys: dict | None = None):
+    """The app's own check of what was just signed, against the keys it pins (core/update.py RELEASE_KEYS): what a
+    copy of UnderCover would believe. Refuses before anything is written."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from undercover.core import update
+    try:
+        d = update.verify(data, sig, update.RELEASE_KEYS if keys is None else keys)
+    except update.UpdateError as e:
+        raise SystemExit(f"Not written: the app wouldn't take it ({e}). Is this key pinned in core/update.py?")
+    if d["version"] != version:
+        raise SystemExit("Not written: the signed file names another version.")
+
+
 def main(argv):
     if not argv or len(argv) > 2:
         raise SystemExit(__doc__)
@@ -65,9 +80,11 @@ def main(argv):
     if input("Sign this release? Type yes: ").strip().lower() != "yes":
         raise SystemExit("Not signed.")
     priv, info = open_key(key, getpass.getpass("The key's passphrase: "))
+    sig = sign(priv, data)
+    check_pinned(data, sig, version)
     out = exe.parent / "release.json"
     out.write_bytes(data)
-    (exe.parent / "release.json.sig").write_bytes(sign(priv, data))
+    (exe.parent / "release.json.sig").write_bytes(sig)
     last.write_text(version, encoding="utf-8")
     print(f"Wrote {out} and {out.name}.sig (key {info['id']}). Upload both to the release, and copy them to remote/web/.")
 

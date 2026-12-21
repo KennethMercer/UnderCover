@@ -1009,8 +1009,8 @@ The installer and the app survive version mismatches and fix common problems the
   `logs/doctor.log` and the System room, with a Deep Cover switch to turn it off. The venv's pinned pair
   (`installer/requirements/common.txt`) is the last resort and is never upgraded.
 - Updates in place (1.3, `core/update.py`, `app/update_api.py`, `installer/update-helper.ps1`). Once a day, after a
-  random delay, and on Check now, the app fetches `release.json` and `release.json.sig` from undercover.catcave.gg (no
-  redirect), and from GitHub's latest release too when that host can't be read or has had nothing new for a week (up
+  random delay, and on Check now, the app fetches `release.json` and `release.json.sig` from goundercover.app (no
+  redirect), and from GitHub's latest release too when that host can't be read, and at least once a week whatever it said (up
   to three redirects, https, GitHub's own hosts only). The newer valid answer wins. A release counts only with an Ed25519
   signature over `undercover-release/1\n` plus the file's exact bytes, from a key pinned in `update.RELEASE_KEYS`
   (two, the second a spare); it's checked before the file is parsed, and no setting, variable or file adds a key.

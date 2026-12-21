@@ -19404,8 +19404,12 @@ def u_updater():
             return a[1] if url.endswith(".sig") else a[0]
         return get
     home = tmp / "home"
-    o = U.check(keys, host({U.FIRST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9)
-    assert o["version"] == "9.9.9" and U.load(home)["seen"] == "9.9.9" and asked == [(U.FIRST_URL, False)] * 2, asked
+    o = U.check(keys, host({U.FIRST_URL: (data, sig), U.LATEST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9)
+    assert o["version"] == "9.9.9" and U.load(home)["seen"] == "9.9.9" and asked[:2] == [(U.FIRST_URL, False)] * 2, asked
+    assert (U.LATEST_URL, True) in asked, asked                                        # (GitHub weekly, whatever the site said)
+    asked.clear()
+    U.check(keys, host({U.FIRST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9 + 3600)
+    assert asked == [(U.FIRST_URL, False)] * 2, asked                                  # (and then not again that week)
     asked.clear()
     stale = {**d, "version": "1.3.0", "exe": "UnderCover-Setup-1.3.0.exe",
              "url": d["url"].replace("9.9.9", "1.3.0"), "notes": d["notes"].replace("9.9.9", "1.3.0")}
@@ -19415,6 +19419,20 @@ def u_updater():
     asked.clear()
     U.check(keys, host({U.FIRST_URL: resign(stale)}), running="1.3.0", home=home2, now=1e9 + 3600)
     assert (U.LATEST_URL, True) not in asked                                           # (GitHub asked this week already)
+    newer_there = {**d, "version": "9.9.10", "exe": "UnderCover-Setup-9.9.10.exe",
+                   "url": d["url"].replace("9.9.9", "9.9.10"), "notes": d["notes"].replace("9.9.9", "9.9.10")}
+    o = U.check(keys, host({U.FIRST_URL: (data, sig), U.LATEST_URL: resign(newer_there)}), running="1.3.0", home=home2,
+                now=1e9 + 8 * U.DAY_S)
+    assert o["version"] == "9.9.10", o   # a first host offering an older release still lets GitHub's newer one through, weekly
+    assert U.FIRST_URL == "https://goundercover.app/release.json"
+    # the signing tool checks what it signed with the app's own verify, against the pins, before writing
+    SR.check_pinned(data, sig, "9.9.9", keys)
+    for bad in (lambda: SR.check_pinned(data, sig, "9.9.9", {}), lambda: SR.check_pinned(data, sig, "9.9.8", keys)):
+        try:
+            bad()
+            raise AssertionError("sign_release wrote what the app wouldn't take")
+        except SystemExit:
+            pass
     o = U.check(keys, host({U.LATEST_URL: (data, sig)}), running="1.3.0", home=tmp / "home3", now=1e9)
     assert o["version"] == "9.9.9"                                                     # the first host down: GitHub
     assert refused(U.check, keys, host({}), "1.3.0", tmp / "home4", 1e9)               # nobody answers: said

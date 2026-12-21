@@ -48,7 +48,7 @@ CONTEXT = b"undercover-release/1\n"    # what is signed: this line, then the rel
 
 REPO = "https://github.com/KennethMercer/UnderCover"
 ASSETS = f"{REPO}/releases/download/"
-FIRST_URL = "https://undercover.catcave.gg/release.json"   # a static copy beside Remote's site, cached by Cloudflare
+FIRST_URL = "https://goundercover.app/release.json"   # a static copy beside Remote's site (remote/web), cached by Cloudflare
 LATEST_URL = f"{REPO}/releases/latest/download/release.json"
 GITHUB_HOSTS = {"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 MAX_REDIRECTS = 3
@@ -268,8 +268,9 @@ def check(keys: dict | None = None, get=None, running: str = VERSION, home: Path
             best = r
         return True
 
-    first_ok = ask(FIRST_URL, False)   # (catcave: no redirect)
-    if not first_ok or (best is None and now - float(st.get("github") or 0) >= GITHUB_EVERY_S):
+    first_ok = ask(FIRST_URL, False)   # (the site: no redirect)
+    # GitHub too when the site fails, and weekly whatever the site said: an older offer there can't hide a newer release
+    if not first_ok or now - float(st.get("github") or 0) >= GITHUB_EVERY_S:
         if ask(LATEST_URL, True):
             st["github"] = now
     st["checked"] = now
