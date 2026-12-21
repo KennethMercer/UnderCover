@@ -6,10 +6,10 @@
 // relay publishes this list signed (GET /relay/sites). Raise SITES_V by hand with EVERY change to SITES, once the list
 // has been published: a PC refuses a lower v than the list it kept, and a different list under the same v. Each site
 // is an https origin only (no path, no last slash), at most 100 characters, 1 to 8 of them, none twice.
-export const SITES = ["https://undercover.catcave.gg"];
+export const SITES = ["https://goundercover.app"];
 export const SITES_V = 1;
 export const ORIGIN = SITES[0];
-export const SUPABASE = "https://trufuzbpuagdbhcnuqnr.supabase.co";
+export const SUPABASE = "https://raydsuowrphalwtaiaog.supabase.co";
 export const ISSUER = SUPABASE + "/auth/v1";
 export const JWKS_URL = ISSUER + "/.well-known/jwks.json";
 
