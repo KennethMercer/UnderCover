@@ -941,7 +941,10 @@ the browser's shell; sharing with friends comes next.
   the PC stays silent, in seconds), the shell sends `WATCH {on, hidden}` on stream 0, and the PC then sends `STATE` on
   stream 0: the whole state at first, afterwards only the part that changed (looked at every 5 s, 1 s after a request
   of that session that wasn't a GET, once a minute for a hidden tab), `{}` once a minute when nothing did,
-  `{"ask": [part]}` for a part too large for one frame, and `{"off": true}` when watching ended on the PC. Each part
+  `{"ask": [part]}` for a part too large for one frame, and `{"off": true}` when watching ended on the PC. A part
+  is written again with nothing spare before it is measured (no spaces, text as UTF-8: the same JSON value), and one
+  that still doesn't fit is named in `ask` at most every 15 s, since the page's fetch makes it three messages where a
+  part is one; a change inside those 15 s is named when they are up. Each part
   is the answer the device's own GET would get at that moment: the PC asks its own routes through the same handler
   and gate (`Kept`, a stream that keeps its answer), so a pushed state says nothing a request wouldn't, and an answer
   that isn't a plain 200 ends the watching. Nothing is looked at for a page that never sent `WATCH`.
