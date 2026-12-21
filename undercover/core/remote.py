@@ -40,8 +40,9 @@ from urllib.parse import urlsplit
 
 from . import config, fsutil
 
-CATCAVE = {"name": "catcave", "site": "https://undercover.catcave.gg", "relay": "https://undercover.catcave.gg/relay",
+HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay",
            "keys": {"uc-enrol-2026-12-20": "NcneXesYaUv-2FkFD8jNdr1pRBr_inhjHCi7imMpYcs"}}
+RETIRED = ("https://undercover.catcave.gg",)   # the default host's earlier address, before the site's own domain
 LINK_S = 600            # a Link code
 DEVICE_CODE_S = 600     # an Add a device code
 MAX_DEVICES = 5         # per person
@@ -129,7 +130,7 @@ def _file_key(f: Path):
 
 
 def _blank() -> dict:
-    return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(CATCAVE)), "pcid": None,
+    return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(HOME)), "pcid": None,
             "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None}
 
 
@@ -169,6 +170,8 @@ def _clean_state(data: dict) -> dict:
         st["profile"] = clean_profile(data.get("profile"))
     except RemoteError:
         pass   # (the default host)
+    if st["profile"]["site"] in RETIRED:   # the site moved: the default host replaces it (nothing was ever released there)
+        st["profile"] = json.loads(json.dumps(HOME))
     if (isinstance(data.get("pcid"), str) and _PCID.fullmatch(data["pcid"]) and isinstance(data.get("secret"), str)
             and re.fullmatch(r"[0-9a-f]{32}", data["secret"]) and isinstance(data.get("key"), str)):
         try:

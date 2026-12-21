@@ -2,8 +2,9 @@
 // non-extractable: the private half can be used here and never read out), the PCs it has been linked to, and each PC's
 // saved page settings (its localStorage, kept per PC). No cookies, nothing sent anywhere.
 //
-// Nothing here runs off the real site (the maintainers' notes, Remote, CI-97): the same files are also served at
-// catcave.gg/undercover/, without our headers, and a key or a store made there would live under catcave's origin.
+// Nothing here runs off the real site (the maintainers' notes, Remote, CI-97): a copy of these files served anywhere
+// else (the old address, a preview, a mirror) has none of our headers, and a key or a store made there would live
+// under that other origin.
 
 import { SITE } from "./config.js";
 export { SITE };

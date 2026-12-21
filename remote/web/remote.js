@@ -1,4 +1,4 @@
-// UnderCover Remote's shell: the page at https://undercover.catcave.gg once someone signs in. It shows the PCs this
+// UnderCover Remote's shell: the page at https://goundercover.app once someone signs in. It shows the PCs this
 // browser is linked to, links a new one from a /link# address, and opens one: a session through the relay
 // (session.js), then the PC's own page in a sealed frame (host.js), with a thin bar above it.
 //

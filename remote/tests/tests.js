@@ -736,7 +736,7 @@ async function relayChecks() {
 const req = (method, path, { headers = {}, body = null } = {}) => {
   const text = body === null ? "" : typeof body === "string" ? body : JSON.stringify(body);
   const length = body === null ? {} : { "Content-Length": String(enc.encode(text).length) };
-  return { method, url: "https://undercover.catcave.gg" + path, headers: new Head({ "CF-Connecting-IP": "203.0.113.5", ...length, ...headers }), text: async () => text };
+  return { method, url: "https://goundercover.app" + path, headers: new Head({ "CF-Connecting-IP": "203.0.113.5", ...length, ...headers }), text: async () => text };
 };
 const post = (path, body, origin = cfg.ORIGIN, extra = {}) => req("POST", path, { headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}), ...extra }, body });
 const ws = (path, t, h = {}) => req("GET", path, { headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "undercover.v1, ticket." + t, ...h } });

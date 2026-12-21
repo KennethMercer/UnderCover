@@ -14460,7 +14460,7 @@ def u_landing_page():
     # page's style attributes) and media/images allow blob:; frame-src 'none' is what keeps a frame from navigating away
     # (the maintainers' notes, Remote, C7); base-uri 'self' lets the frame's <base> pass.
     cfg = dict(re.findall(r'export const ([A-Z_]+) = "([^"]+)";', (web / "config.js").read_text(encoding="utf-8")))
-    assert cfg.get("SITE") == "https://undercover.catcave.gg" and cfg.get("RELAY_WS", "").startswith("wss://undercover.catcave.gg/"), cfg
+    assert cfg.get("SITE") == "https://goundercover.app" and cfg.get("RELAY_WS", "").startswith("wss://goundercover.app/"), cfg
     ws_origin = "/".join(cfg["RELAY_WS"].split("/")[:3])
     relay = (ROOT / "remote" / "worker" / "config.js").read_text(encoding="utf-8")
     assert f'SUPABASE = "{cfg["SUPABASE"]}"' in relay and f'ORIGIN = "{cfg["SITE"]}"' in relay, "the shell and the relay name different hosts"
@@ -14477,7 +14477,7 @@ def u_landing_page():
         for url in re.findall(r"""["'`](https?://[^"'`/$]+|wss://[^"'`/$]+)""", src):
             assert name == "config.js" or url in (cfg["SITE"], ws_origin, cfg["SUPABASE"]), f"{name} names {url}: hosts live in config.js"
     assert "loc.origin === SITE" in shell["store.js"] and 'import { SITE } from "./config.js"' in shell["store.js"], "the shell's origin check (CI-97)"
-    other = [n for n, s in shell.items() if n != "config.js" and re.search(r"trufuzbpuagdbhcnuqnr|sb_publishable_", s)]
+    other = [n for n, s in shell.items() if n != "config.js" and re.search(r"raydsuowrphalwtaiaog|trufuzbpuagdbhcnuqnr|sb_publishable_", s)]
     assert not other, f"the sign-in project is named outside config.js: {other}"
     assert (web / "_redirects").read_text(encoding="utf-8").split() == ["/link", "/", "200"], "/link serves the shell"
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
@@ -20330,7 +20330,7 @@ def u_remote_store():
                         {**host, "keys": {"a b": x}}, {**host, "relay": "http://192.0.2.1/relay"}, "nonsense"):
                 assert refused(remote.clean_profile, bad), bad
             assert remote.clean_profile({**host, "relay": "http://127.0.0.1:9/relay"})["relay"].startswith("http://127.0.0.1")   # (test mode only)
-            assert not remote.enabled() and not remote.linked() and remote.identity() is None and remote.profile()["site"] == "https://undercover.catcave.gg"
+            assert not remote.enabled() and not remote.linked() and remote.identity() is None and remote.profile()["site"] == "https://goundercover.app"
             first = _link_parts(remote.link_code()["url"])   # (the default host; then another is chosen before anyone links)
             got = remote.link_code(host)
             link = _link_parts(got["url"])
@@ -20466,7 +20466,11 @@ def u_remote_store():
                 assert refused(remote.set_enabled, True, status=500)
             time.sleep(0.02)   # a host that can't be read is the default host; a code that can't be read is no code
             f.write_text(json.dumps({**data, "profile": {**host, "site": "https://[::1"}, "codes": [{"hash": 7}]}), encoding="utf-8")
-            assert remote.profile()["site"] == "https://undercover.catcave.gg" and not remote.public()["codes"] and not remote.public()["unreadable"]
+            assert remote.profile()["site"] == "https://goundercover.app" and not remote.public()["codes"] and not remote.public()["unreadable"]
+            time.sleep(0.02)   # the site's earlier address is retired: the default host takes its place, the link kept
+            f.write_text(json.dumps({**data, "profile": {**host, "site": "https://undercover.catcave.gg", "relay": "https://undercover.catcave.gg/relay"}}), encoding="utf-8")
+            assert remote.profile()["site"] == "https://goundercover.app" and remote.profile()["relay"] == "https://goundercover.app/relay", remote.profile()
+            assert remote.identity()["pcid"] == ident["pcid"], "the move dropped the PC's identity"
             time.sleep(0.02)
             f.write_text(raw, encoding="utf-8")
             # Unlink: everyone dropped, a new identity next time, the old one handed back for the relay to forget

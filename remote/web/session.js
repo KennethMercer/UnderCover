@@ -99,7 +99,7 @@ class Stream {
 }
 
 export class Session {
-  // relay: "wss://undercover.catcave.gg/relay"; ticket: from POST /relay/ticket; pcKey: the PC's static key (32 bytes, from
+  // relay: "wss://goundercover.app/relay"; ticket: from POST /relay/ticket; pcKey: the PC's static key (32 bytes, from
   // its link); device: {priv, pub} (non-extractable). WebSocketImpl is for the tests.
   static open({ relay, pcid, ticket, pcKey, device, WebSocketImpl = WebSocket }) {
     const s = new Session();
