@@ -182,7 +182,10 @@ def _clean_state(data: dict) -> dict:
         st["profile"] = clean_profile(data.get("profile"))
     except RemoteError:
         pass   # (the default host)
-    if st["profile"]["site"] in RETIRED:   # the site moved: the default host replaces it (nothing was ever released there)
+    # The default host (or its earlier address) is the app's to describe: its relay and signing keys come from this
+    # version, never from the stored copy, so a moved site or a new signing key reaches every PC on its next start
+    # (the maintainers' notes, CounterIntelligence, CI-111). Only a host the owner chose keeps what was stored.
+    if st["profile"]["site"] in RETIRED or st["profile"]["site"] == HOME["site"]:
         st["profile"] = json.loads(json.dumps(HOME))
     if (isinstance(data.get("pcid"), str) and _PCID.fullmatch(data["pcid"]) and isinstance(data.get("secret"), str)
             and re.fullmatch(r"[0-9a-f]{32}", data["secret"]) and isinstance(data.get("key"), str)):
