@@ -288,13 +288,14 @@
     return Date.now() - q.at >= wait;
   }
   function go(p) {   // one poll to the PC -> a promise of {s, h, body}
-    const q = polls.get(p), at = Date.now();
+    const q = polls.get(p), at = Date.now(), asked = q.asked;
     q.dirty = q.asked = false; q.at = at;
     const job = collect({ m: "GET", p, h: {}, raw: true }, POLL_CAP).then(r => {
       const last = { s: r.s, h: r.h, body: concat(r.chunks), at };
       if (!q.last || q.last.at <= at) { q.last = last; q.busy = p === "/api/jobs" && busyIn(last.body); }
+      if (asked && r.s !== 200) q.asked = true;   // (an asked part that didn't come is asked for again at the next poll)
       return last;
-    });
+    }, e => { if (asked) q.asked = true; throw e; });
     q.job = job;
     const done = () => { if (q.job === job) q.job = null; };
     job.then(done, done);
