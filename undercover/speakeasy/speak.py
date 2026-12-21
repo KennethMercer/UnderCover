@@ -794,7 +794,7 @@ def _trash_check(record: dict, parts: list) -> dict:
     return {"id": sid}
 
 
-trash.KINDS["speech"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None}
+trash.KINDS["speech"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None, "lock": LOCK}
 
 
 def rename_speech(sid: str, name: str) -> dict:

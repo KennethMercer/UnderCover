@@ -252,7 +252,7 @@ def _trash_back(record: dict, places: list):
         _write(items[:at] + [line] + items[at:])
 
 
-trash.KINDS["cover"] = {"check": _trash_check, "free": lambda record: None, "back": _trash_back}
+trash.KINDS["cover"] = {"check": _trash_check, "free": lambda record: None, "back": _trash_back, "lock": LOCK}
 
 
 def files_of(item: dict) -> list:

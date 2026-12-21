@@ -878,11 +878,11 @@ def run_job(job: "Job", fn):
         job.state = "running"
     for attempt in (1, 2):
         try:
-            RUNNING.job = job
+            outer, RUNNING.job = getattr(RUNNING, "job", None), job   # (a training runs other jobs between its steps, on its thread)
             try:
                 fn(job)
             finally:
-                RUNNING.job = None
+                RUNNING.job = outer
         except Cancelled:
             job.finish("cancelled", message="Cancelled.")
         except Exception as e:

@@ -18,7 +18,9 @@ Rules:
 - item.json is read as outside input every time (a restored backup or a hand edit can plant one): ids by pattern, keys
   from KEYS, relative paths with no way out of the item's folder or the key's, the record checked by its kind.
 - A kind (a module's own knowledge of its thing) registers in KINDS: {"check": fn(record, parts) -> record (raises
-  ValueError), "free": fn(record) (raises ModelError when it can't come back), "back": fn(record, places)}.
+  ValueError), "free": fn(record) (raises ModelError when it can't come back), "back": fn(record, places), and
+  "lock": the module's own lock if its delete holds one when it calls take()}. Locks are always taken in that order,
+  the kind's and then the trash's: restore takes its kind's lock first.
 
 The from-afar mark. A delete asked from afar runs with a mark on its thread (mark / clear, one request, one thread).
 While it is set:
@@ -31,6 +33,7 @@ While it is set:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -123,10 +126,13 @@ def _norm(p) -> str:
 def _audit(event: str, args):
     if getattr(_MARK, "who", None) is None:   # (this line first: every other thread leaves here)
         return
+    src = None
     if event in ("os.remove", "os.rmdir", "shutil.rmtree"):
         target, dir_fd = args[0], args[1] if len(args) > 1 else None
     elif event == "os.rename":
-        target, dir_fd = args[1], args[3] if len(args) > 3 else None
+        src, target, dir_fd = args[0], args[1], args[3] if len(args) > 3 else None
+        if len(args) > 2 and args[2] not in (None, -1):
+            src = None
     else:
         return
     if getattr(_MARK, "own", 0):
@@ -134,9 +140,13 @@ def _audit(event: str, args):
     if dir_fd not in (None, -1) or not isinstance(target, (str, bytes, os.PathLike)):
         return   # (a name relative to an open folder: shutil.rmtree's own steps, after its whole path was looked at)
     p = _norm(target)
-    if event == "os.rename" and not os.path.lexists(p):
-        return   # a rename to a free place replaces nothing
-    if not any(storage._inside(p, path(k)) for k in GUARDED):
+    guarded = lambda x: any(storage._inside(x, path(k)) for k in GUARDED)
+    if event == "os.rename":
+        if isinstance(src, (str, bytes, os.PathLike)) and guarded(_norm(src)) and not guarded(p):
+            raise AfarRefused(f"a rename of {_norm(src)} out of UnderCover's folders while answering a delete from afar: nothing of yours leaves from afar.")
+        if not os.path.lexists(p):
+            return   # a rename to a free place replaces nothing
+    if not guarded(p):
         return
     allowed = getattr(_MARK, "allow", ())
     if any(p == a or p.startswith(a + os.sep) for a in allowed) or _TMP.sub("", p) in allowed:
@@ -382,8 +392,8 @@ def _folders() -> dict:
 
 def _find(item_id: str) -> tuple[dict | None, list, str]:
     """-> (the item or None, the keys that hold its folders, why it can't be read)."""
-    keys = _folders().get(item_id) or []
-    if not isinstance(item_id, str) or not ID.fullmatch(item_id) or not keys:
+    keys = (_folders().get(item_id) or []) if isinstance(item_id, str) and ID.fullmatch(item_id) else []
+    if not keys:
         raise LookupError("That isn't in the trash any more.")
     homes = [k for k in keys if (root(k) / item_id / "item.json").is_file()]
     if len(homes) != 1:
@@ -433,6 +443,14 @@ def restore(item_id: str) -> dict:
     finished (interrupted) puts back the parts that are in the trash and nothing else: its record was never taken
     out, so there is none to put back."""
     _not_moving()
+    with _LOCK:
+        item = _find(item_id)[0]
+    lock = KINDS[item["kind"]].get("lock") if item is not None else None
+    with lock if lock is not None else contextlib.nullcontext():   # (its kind's lock first, as when that kind deletes)
+        return _restore(item_id)
+
+
+def _restore(item_id: str) -> dict:
     with _LOCK:
         item, keys, why = _find(item_id)
         if item is None:

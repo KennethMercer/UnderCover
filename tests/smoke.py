@@ -21584,6 +21584,8 @@ def u_trash_afar():
                     "remove (a voice)": lambda: os.remove(vd / "zz" / "meta.json"), "rmtree (a voice)": lambda: shutil.rmtree(vd / "zz"),
                     "remove (a project's file)": lambda: os.remove(proj.dir / "project.json"),
                     "os.replace onto a project's file": lambda: os.replace(out / "spare.bin", proj.dir / "project.json"),
+                    "a rename out of the library": lambda: os.rename(a_file, t / "elsewhere" / "gone.mp3"),
+                    "a folder renamed out of the library": lambda: os.rename(td, t / "elsewhere" / "theme"),
                     "remove (the history)": lambda: os.remove(out / "history.jsonl"),
                     "storage.remove_files": lambda: storage.remove_files([a_file], [out]),
                     "storage.remove_files, a folder": lambda: storage.remove_files([], [path("themes_dir")], dirs=[td]),
@@ -21678,6 +21680,33 @@ def u_trash_afar():
             finally:
                 jobs.ORIGIN.h = None
             assert jobs.Job("cover").afar is None
+            # a job run inside another's thread (a training's steps) hands the thread back as it found it
+            outer, seen_in = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"}, kind="train"), []
+            inner = jobs.Job("smoke-inner")
+            jobs.RUNNING.job = outer
+            try:
+                jobs.run_job(inner, lambda j: seen_in.append(jobs.RUNNING.job))
+                assert seen_in == [inner] and jobs.RUNNING.job is outer, "a nested job wiped the outer job's place"
+            finally:
+                jobs.RUNNING.job = None
+            # restore takes its kind's lock before the trash's, as that kind's delete does: no two threads can hold one each
+            assert trash.KINDS["cover"]["lock"] is H.LOCK and trash.KINDS["speech"]["lock"] is speak.LOCK
+            trash.mark(owner, "a check")
+            try:
+                H.bin_cover(ids["cover"])
+            finally:
+                trash.clear()
+            cid, got_lock, done = trash.items()[0]["id"], threading.Event(), []
+            with H.LOCK:   # (as a cover finishing would hold it)
+                th = threading.Thread(target=lambda: (got_lock.set(), done.append(trash.restore(cid)["whole"])))
+                th.start()
+                got_lock.wait(10)
+                th.join(0.5)
+                assert th.is_alive() and not done and len(trash.items()) == 1, "restore went ahead without the cover's own lock"
+                assert trash._LOCK.acquire(timeout=5), "restore waits for the cover's lock while holding the trash's: a cover finishing now would never get it"
+                trash._LOCK.release()
+            th.join(30)
+            assert done == [True] and trash.items() == []
             jobs.RUNNING.job = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"})   # what such a job starts carries it on
             try:
                 assert jobs.Job("cover").afar == {"label": "Test Owner", "device": "Test phone"}
