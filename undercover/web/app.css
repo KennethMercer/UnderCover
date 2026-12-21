@@ -1208,6 +1208,7 @@ body[data-client="remote"] [data-pc] { display: none !important; }   /* opened f
 body:not([data-client="phone"]) [data-phone] { display: none !important; }
 .phone-qr svg { width: 220px; height: 220px; display: block; }
 #phone-asks .sys b.mono { display: inline; }   /* the two-digit match sits in its sentence (.sys b is a block for the name) */
+#sys-update b { display: inline; }   /* ("UnderCover 1.3.1 is ready." and What's new on one line) */
 
 /* ---------- Vaulting (vault.js): a section of the Storage room ---------- */
 .vt-body { display: grid; gap: 12px; }
