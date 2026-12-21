@@ -591,6 +591,60 @@ def train_estimate_s(person: str) -> float:
     return estimate({"kind": "new", "target": person})["total"] * 60.0 + ESTIMATE_S   # (+ the new voice's line)
 
 
+def train_parts_s(person: str | None = None, plan_min: dict | None = None) -> dict:
+    """The same estimate as train_estimate_s by step, in seconds (the job sheet's steps): {clips, train, check}. plan_min:
+    a queue item's own estimate ({prepare, train, compare} minutes), else the new-voice estimate for the person."""
+    from .night import estimate
+    from ..core.voicepreview import ESTIMATE_S
+    m = plan_min or estimate({"kind": "new", "target": person})
+    return {"clips": (m.get("prepare") or 0) * 60.0, "train": (m.get("train") or 0) * 60.0,
+            "check": (m.get("compare") or 0) * 60.0 + ESTIMATE_S}
+
+
+TRAIN_STEPS = ("clips", "train", "check")
+
+
+def plan_training_steps(job, person: str, parts: dict | None = None, prepare_only: bool = False):
+    """A new voice's steps, said before they run (the job sheet): find clips, train, check. Steps a one-shot planned
+    already keep their state; a job without steps (a queue item, Do it all) gets them here."""
+    if job is None or not hasattr(job, "plan_steps"):
+        return
+    try:
+        parts = parts or train_parts_s(person, getattr(job, "plan_min", None))
+    except Exception:   # noqa: BLE001 - the steps without their times
+        parts = {}
+    steps = [{"key": "clips", "label": f"Find clips of {person}", "est_s": parts.get("clips")}]
+    if not prepare_only:
+        steps += [{"key": "train", "label": "Train the voice", "est_s": parts.get("train")},
+                  {"key": "check", "label": "Check it against real clips", "est_s": parts.get("check")}]
+    job.plan_steps(steps)
+
+
+def _step(job, key: str, **kw):
+    """The job sheet's step running now (a job without steps, a test's stand-in: nothing)."""
+    if job is not None and hasattr(job, "step"):
+        job.step(key, **kw)
+
+
+def _facts(job, part: str, **kw):
+    if job is not None and hasattr(job, "facts"):
+        job.facts(part, **kw)
+
+
+def train_facts(job, tr, ev: dict):
+    """Deep Cover's training facts for the job sheet, as the trainer reports them: sample rate, batch, the planned
+    epochs and the cap, seconds an epoch, and the best save so far with its likeness."""
+    if job is None or not hasattr(job, "facts"):
+        return
+    st = tr.proj.train
+    best = next((s for s in st.get("saves", []) if s.get("epoch") == st.get("best")), {})
+    job.facts("train", sr=st.get("sr"), batch=st.get("batch_size") or CONFIG["training"].get("batch_size"),
+              planned=ev.get("planned") or st.get("planned_epochs"), cap=ev.get("epochs"),
+              sec_per_epoch=round(float(ev["sec_per_epoch"]), 1) if ev.get("sec_per_epoch") else None,
+              best_epoch=st.get("best"),
+              best_likeness=round(best["identity"], 2) if isinstance(best.get("identity"), (int, float)) else None)
+
+
 def demo_for(person: str, cands: list | None = None):
     """The demo voice ("Agent Smoke"), when the request asks for it by its own name; else None. installed_for matches
     name endings, and a real artist called "Smoke" must never get it. Asked for, it's used as it is: there are no clips
@@ -688,6 +742,8 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         def one_done():
             voices_left[0] = max(0, voices_left[0] - 1)
             until(0.0)
+        _step(job, "look", label="Look for a voice already made",
+              est_s=plan["voice_until"] - time.time())   # (the job sheet: this step's own estimate, the check's)
         push("voice", 0.02, f"Checking your {n} {person} voice{'s' if n != 1 else ''} against real clips" if n
              else f"Checking community voices of {person} against real clips")
         proj = reference_clips(job, person, control, push, plan.get("subject"), left=until)
@@ -706,7 +762,9 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
                 return voicecheck.Quality(**{k: cached.get(k) for k in ("voice", "score", "baseline", "phrases", "seconds",
                                                                         "verdict", "target_hz", "low", "pitch_cents", "content", "test")})
             push("voice", 0.16 + 0.04 * len(checked), f"Checking whether “{display_name(v)}”"
-                 + (f" (from {owner})" if owner else "") + f" sounds like {person}")
+                 + (f" (from {owner})" if owner else "") + f" sounds like {person}",
+                 n=len(checked) + 1, n_of=max(len(checked) + 1, len(community) + len(online)), unit="voices",
+                 step_frac=round(len(checked) / max(1, len(community) + len(online)), 3), doing=display_name(v))
             if staged:   # a candidate in the staging folder isn't a listed voice: loaded from there for its check
                 from ..core.engine.convert import LoadedVoice
                 lv = LoadedVoice(v, conv.device, conv.half)
@@ -772,6 +830,9 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
             # ValueError: no other-speaker phrases to test with, so we can't judge them and don't trust them
             checked.append({"name": "-", "verdict": "unknown", "note": "couldn't test (clips had only one speaker)"})
         plan["checked"] = checked
+        scored = [c["score"] for c in checked if isinstance(c.get("score"), (int, float))]
+        _facts(job, "check", checked=len([c for c in checked if c.get("name") != "-"]),
+               best=round(max(scored), 2) if scored else None, bar=voicecheck.GOOD)
         if checked and all(c.get("verdict") in ("unknown", "broken") for c in checked) and any(c.get("verdict") == "unknown" for c in checked):
             drop_downloads()
             return no_check(person, f"the clips of {person} had no other voices to test against", community, plan, push, proj,
@@ -846,6 +907,11 @@ def resolve_voice(job, person: str, prefer_train: bool, control, push, plan: dic
         push("voice", 1.0, f"Using your voice “{display_name(weak_trained)}”, though it's weak")
         return weak_trained
     plan["voice"] = {"name": f"{slug(person)}-uc", "display": person, "how": "train"}
+    if job is not None and hasattr(job, "running_step"):   # the job sheet: a look that found nothing says so, then training
+        cur = job.running_step()
+        if cur is not None and cur["id"].rsplit("/", 1)[-1] == "look":
+            job.step_done(sub=f"None sounded enough like {person}, so this job trains one.")
+        job.steps_skip(but=TRAIN_STEPS)
     # the plan's and the button's own estimate, the one the job took at its start (rc-eta T2: worked out again here, from
     # the project the prefetch had just made, it jumped 53 min)
     tr = plan.get("train_est_s") or train_estimate_s(person)
@@ -1235,6 +1301,8 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
         train_api.ACTIVE[proj.name] = {"job": job, "control": control, "kind": "auto"}
     try:
         proj = apply_mode(proj, person, mode)   # once the project is ours (a reused one too: the queue's)
+        plan_training_steps(job, person, prepare_only=prepare_only)   # (the job sheet: find clips, train, check)
+        _step(job, "clips")
         if not proj.sources:
             push("voice", 0.01, f"Searching YouTube for {person}")
             from .subject import search_kind
@@ -1261,9 +1329,17 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
         prep = PrepTime(getattr(job, "plan_min", None), TC["target_minutes"])
         t_prep, kept_before = time.time(), proj.kept_seconds() / 60   # (this training's shape, for the next estimate)
 
-        def said(frac, msg, batch_left=0.0):
+        def said(frac, msg, batch_left=0.0, n=None, doing=None, src_frac=None):
             left = prep.left(batch_left)
-            push("voice", prep.frac(frac), msg, **({"left_est": round(left, 1)} if left is not None else {}))
+            # the job sheet's step: sources done of all, clean minutes kept of the target (as of the round's start), the
+            # source it's on; its bar moves with the sources within a batch, the minutes kept between rounds
+            kept_f = min(1.0, prep.kept / prep.target) if prep.target else None
+            f = max(x for x in (kept_f, src_frac, 0.0) if x is not None)
+            step = {"n": n, "n_of": max(prep.total, n or 0) or None, "unit": "sources" if n else None, "doing": doing,
+                    "kept_min": round(prep.kept, 1), "target_min": round(prep.target, 1),
+                    "step_frac": round(f, 3) if kept_f is not None or src_frac is not None else None}
+            push("voice", prep.frac(frac), msg, **({"left_est": round(left, 1)} if left is not None else {}),
+                 **{k: v for k, v in step.items() if v is not None})
         for rnd in range(rounds):
             proj = P.Project.load(proj.name)
             if proj.reference.get("clip") and enough(proj):
@@ -1285,8 +1361,9 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
             todo = todo[:3 if singer else 2]
             if todo:
                 def prog(f, label, n=len(todo), **kw):
-                    said(0.02 + 0.08 * min(1.0, (prep.done + f * n) / max(1, prep.total)),
-                         prep.line(kw.get("index") or 1, label), batch_left=n * (1 - f))
+                    sf = min(1.0, (prep.done + f * n) / max(1, prep.total))
+                    said(0.02 + 0.08 * sf, prep.line(kw.get("index") or 1, label), batch_left=n * (1 - f),
+                         n=prep.done + (kw.get("index") or 1), doing=label, src_frac=sf)
                 t_batch = time.time()
                 try:
                     P.prepare_sources(proj.name, todo, gpu.MODELS.separator, emb, progress=prog, between=control.service,
@@ -1296,6 +1373,7 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
                 except P.Cancelled:
                     raise Paused() if job.pausing else jobs.Cancelled()
                 prep.finished(len(todo), time.time() - t_batch)
+                _facts(job, "clips", sources_done=prep.done, sec_per_source=round(prep.secs / prep.done, 1) if prep.done else None)
             with P.lock(proj.name):
                 proj = P.Project.load(proj.name)
                 if proj.speakers and not proj.reference.get("confirmed"):
@@ -1311,6 +1389,7 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
                     if gate["left_out"]:
                         proj.save()
             if gate and gate["left_out"]:
+                _facts(job, "clips", left_out=len(gate["left_out"]))
                 push("voice", 0.1, f"Left out {len(gate['left_out'])} source{'s' if len(gate['left_out']) != 1 else ''} "
                      f"that didn't sound clearly like {person} ({gate['left_out'][0]['title'][:40]}: {gate['left_out'][0]['why']})")
             if proj.reference.get("also"):   # a recast or another era: said, not decided silently
@@ -1375,6 +1454,8 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
         proj = check_names(proj, person, push)
         mins = proj.kept_seconds() / 60
         prep_min = (time.time() - t_prep) / 60
+        used = [s for s in proj.sources if s.status == "ready"]
+        _facts(job, "clips", kept_min=round(mins, 1), target_min=round(float(TC["target_minutes"]), 1), sources_used=len(used))
         if mins < 3:
             blocked, tried = srcmod.blocked_share(proj.sources)
             if tried >= 3 and blocked >= tried / 2:
@@ -1383,8 +1464,11 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
                                  f"of {person}, add them in DoubleAgent (links or recordings), then try again.")
             raise ModelError(f"Only {mins:.1f} minutes of {person}'s voice could be found online (3+ needed). "
                              "Open DoubleAgent to add links or recordings, then try again.")
+        if job is not None and hasattr(job, "step_done"):
+            job.step_done(sub=f"{mins:.1f} min of {person}'s clean voice from {len(used)} source{'s' if len(used) != 1 else ''}")
         if prepare_only:
             return proj.name
+        _step(job, "train")
         push("voice", 0.12, f"Training a voice from {mins:.1f} min of {person}")
         st = proj.train
         if st.get("state") != "paused":
@@ -1400,8 +1484,11 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
             if job.cancel:
                 control.stop = True
             if ev.get("stage") == "training" and ev.get("epochs"):
+                train_facts(job, tr, ev)
+                end = ev.get("end") or ev.get("planned") or ev["epochs"]
                 push("voice", 0.12 + 0.85 * ev.get("fraction", 0), epoch_line(ev), eta=ev.get("eta"), epoch=ev.get("epoch"),
-                     epochs=ev["epochs"], planned=ev.get("planned"), new_work=bool(ev.get("extended")))
+                     epochs=ev["epochs"], planned=ev.get("planned"), new_work=bool(ev.get("extended")),
+                     n=ev.get("epoch"), n_of=end, unit="epochs", step_frac=ev.get("fraction"))
             elif ev.get("stage") == "preparing":
                 push("voice", 0.12, f"Training: {ev.get('note', 'getting ready')}")
         st = tr.run(control, progress=tprog)
@@ -1420,6 +1507,7 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
             pass
         # "Checking it" (DoubleAgent's fourth stage): the saves were measured against real clips while it trained
         # (likeness, melody, words); the last one (an early stop's, between the regular saves) is measured now
+        _step(job, "check")
         push("voice", 0.975, "Checking it against real clips")
         tr.check_last(st)
         best = next((s for s in st.get("saves", []) if s["epoch"] == st.get("best")), {})
@@ -1427,6 +1515,10 @@ def train_new_voice(job, person: str, control, push, project: str | None = None,
             push("voice", 0.977, f"Checking it against real clips: epoch {best['epoch']} sounds most like {person}")
         push("voice", 0.98, "Adding the new voice")
         v = export_voice(P.Project.load(proj.name), overwrite=True)
+        if best.get("identity") is not None:
+            _facts(job, "train", best_epoch=best["epoch"], best_likeness=round(best["identity"], 2))
+        if job is not None and hasattr(job, "step_done"):
+            job.step_done(sub=f"Added to your voices as “{display_name(v)}”")
         return v.name
     finally:
         train_api.ACTIVE.pop(proj.name, None)
@@ -1452,11 +1544,14 @@ def run_project(job, name: str, control, push) -> str:
         train_api.check_voice_name(proj, vname)   # before any work: never another person's voice
         train_api.ACTIVE[proj.name] = {"job": job, "control": control, "kind": "auto"}
     try:
+        plan_training_steps(job, proj.person or proj.name)   # (the job sheet: its clips, the training, the check)
+        _step(job, "clips")
         todo = [s.id for s in proj.sources if s.selected and s.status not in ("ready", "failed")]
         if todo:
             def prog(f, label, **kw):
                 push("voice", 0.02 + 0.1 * f, f"Preparing clips, source {kw['index']} of {kw['count']}: {label}" if kw.get("count")
-                     else f"Preparing clips: {label}")
+                     else f"Preparing clips: {label}", step_frac=round(f, 3), doing=label,
+                     **({"n": kw["index"], "n_of": kw["count"], "unit": "sources"} if kw.get("count") else {}))
             try:
                 P.prepare_sources(proj.name, todo, gpu.MODELS.separator, SpeakerEmbedder(), progress=prog,
                                   between=control.service, cancel=lambda: job.cancel or job.pausing,
@@ -1481,6 +1576,9 @@ def run_project(job, name: str, control, push) -> str:
         st.update(sr=st.get("sr") or CONFIG["training"]["sample_rate"],
                   length=st.get("length") if st.get("length") in LENGTHS else "auto", voice_name=vname)
         proj.save_train()
+        if hasattr(job, "step_done"):
+            job.step_done(sub=f"{mins:.1f} min of clean voice ready")
+        _step(job, "train")
         push("voice", 0.12, f"Training a voice from {mins:.1f} min of {proj.person or proj.name}")
         conv = gpu.MODELS.converter
         tr = Trainer(proj, conv.hubert, conv.rmvpe, device=str(conv.device), half=conv.half, converter=conv)
@@ -1489,13 +1587,17 @@ def run_project(job, name: str, control, push) -> str:
             if job.cancel:
                 control.stop = True
             if ev.get("stage") == "training" and ev.get("epochs"):
+                train_facts(job, tr, ev)
+                end = ev.get("end") or ev.get("planned") or ev["epochs"]
                 push("voice", 0.12 + 0.85 * ev.get("fraction", 0), epoch_line(ev), eta=ev.get("eta"), epoch=ev.get("epoch"),
-                     epochs=ev["epochs"], planned=ev.get("planned"), new_work=bool(ev.get("extended")))
+                     epochs=ev["epochs"], planned=ev.get("planned"), new_work=bool(ev.get("extended")),
+                     n=ev.get("epoch"), n_of=end, unit="epochs", step_frac=ev.get("fraction"))
         st = tr.run(control, progress=tprog)
         if job.cancel:
             raise jobs.Cancelled()
         if st.get("state") == "paused":
             raise Paused()
+        _step(job, "check")
         push("voice", 0.975, "Checking it against real clips")
         tr.check_last(st)
         push("voice", 0.98, "Adding the new voice")

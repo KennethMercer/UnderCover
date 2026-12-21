@@ -317,6 +317,17 @@ pause. Every progress event carries `total_left` in seconds (`jobs.STAGES`, `cac
 (`logs/heartbeat*.jsonl`) records each running job's resume spec for the Doctor; `jobs.START_GATES` lets the game pause
 ask before a queued GPU job starts.
 
+A job can also describe itself as steps for the job sheet (1.3, `web/jobsheet.js`, opened from the work strip, the
+Running room and the one-shot's Voice step). `Job.plan_steps()` lists them before they run, `step()` starts one (the one
+before it is done, with its time taken), `step_done(sub)`, `step_say()`, `steps_skip()` and `facts(part, ...)` keep them
+current, and `note()` adds a log line. An event carries `plan_steps` (`[{id, part, label, state, est_s, took_s, sub}]`,
+state `next|now|done|skipped|failed`) and `engine` (Deep Cover's facts by part) only when they changed, `log` lines
+added or updated since the last event (`{i, at, text}`; progress lines that only move on update the last line; 50 kept),
+and on every progress event the running step's `sid` and `step_left`, plus its own `n, n_of, unit, step_frac, doing`
+where it has them. The snapshot carries the same: the step fields only from the running step's own events, `log` only
+while the job runs or for the job that ended last (within 15 minutes), and graphics memory now while it holds the GPU.
+Times over 90 minutes are said in half hours ("about 4½ hours").
+
 A restart or quit (`POST /api/restart`, `/api/quit`) never ends work that Pause doesn't set aside (`server._unfinished_work`:
 every unfinished job but the pausable voice work, the speech engine's warm-up and a voice's preview line). It answers 409
 with what's running; a restart's 409 offers `now_ok` ("Restart now" stops it), except for a Storage move, an add-on, Make
