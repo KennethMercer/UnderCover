@@ -155,7 +155,7 @@ export class SealedFrame {
     if (st.off) return this._watchStop(true);
     if ("status" in st) w.status = st.status;
     if ("jobs" in st) w.jobs = st.jobs;
-    for (const k of st.ask || []) w[k] = undefined;
+    for (const k of st.ask || []) { if (k === "status") w.status = undefined; else if (k === "jobs") w.jobs = undefined; }
     this._silence();
     this._postState(st.ask || []);
   }

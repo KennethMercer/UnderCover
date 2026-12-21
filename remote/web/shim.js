@@ -165,7 +165,7 @@
     if (d.t === "state") {
       const fresh = typeof d.fresh === "number" && Number.isFinite(d.fresh) ? Math.min(Math.max(d.fresh, 0), STATE_MAX) : STATE_FRESH;
       state = fresh > 0 ? { status: d.status, jobs: d.jobs, at: Date.now(), fresh } : null;
-      if (Array.isArray(d.ask)) for (const k of d.ask) if (k === "status" || k === "jobs") polls.get("/api/" + k).asked = true;
+      if (Array.isArray(d.ask)) for (const k of d.ask) if (ASK.has(k)) polls.get(ASK.get(k)).asked = true;
       return;
     }
     if (!isInt(d.id)) return;
@@ -267,7 +267,8 @@
   }
 
   // ------------------------------------------------------------ polls: /api/status and /api/jobs, kept and throttled
-  const polls = new Map([["/api/status", {}], ["/api/jobs", {}]]);   // path -> {last: {s, h, body}, at, job, dirty, busy}
+  const polls = new Map([["/api/status", {}], ["/api/jobs", {}]]);
+  const ASK = new Map([["status", "/api/status"], ["jobs", "/api/jobs"]]);   // a pushed part's name -> its poll (never a path built from it)   // path -> {last: {s, h, body}, at, job, dirty, busy}
   const running = j => !!j && typeof j === "object" && !j.final && !["done", "error", "cancelled", "paused", "lost"].includes(j.state);
   function busyIn(bytes) {   // the jobs answer shows one running or queued (jobs.js's isRunning)
     try {
