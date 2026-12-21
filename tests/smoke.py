@@ -21742,8 +21742,9 @@ def _link_parts(url: str) -> dict:
     return {"site": site, "pcid": parts[0], "public": remote.unb64u(parts[1]), "code": parts[2], "secret_hash": parts[3] if len(parts) == 4 else None}
 
 
-@check("sharing, a removed guest's work (core/jobs.for_someone, drop_strays, run_job; app/remote_api._drop_work): once a person is removed or the PC "
-       "unlinked, the jobs made for them are asked to stop, waiting and running, and one that reaches the worker anyway never starts; the owner's, the "
+@check("sharing, a removed guest's work (core/jobs.for_someone, drop_strays, run_job; app/remote_api._drop_work): once a person is removed, a device "
+       "is removed with everyone it invited or the PC is unlinked, each through its route, the jobs made for them are asked to stop, waiting and "
+       "running, and one that reaches the worker anyway never starts; the owner's, the "
        "PC's own and another guest's jobs are untouched; a record that can't be read lets no guest's job run; the log names ids, never titles")
 def u_share_remove():
     from types import SimpleNamespace
@@ -21780,10 +21781,7 @@ def u_share_remove():
         assert len(logged) == 1 and "3 jobs" in logged[0] and all(j.id in logged[0] for j in (r_wait, r_run, r_made)) and "SECRET-TITLE" not in logged[0] and "Robin" not in logged[0], logged
         remote_api._drop_work()   # (asked again: they are asked again, nothing else changes)
         import inspect
-        routes = inspect.getsource(remote_api._route)   # both ways a person stops being one ask it, after Remote's record has changed
-        assert routes.index("remote.remove_person(") < routes.index("_drop_work()", routes.index("remote.remove_person(")) < routes.index('"/api/remote/site"')
-        assert routes.index("remote.unlink()") < routes.index("_drop_work()") < routes.index('"/api/remote/rights"') and routes.count("_drop_work()") == 2
-        assert "_LOCK" not in inspect.getsource(remote_api._drop_work) and "_LOCK" not in routes   # (never under Remote's lock)
+        assert "_LOCK" not in inspect.getsource(remote_api._drop_work) and "_LOCK" not in inspect.getsource(remote_api._route) + inspect.getsource(remote_api.handle)   # (never under Remote's lock)
         assert not own.cancel and not d_wait.cancel
         # one that reaches the worker anyway (made in the instant between) never starts, cancel flag or not
         ran = []
@@ -21831,6 +21829,48 @@ def u_share_remove():
                 assert jobs.for_someone(theirs) and jobs.drop_strays() == []
                 remote.remove_person(GUEST)
                 assert not jobs.for_someone(theirs) and jobs.drop_strays() == [theirs.id] and theirs.cancel
+                theirs.finish("cancelled")
+                # through the routes, every way the people can change: a person removed, a device removed with everyone it
+                # invited (the lost phone), the PC unlinked. Each asks the jobs of whoever is a person no longer, and nobody else's
+                from undercover.core import remotelink
+                assert remote_api.LINK[0] is None
+                told, real_unregister = [], remotelink.unregister
+                remotelink.unregister = lambda old: told.append("asked")   # (never the relay)
+
+                def route(p, **body):
+                    h = SimpleNamespace(afar=None, out=None, err=None)
+                    h._body, h._json, h._error = (lambda: body), (lambda x: setattr(h, "out", x)), (lambda m, s=400: setattr(h, "err", (m, s)))
+                    assert remote_api.handle(h, "POST", p) and h.err is None, (p, h.err)
+                    return h.out
+
+                def invited(n, label, by="pc"):
+                    remote._MINTED.clear()
+                    inv = _link_parts(remote.invite_code(label, ["make"], by)["url"])
+                    key = noise.public_bytes(noise.private_key())
+                    return remote.enrol(inv["code"], _remote_proof(sign, pcid, key, f"{n}{n}{n}{n}{n}{n}{n}{n}-2222-3333-4444-555555555555", label.lower()), key, f"{label}'s phone")
+                try:
+                    phone = remote.lookup(dev[0])
+                    a, b_, c = invited(2, "Ann", phone["id"]), invited(3, "Ben"), invited(4, "Cy")
+                    mine = job(None, "The owner's own")
+                    ja, jb, jc = job(a["pid"], "Ann's"), job(b_["pid"], "Ben's"), job(c["pid"], "Cy's")
+                    jb_run = job(b_["pid"], "Ben's running")
+                    jb_run.state = "running"
+                    asked = lambda: {j.id for j in (mine, ja, jb, jb_run, jc) if j.cancel}
+                    route("/api/remote/may-add", sub="22222222-2222-3333-4444-555555555555", on=True)   # (a route that changes no one: nothing is asked)
+                    assert asked() == set()
+                    route("/api/remote/remove-person", sub="33333333-2222-3333-4444-555555555555")
+                    assert asked() == {jb.id, jb_run.id}, "Ben was removed and his jobs weren't asked, or someone else's were"
+                    route("/api/remote/remove-device", id=phone["id"], cascade=True)   # the owner's phone, and Ann whom it invited
+                    assert a["pid"] not in remote.current_marks() and asked() == {jb.id, jb_run.id, ja.id}, "a device removed with the person it invited left that person's job going"
+                    route("/api/remote/unlink")
+                    assert asked() == {jb.id, jb_run.id, ja.id, jc.id} and not mine.cancel and remote.current_marks() == set()
+                    for _ in range(50):
+                        if told:
+                            break
+                        time.sleep(0.02)
+                    assert told == ["asked"]
+                finally:
+                    remotelink.unregister = real_unregister
             finally:
                 remote.SHARING = was
                 remote.forget_cache()

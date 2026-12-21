@@ -94,8 +94,9 @@ def _poke(start: bool = False):
 
 
 def _drop_work():
-    """After a person is removed or the PC unlinked, with Remote's lock let go: the jobs made for anyone who is no
-    longer a person here are asked to stop. What they finished stays on the PC, the owner's to keep or delete."""
+    """After anything that may have changed who is a person here (a person removed, a device removed with everyone
+    it invited, the PC unlinked), with Remote's lock let go: the jobs made for anyone who is no longer a person here
+    are asked to stop. What they finished stays on the PC, the owner's to keep or delete."""
     gone = jobs.drop_strays()
     if gone:
         doctor_log(f"Remote: {len(gone)} job{'s' if len(gone) != 1 else ''} of someone no longer on this PC "
@@ -109,6 +110,9 @@ def handle(h, method: str, p: str) -> bool:
         _route(h, method, p)
     except RemoteError as e:
         h._error(str(e), e.status)
+    finally:
+        if method == "POST":   # whichever it was, and however it ended: one place, so a new way to lose a person can't forget it
+            _drop_work()
     return True
 
 
@@ -149,7 +153,6 @@ def _route(h, method: str, p: str):
             link.drop_all()
         old = remote.unlink()
         doctor_log("Remote: unlinked at the PC. Everyone was dropped; the next link starts fresh.")
-        _drop_work()
         if old is not None:   # tell the relay to forget the old name (best effort: it is useless without the key anyway)
             threading.Thread(target=remotelink.unregister, args=(old,), daemon=True, name="remote-unlink").start()
         _poke()
@@ -181,7 +184,6 @@ def _route(h, method: str, p: str):
         gone = remote.remove_person(str(b.get("sub") or ""))
         if link is not None:
             link.drop_devices(gone)
-        _drop_work()
         if afar is not None:
             announce(afar, "removed a person")
         else:
