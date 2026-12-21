@@ -21365,7 +21365,7 @@ def u_remote_sites():
     return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; the shell's frame vectors (tests/session_frames.json) are the bytes this end builds; what waits for the connection is capped, and a body waits past the cap; a session whose id answers for another key is nobody; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; the shell's frame vectors (tests/session_frames.json) are the bytes this end builds; what waits for the connection is capped, and a body waits past the cap; a session whose id answers for another key is nobody; a session that keeps asking past its sixteen is ended after a run of refusals; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -21730,7 +21730,35 @@ def u_remote_link():
                 b8.request("GET", "/hold")
             wait_for(lambda: sum(1 for a in asked if a[1] == "/hold") == L.MAX_STREAMS, 10, 0.05, "sixteen held")
             assert b8.get("/who")[0] == 429
+            # a refusal is a frame too: a session that keeps asking past its sixteen is ended after a run of them, sooner
+            # while enough is already waiting for the connection; a request let in between starts the count again
+            for _ in range(L.MAX_REFUSALS - 2):
+                b8.request("GET", "/who")
+            assert b8.get("/who")[0] == 429 and link._sessions[80]._refused == L.MAX_REFUSALS, link._sessions[80]._refused
+            b8.request("GET", "/who")
+            relay.saw("drop", 80)
             hold.set()
+            wait_for(lambda: not any(t.name.startswith("remote-80-") for t in threading.enumerate()), 10, 0.05, "the held requests ending")
+            hold.clear()
+            b9 = _FakeBrowser(relay, 81, parts["pcid"], parts["public"], key=b1.key)
+            b9.open()
+            for _ in range(L.MAX_STREAMS):
+                b9.request("GET", "/hold")
+            wait_for(lambda: len(link._sessions[81].streams) == L.MAX_STREAMS, 10, 0.05, "sixteen held again")
+            with link._cv:
+                link._waiting += L.OUT_QUEUE + 1
+            try:
+                for _ in range(L.FULL_REFUSALS):
+                    b9.request("GET", "/who")
+                wait_for(lambda: link._sessions[81]._refused == L.FULL_REFUSALS, 5, 0.05, "the refusals counted")
+                b9.request("GET", "/who")
+                relay.saw("drop", 81)
+            finally:
+                with link._cv:
+                    link._waiting -= L.OUT_QUEUE + 1
+                    link._cv.notify_all()
+            hold.set()
+            assert b1.get("/who")[0] == 200, "another session was ended with it"
             # a handshake that never finishes
             relay.note(t="open", s=90)
             relay.saw("drop", 90, 8)
