@@ -136,29 +136,33 @@ def _key(p) -> str:
 
 def _claim(items: list, keeper, p):
     """The path p has just been given to the line `keeper` (a new cover's free name, a rename to a free name, a
-    cover back from the trash). Any other line that names it had lost its file, or the name wasn't free: its claim
-    ends here, for good (`lost`), whatever its place in the list. In place, on the list about to be written."""
+    cover back from the trash). Any other line whose own stored path is p had lost its file, or the name wasn't
+    free: its claim ends here, for good (`lost`), whatever its place in the list. In place, on the list about to be
+    written. A line stored somewhere else that only finds this file by its name (resolved_output's second look) is
+    not marked: its own file may be in a folder that is away and comes back, so it gives way while it is read
+    (finished) and never for good."""
     key = _key(p)
     for i in items:
-        if i.get("id") != keeper and not i.get("lost"):
-            o = resolved_output(i)
-            if o is not None and _key(o) == key:
-                i["lost"] = True
+        if i.get("id") != keeper and not i.get("lost") and isinstance(i.get("output"), str) and i["output"] and _key(i["output"]) == key:
+            i["lost"] = True
 
 
 def finished() -> list:
     """Every finished cover whose file is there, oldest first (history order), with its output path made current.
     One path, one cover: a line whose own file went and whose path another cover was given since (`lost`, noted when
-    the path was given: _claim) is not a finished cover any more, so it is in no list and no tray. Two lines from
-    before that note that name one file: the later one has it."""
+    the path was given: _claim) is not a finished cover any more, so it is in no list and no tray. When two lines
+    come to one file, the line stored at that very path has it over one that only found it by name; of two alike
+    (from before that note), the later one."""
     with LOCK:
-        out = []
+        out, has = [], {}   # has: path -> (stored at it, place in out)
         for i in _load():
             o = None if i.get("lost") else resolved_output(i)
             if o is not None:
+                key, own = _key(o), isinstance(i.get("output"), str) and _key(o) == _key(i["output"])
+                if key not in has or own >= has[key][0]:
+                    has[key] = (own, len(out))
                 out.append({**i, "output": str(o)})
-        last = {_key(i["output"]): n for n, i in enumerate(out)}
-        return [i for n, i in enumerate(out) if last[_key(i["output"])] == n]
+        return [i for n, i in enumerate(out) if has[_key(i["output"])][1] == n]
 
 
 def _standing(line: dict):

@@ -21672,6 +21672,41 @@ def u_guest_reach():
             trash.restore(next(i["id"] for i in trash.items() if i["label"] == back["title"]))
             assert name.exists() and back["id"] in standing() and stale["id"] not in standing() and not guest_api.may_file(ROBIN, asked(name)), "a cover came back and a later line had its path"
             assert H._key(name.parent / ".." / name.parent.name / name.name) == H._key(name)   # (one way to compare two paths, in the lists and in the index)
+            # a cover kept in a folder of its own that is away for a while (a drive unplugged, a folder moved by hand): its
+            # name in the output folder may go to a new cover meanwhile, and it is never marked. While it is away it only
+            # finds that file by name, so it gives way to the cover stored there; when its folder is back it is listed again
+            away, parked = path("cache_dir") / "elsewhere", path("cache_dir") / "unplugged"
+            away.mkdir()
+            far = cover(None, "o")
+            moved = away / Path(far["output"]).name
+            Path(far["output"]).rename(moved)
+            H.update(far["id"], output=str(moved))
+            assert far["id"] in standing() and Path(H.get(far["id"])["output"]) == moved
+            away.rename(parked)
+            assert far["id"] not in standing()
+            taker = made_by(ROBIN, lambda: H.record({**_fake_cover(96, "r"), "output": far["output"]}))   # (a guest's new cover takes the free name)
+            Path(taker["output"]).write_bytes(b"robin's")
+            assert "lost" not in lines()[far["id"]] and taker["id"] in standing() and far["id"] not in standing(), "an away cover was marked, or shown over the new one"
+            assert guest_api.may_file(ROBIN, asked(taker["output"])) and Path(H.get(taker["id"])["output"]).read_bytes() == b"robin's"
+            refused_as_gone(lambda: H.get(far["id"]), lambda: H.update(far["id"], title="x"), lambda: made_by(None, lambda: H.bin_cover(far["id"])))
+            older2 = cover(None, "o")   # and with an OLDER cover renamed onto a name an away, LATER line finds by name
+            far2 = cover(None, "o")
+            moved2 = parked / Path(far2["output"]).name
+            Path(far2["output"]).rename(moved2)
+            H.update(far2["id"], output=str(away / moved2.name))
+            Path(older2["output"]).rename(far2["output"])
+            H.update(older2["id"], output=far2["output"])
+            assert older2["id"] in standing() and far2["id"] not in standing() and "lost" not in lines()[far2["id"]]
+            parked.rename(away)   # the folder is back, its files untouched
+            assert {far["id"], far2["id"], taker["id"], older2["id"]} <= standing() and Path(H.get(far["id"])["output"]) == moved
+            assert not guest_api.may_file(ROBIN, asked(moved)) and guest_api.may_file(ROBIN, asked(taker["output"]))
+            # two lines stored elsewhere that find one file by name only (from before the app folder moved): the later one, as before
+            old_a, old_b = cover(None, "o"), cover(None, "o")
+            shared = Path(old_b["output"])
+            Path(old_a["output"]).unlink()
+            gone = path("cache_dir") / "a folder that was" / shared.name
+            H._write([{**i, "output": str(gone)} if i["id"] in (old_a["id"], old_b["id"]) else i for i in H._load()])
+            assert old_b["id"] in standing() and old_a["id"] not in standing() and Path(H.get(old_b["id"])["output"]) == shared
             # the same for speech: the rename onto a lost speech's name, both ways, and by id the lost one isn't there
             listed = lambda: {x["id"] for x in speak.list_speech()}
             s_old = made_by(None, lambda: _fake_speech(3, speak, "o"))
