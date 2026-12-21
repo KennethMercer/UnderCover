@@ -22348,7 +22348,8 @@ def u_guest_views():
         # how a job ended: our sentence. The engine's own goes out only when it is one of SAID (about the guest's own work, word
         # for word); a job that ends itself with a sentence naming a folder, a drive or the card is not believed to be plain
         from undercover.core import config
-        there = str(Path(config.CONFIG["paths"]["cache_dir"]))   # (read as text only: nothing here opens it)
+        there = Path(config.CONFIG["paths"]["cache_dir"])   # (read as text only: nothing here opens it)
+        there = str(there if there.is_absolute() else config.ROOT / there)
         ends = {"a path": f"[WinError 2] The system cannot find the file specified: '{there}\\stems\\x.flac'",
                 "a drive": "Only 1.2 GB free on drive C:. Free some space (Library → Clean up) and try again.",
                 "the card": "OWNER-SECRET graphics card: the driver stopped answering. Restart UnderCover.",
@@ -22384,6 +22385,19 @@ def u_guest_views():
         for text in (f"Reading {there}", there.upper() + " is full", r"Writing C:\Users\someone\x.flac", "Writing D:/music/x.flac", "Reading /home/someone/x.flac", "Reading ~/music/x.flac",
                      r"\\server\share\x", "drive E: is slow", "x" * 301, ["a", "list"], {"a": "dict"}, 7):
             assert guest_api.event({"stage": "converting", "message": text, "label": text}) == {"stage": "converting", "message": guest_api.WORKING, "label": guest_api.WORKING}, text
+        real_paths = config.CONFIG["paths"]   # a folder kept as a short name is read as where it is: the word alone is no path
+        config.CONFIG["paths"] = {"cache_dir": "cache", "output_dir": "output", "models_dir": "models", "uploads_dir": ""}
+        try:
+            for text in ("Loading the voice models", "Saving the output", "Clearing the cache"):
+                assert guest_api.event({"stage": "converting", "message": text}) == {"stage": "converting", "message": text}, text
+            real_shape, guest_api._PATH = guest_api._PATH, re.compile(r"(?!)")   # (with no shape to go by, as a path on another system may have none: by name)
+            try:
+                assert guest_api._pcs(str(config.ROOT / "cache").upper() + " is full") and guest_api._pcs(f"reading {config.ROOT}") and guest_api._pcs(f"under {Path.home()}")
+                assert not guest_api._pcs("Clearing the cache") and not guest_api._pcs(r"C:\elsewhere")
+            finally:
+                guest_api._PATH = real_shape
+        finally:
+            config.CONFIG["paths"] = real_paths
         told = json.dumps(guest_api.job_list(ROBIN)) + json.dumps([guest_api.event(e) for x in list(jobs.JOBS.values()) if x.by == ROBIN for e in x.events])
         assert there not in told and "OWNER-SECRET" not in told and "drive C" not in told and "top of the page" not in told and "isn't one of yours" not in told
         assert set(guest_api.EVENT_KEYS) & {"log", "engine", "plan", "result", "facts", "voice", "project", "addon", "edits", "notes", "seconds"} == set()

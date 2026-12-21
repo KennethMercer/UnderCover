@@ -50,7 +50,7 @@ def disk(mark) -> int:
     total = sum(_size(p) for p in {os.path.normcase(str(p)): Path(p) for p in parts}.values())
     total += sum(int(s.get("size") or 0) for m in songs.held(mark) for s in library._stems_for(m["id"]))
     for kind, record, size in trash.records():
-        thing = record.get("line") if kind == "cover" else record if kind == "speech" else None
+        thing = (record.get("line") if kind == "cover" else record if kind == "speech" else None) if isinstance(record, dict) else None
         if thing is not None and guest.may(thing, mark):
             total += size
     return total
@@ -135,16 +135,18 @@ _PATH = re.compile(r"\\|(?<![A-Za-z0-9])[A-Za-z]:|(?<![\w.:/])[~/][\w.~-]+/")
 
 
 def _pcs(text) -> bool:
-    """Whether a sentence names something of the PC's: a path in any shape, or one of its own folders or the
-    owner's home by name. Anything that isn't a sentence at all counts too."""
+    """Whether a sentence names something of the PC's: a path in any shape, or the app's folder, one of its own
+    folders or the owner's home by its full path (a folder kept in the settings as a short name, "cache", is read
+    as where it is; the word alone is no path). Anything that isn't a sentence at all counts too."""
     if not isinstance(text, str) or len(text) > 300 or _PATH.search(text):
         return True
     low = text.lower()
     try:
-        own = [str(v) for v in (config.CONFIG.get("paths") or {}).values()] + [str(Path.home())]
+        own = [config.ROOT, Path.home(), *(Path(v) if Path(v).is_absolute() else config.ROOT / v
+                                           for v in (config.CONFIG.get("paths") or {}).values() if isinstance(v, str) and v)]
     except Exception:   # noqa: BLE001 - not knowing the folders: the shapes above still hold
         own = []
-    return any(len(o) > 3 and o.lower() in low for o in own)
+    return any(len(str(o)) > 3 and str(o).lower() in low for o in own)
 
 
 def _said(d: dict) -> dict:
