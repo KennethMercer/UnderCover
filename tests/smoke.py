@@ -20580,6 +20580,9 @@ def u_remote_store():
                 assert remote.profile() == remote.HOME and remote.identity()["pcid"] == ident["pcid"], (site, remote.profile())
                 assert remote.clean_profile(stored) == remote.HOME, site
             assert remote.clean_profile(host) == host and "uc-old" not in remote.HOME["keys"], "a chosen host lost what was stored for it"
+            time.sleep(0.02)   # the default host's stored copy with other keys: the app's own keys and relay win (CI-111)
+            f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"], "relay": "https://goundercover.app/old"}}), encoding="utf-8")
+            assert remote.profile() == remote.HOME, remote.profile()
             time.sleep(0.02)
             f.write_text(raw, encoding="utf-8")
             # Unlink: everyone dropped, a new identity next time, the old one handed back for the relay to forget
