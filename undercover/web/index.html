@@ -216,7 +216,7 @@
             <div class="seg" id="fm-duet-way" role="group" aria-labelledby="fm-duet-way-l">
               <button type="button" data-v="turns">Take turns</button>
               <button type="button" data-v="lines" hidden>Line by line</button>
-              <!-- "I'll choose" (Deep Cover: draw the split on the song) comes back with its editor, after 1.2 -->
+              <!-- "I'll choose" lives on a made cover: Shape it's bands (Deep Cover, shape.js shBands) -->
             </div>
             <p class="meta" id="fm-duet-note"></p>
             <div class="strip" id="fm-duet-strip" aria-hidden="true" hidden></div>
@@ -624,6 +624,8 @@
       <div class="fopen" id="smaller" hidden><div class="vt-body" id="sm-body"></div></div>
       <button class="frow" type="button" data-open="aside" aria-expanded="false" data-find="set aside, moved, missing voices, restore, put back"><b>Set aside</b><span class="what" id="as-what">voices UnderCover moved out of the way</span><span class="num" id="as-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
       <div class="fopen" id="aside" hidden><div class="vt-body" id="as-body"></div></div>
+      <button class="frow" id="tr-row" type="button" data-open="trash" aria-expanded="false" data-find="trash, bin, deleted, restore, bring back, undo delete, recover, remote, from afar"><b>Trash</b><span class="what" id="tr-what">what's deleted from afar waits here, never gone for good</span><span class="num" id="tr-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="trash" hidden><div class="vt-body" id="tr-body"></div></div>
     </section>
     <section class="panel grp" id="st-keep"><h3 class="grp-h">Keep it safe</h3>
       <button class="frow" type="button" data-open="vault" aria-expanded="false" data-find="backup, back up, vault, copy, safe, another drive, external drive, restore, files"><b>Vault</b><span class="what">a copy of what can't be downloaded again, on another drive</span><span class="num" id="vt-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
@@ -937,6 +939,7 @@
 <script src="/static/vault.js"></script>
 <script src="/static/smaller.js"></script>
 <script src="/static/aside.js"></script>
+<script src="/static/trash.js"></script>
 <script src="/static/themes.js"></script>
 <script src="/static/work.js"></script>
 <script src="/static/jobsheet.js"></script>

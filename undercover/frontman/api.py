@@ -66,9 +66,10 @@ def handle(h, method: str, p: str) -> bool:
             item = get(m.group(1))
             doc = edits.load(item["id"])
             if doc:   # keep_as: the name a Keep would give it now (edits.keep_name), so the page's sheet says the name it gets
+                pk = edits.peaks_of(item, doc) if doc["duet"] else []   # (the bands' waveform, made once)
                 res = edits.result_of(doc["cover"])
                 keep_as = edits.keep_name(item, (res or Path(item["output"])).suffix.lstrip(".") or "wav")[1]
-            h._json({**edits.view(doc), "result": file_url(res), "keep_as": keep_as} if doc else {"none": True})
+            h._json({**edits.view(doc, pk), "result": file_url(res), "keep_as": keep_as} if doc else {"none": True})
         elif m := re.fullmatch(r"/api/songs/([0-9a-f]{16})/key", p):
             from .pipeline import song_key
             h._json(song_key(path("uploads_dir") / song_meta(m.group(1))["file"]))

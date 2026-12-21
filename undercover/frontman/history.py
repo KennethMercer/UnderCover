@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ..core import fsutil, tray
+from ..core import fsutil, jobs, trash, tray
 from ..core.config import path
 
 LOCK = threading.RLock()
@@ -186,6 +186,75 @@ def remove_line(item_id: str):
             _write(left)
 
 
+PATH_FIELDS = ("output", "converted_vocal", "converted_backing")
+
+
+def bin_cover(item_id: str, who: dict | None = None):
+    """A cover deleted from afar: its file, its converted vocals and its edit list are moved to the trash
+    (core/trash.py), and its line leaves the history and waits in the item, to come back with them.
+    who: for the tray's roll-off under a job asked from afar (no request carries the mark there)."""
+    with LOCK:
+        line = next((i for i in _load() if i.get("id") == item_id), None)
+        if line is None or not ID.fullmatch(item_id or ""):
+            raise LookupError("That cover isn't there any more.")
+        files, paths = [], {}
+        for k in PATH_FIELDS:
+            f = resolved_output(line) if k == "output" else (Path(line[k]) if line.get(k) and str(line[k]) != "None" else None)
+            if f is not None and f.exists():
+                where = trash.place(f)
+                if where is None:
+                    raise ModelError(f"{f.name} isn't in UnderCover's own folders, so it can't go to the trash from afar; delete it at the PC.")
+                files.append(f)
+                paths[k] = where
+        song = trash.place(line["song"]) if isinstance(line.get("song"), str) and line["song"] else None
+        if song is not None and (song["key"] != "uploads_dir" or "/" in song["rel"]):
+            song = None   # (a song from somewhere else: its path in the line stays as it is)
+        trash.take("cover", line.get("title") or Path(str(line.get("output") or "a cover")).stem,
+                   files + dirs_of(line), {"line": line, "paths": paths, "song": song}, who=who)
+        trash.allow_record(_file())
+        remove_line(item_id)
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    line, paths, song = record.get("line"), record.get("paths"), record.get("song")
+    if not isinstance(line, dict) or not isinstance(line.get("id"), str) or not ID.fullmatch(line["id"]) or len(json.dumps(line)) > 100_000:
+        raise ValueError("its history line can't be read")
+    if not isinstance(paths, dict) or not set(paths) <= set(PATH_FIELDS) or not all(trash.place_ok(v) for v in paths.values()):
+        raise ValueError("its history line names no files")
+    if song is not None and not (trash.place_ok(song) and song["key"] == "uploads_dir" and "/" not in song["rel"]):
+        raise ValueError("its song isn't in the songs folder")
+    own = {(v["key"], v["rel"]) for v in paths.values()}
+    if "output" in paths and paths["output"]["key"] != "output_dir":
+        raise ValueError("its file isn't in the covers folder")
+    for k in PATH_FIELDS[1:]:
+        if k in paths and not (paths[k]["key"] == "cache_dir" and paths[k]["rel"].startswith("converted/")):
+            raise ValueError("its converted vocals aren't in the working folder")
+    for p in parts:
+        mine = (p["key"], p["rel"]) in own and not p["dir"]
+        edits = p["dir"] and p["key"] == "cache_dir" and p["rel"] == f"converted/edits/{line['id']}"
+        if not (mine or edits):
+            raise ValueError("it holds files that aren't a cover's")
+    return {"line": line, "paths": {k: {"key": v["key"], "rel": v["rel"]} for k, v in paths.items()},
+            "song": {"key": song["key"], "rel": song["rel"]} if song else None}
+
+
+def _trash_back(record: dict, places: list):
+    """The line goes back with its paths made again from where its files are now, at its place by date."""
+    line = dict(record["line"])
+    for k, v in record["paths"].items():
+        line[k] = str(trash.home(v))
+    if record["song"]:
+        line["song"] = str(trash.home(record["song"]))
+    with LOCK:
+        items = [i for i in _load() if i.get("id") != line["id"]]   # (a line that never left is replaced, not doubled)
+        made = str(line.get("created") or "")
+        at = next((n for n, i in enumerate(items) if str(i.get("created") or "") > made), len(items))
+        _write(items[:at] + [line] + items[at:])
+
+
+trash.KINDS["cover"] = {"check": _trash_check, "free": lambda record: None, "back": _trash_back, "lock": LOCK}
+
+
 def files_of(item: dict) -> list:
     return [Path(f) for f in (item.get("output"), item.get("converted_vocal"), item.get("converted_backing"))
             if f and str(f) != "None"]
@@ -222,6 +291,12 @@ def roll_off(new_id_: str, spare: tuple = ()) -> str | None:
         if lv is None or lv.get("id") in spare:
             return None
         assert lv.get("id") != new_id_ and not lv.get("kept"), "roll-off picked the new or a kept cover"
+        who = jobs.running_afar()
+        if who is not None:   # made room for by work asked from afar: to the trash, never for good (core/trash.py)
+            bin_cover(lv["id"], who)
+            tray.log(f"roll-off (covers): {lv['id']} \"{lv.get('title') or Path(lv['output']).stem}\" went to the trash "
+                     f"(the cover that took its place was asked from afar); the tray holds the latest {tray.TRAY_SIZE}")
+            return lv["id"]
         within = [path("output_dir"), path("cache_dir") / "converted"]
         files = files_of(lv)
         try:

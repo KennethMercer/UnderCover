@@ -24,7 +24,7 @@ import stat
 import zipfile
 from pathlib import Path
 
-from . import fsutil, storage
+from . import fsutil, storage, trash
 from .config import path
 from .voices import ModelError
 
@@ -362,6 +362,8 @@ def _stage() -> Path:
 
 
 def _drop(d: Path):
+    """For good: a library theme's folder, or one being put in place (the PC's)."""
+    trash.never_afar("Deleting a theme")
     storage.remove_files([], [library()], dirs=[d])
 
 
@@ -511,5 +513,20 @@ def delete(theme_id: str) -> dict:
     if not d.is_dir() or d.is_symlink():
         find(theme_id)   # LookupError if there's none at all
         raise ThemeError("Themes that come with UnderCover can't be deleted.")
+    if trash.marked() is not None:   # asked from afar: its folder goes to the trash
+        trash.take("theme", theme_id, [d], {"id": theme_id})
+        return {"ok": True, "id": theme_id, "trash": True}
     _drop(d)
     return {"ok": True, "id": theme_id}
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    tid = record.get("id")
+    if not isinstance(tid, str) or not ID.fullmatch(tid):
+        raise ValueError("it has no theme id")
+    if len(parts) != 1 or parts[0]["key"] != "themes_dir" or not parts[0]["dir"] or parts[0]["rel"] != tid:
+        raise ValueError("its files aren't a theme's")
+    return {"id": tid}
+
+
+trash.KINDS["theme"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None}

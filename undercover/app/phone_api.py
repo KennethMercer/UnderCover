@@ -15,7 +15,9 @@ a sealed session from afar.
     "yes"     the owner's devices (and, when sharing arrives, the people the owner invited, by their groups)
     "owner"   the owner's devices only, while "Owner's full rights from afar" is on; said in the Doctor's log and
               announced on the PC when it changes something
-    "trash"   a delete: the owner's, once deletes from afar go to a trash they can be recovered from; refused until then
+    "bin"     a delete that has a trash form (core/trash.py): the owner's, with full rights. It runs with the from-afar
+              mark on its thread, so the thing is moved to the trash and nothing is deleted for good
+    "trash"   a delete with no trash form yet: refused from afar, done at the PC
     "remote"  Remote's own routes that the owner may use from afar with or without full rights (never Link, Unlink,
               Remote on or off, or switching full rights back on: those are the PC's)
     "never"   the PC's, for the owner too: anything that takes a folder or a file from outside UnderCover, opens a window
@@ -87,7 +89,7 @@ ROUTES = [
     ("GET", r"/api/work/candidates|/api/work/lookup", "phone", "voices to improve tonight", "yes"),
     ("GET|POST", r"/api/train/projects", "phone", "training projects", "yes"),
     ("GET", rf"/api/train/projects/{_ID}", "phone", "a project", "yes"),
-    ("DELETE", rf"/api/train/projects/{_ID}", "pc", "delete a training project (the PC's: nothing brings it back)", "trash"),
+    ("DELETE", rf"/api/train/projects/{_ID}", "pc", "delete a training project (the PC's; from afar it goes to the trash)", "bin"),
     ("POST", rf"/api/train/projects/{_ID}/(search|sources|upload|prepare|reference|phrases|train|pause|stop|export|auto|transcribe)",
      "phone", "the training steps", "yes"),
     ("GET", rf"/api/train/voices/{_ID}/cadence(/sample/(current|pending))?", "phone", "Keep this one: the two readings", "yes"),
@@ -100,12 +102,12 @@ ROUTES = [
     ("POST", r"/api/speak/warm", "phone", "SpeakEasy opened: its speech engine warmed while idle", "yes"),
     ("POST", r"/api/speak|/api/speak/(cadence|newvoice)", "phone", "make speech", "yes"),
     ("POST", rf"/api/speak/{_ID}/(rename|keep|unkeep)", "phone", "rename / keep speech", "yes"),
-    ("DELETE", rf"/api/speak/{_ID}", "pc", "remove speech (the PC's: nothing brings it back)", "trash"),
+    ("DELETE", rf"/api/speak/{_ID}", "pc", "remove speech (the PC's; from afar it goes to the trash)", "bin"),
     # SafeHouse
     ("GET", r"/api/library/(summary|covers|speech|songs|voices|training)", "phone", "the library", "yes"),
     ("GET", r"/api/library/covers/zip", "phone", "download covers", "yes"),
     ("POST", rf"/api/library/(covers|speech)/{_ID}/(rename|keep|unkeep)", "phone", "rename / keep", "yes"),
-    ("DELETE", rf"/api/library/(covers|speech|songs)/{_ID}", "pc", "delete a cover, a speech or a song (the PC's: nothing brings it back)", "trash"),
+    ("DELETE", rf"/api/library/(covers|speech|songs)/{_ID}", "pc", "delete a cover, a speech or a song (the PC's; from afar it goes to the trash)", "bin"),
     ("POST", rf"/api/library/voices/{_ID}/display", "phone", "a voice's display name", "yes"),
     ("POST", rf"/api/library/voices/{_ID}/rename", "pc", "Rename folder (Deep Cover)", "owner"),
     ("GET", rf"/api/library/voices/{_ID}/export", "pc", "Export .zip (Deep Cover)", "owner"),
@@ -145,7 +147,7 @@ ROUTES = [
     ("GET", rf"/api/themes/{_ID}/(export|theme\.css|preview\.png|fonts/[^/]+)", "phone", "a theme's css, fonts, preview, file", "yes"),
     ("POST", r"/api/themes", "pc", "saving a theme", "owner"),
     ("POST", r"/api/themes/import", "pc", "importing a theme (a file)", "never"),
-    ("DELETE", rf"/api/themes/{_ID}", "pc", "deleting a theme", "trash"),
+    ("DELETE", rf"/api/themes/{_ID}", "pc", "deleting a theme", "bin"),
     # Your phone itself
     ("GET|POST", r"/api/phone", "pc", "Your phone: its state, the setup's step and sign-in links; the link on or off; Private", "never"),
     ("POST", r"/api/phone/(pair|pair/cancel|pair/short|allow|refuse|revoke|revoke-all)", "pc", "pairing, Allow / No, Remove", "never"),
@@ -158,13 +160,16 @@ ROUTES = [
     ("GET", r"/api/remote", "pc", "Remote: its state, the people and their devices", "remote"),
     ("POST", r"/api/remote", "pc", "Remote on or off", "never"),
     ("POST", r"/api/remote/(link|unlink)", "pc", "Link to Discord, Unlink", "never"),
+    ("GET", r"/api/trash", "pc", "the trash: what a delete from afar left, to bring back", "owner"),
+    ("POST", r"/api/trash/restore", "pc", "Restore from the trash (all of it: at the PC)", "owner"),
+    ("POST", r"/api/trash/empty", "pc", "Empty the trash (for good)", "never"),
     ("POST", r"/api/remote/site", "pc", "which of the relay's sites this PC's links lead to", "never"),
     ("POST", r"/api/remote/name", "pc", "what this PC is called on its people's screens", "remote"),
     ("POST", r"/api/remote/rights", "pc", "the owner's full rights from afar (off from anywhere, on at the PC)", "remote"),
     ("POST", r"/api/remote/device-code", "pc", "Add a device", "remote"),
     ("POST", r"/api/remote/(remove-device|remove-person|may-add)", "pc", "Remove a device or a person; may add own devices", "remote"),
 ]
-REMOTE_RULES = ("yes", "owner", "trash", "remote", "never")
+REMOTE_RULES = ("yes", "owner", "bin", "trash", "remote", "never")
 _COMPILED = [(set(m.split("|")), re.compile(rx), pol, what, afar) for m, rx, pol, what, afar in ROUTES]
 
 
