@@ -14,12 +14,13 @@ import math
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
 import soundfile as sf
 
-from ..core import fsutil, manifest, platform, trash
+from ..core import fsutil, jobs, manifest, platform, trash
 from ..core.config import path
 from ..core.files import MAX_AUDIO_S
 from ..core.fsutil import retry
@@ -268,9 +269,22 @@ def _peaks(p: Path, bins: int = 1200) -> tuple[list[float], float]:
     return [round(float(x) / top, 3) for x in a], seconds
 
 
+OWNER = "pc"   # among a song's holders: the owner (and the PC's own work)
+_HOLD = threading.Lock()
+
+
+def holders(meta: dict) -> set:
+    """Who holds a song: guests' marks and OWNER. A song is named by its content, so two people who bring the same
+    file hold one song. No list: the owner's alone, as every song was before guests."""
+    got = meta.get("holders")
+    return {h for h in got if isinstance(h, str)} if isinstance(got, list) and got else {OWNER}
+
+
 def register_song(tmp: Path, name: str, sha256_hex: str | None = None, extra: dict | None = None) -> dict:
     """Move an audio file into uploads/ (named by content hash, like the stem cache) and write its metadata.
-    Shared by dropped files and songs fetched from YouTube. Raises ValueError if it isn't readable audio."""
+    Shared by dropped files and songs fetched from YouTube. Raises ValueError if it isn't readable audio.
+    Whoever brings it holds it (holders()). A guest who brings a song that is here already is added to its holders
+    and changes nothing else about it: their own name for it is kept beside the first one."""
     from ..core.files import file_url
     from .remix import lufs
     up = path("uploads_dir")
@@ -305,7 +319,27 @@ def register_song(tmp: Path, name: str, sha256_hex: str | None = None, extra: di
     info["duration"] = round(seconds, 3)
     meta = {"id": song_id, "name": name, "title": Path(name).stem, "file": dest.name, **info,
             "lufs": round(lufs(dest), 1), "peaks": peaks, "url": file_url(dest), **(extra or {})}
-    fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
+    who = jobs.mark() or OWNER
+    with _HOLD:   # (read and written as one step: two people bringing the same song at once both come to hold it)
+        try:
+            old = json.loads((up / f"{song_id}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = None
+        old = old if isinstance(old, dict) and not new else None
+        held = (holders(old) if old else set()) | {who}
+        names = {k: v for k, v in (old.get("names") or {}).items() if isinstance(k, str) and isinstance(v, str)} if old and isinstance(old.get("names"), dict) else {}
+        if old and who != OWNER:
+            meta = {**old, "names": {**names, who: name[:200]}}
+        else:
+            if old and OWNER not in holders(old):   # (the first name was a guest's: it stays theirs beside the owner's)
+                names = {**{h: str(old.get("name") or "")[:200] for h in holders(old)}, **names}
+            if names:
+                meta["names"] = names
+        if held != {OWNER}:
+            meta["holders"] = sorted(held)
+        else:
+            meta.pop("holders", None)
+        fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
     return meta
 
 

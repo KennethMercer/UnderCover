@@ -598,6 +598,9 @@ def _save(y: np.ndarray, sr: int, text: str, p: dict, seconds: dict, job_id: str
             "job": job_id, "finished": round(time.time(), 3), "seed": p.get("seed", SEED),
             "directions_unknown": p.get("unknown_tags") or [],
             "directions_held": p.get("held_tags") or [], "not_english": int(p.get("not_english") or 0)}
+    by = jobs.mark()   # whose it is: a guest's mark, written with the record
+    if by:
+        meta["by"] = by
     with LOCK:
         fsutil.write_text(d / f"{sid}.json", json.dumps(meta, indent=1))
         try:
