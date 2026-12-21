@@ -21742,6 +21742,147 @@ def _link_parts(url: str) -> dict:
     return {"site": site, "pcid": parts[0], "public": remote.unb64u(parts[1]), "code": parts[2], "secret_hash": parts[3] if len(parts) == 4 else None}
 
 
+@check("sharing, a removed guest's work (core/jobs.for_someone, drop_strays, run_job; app/remote_api._drop_work): once a person is removed, a device "
+       "is removed with everyone it invited or the PC is unlinked, each through its route, the jobs made for them are asked to stop, waiting and "
+       "running, and one that reaches the worker anyway never starts; the owner's, the "
+       "PC's own and another guest's jobs are untouched; a record that can't be read lets no guest's job run; the log names ids, never titles")
+def u_share_remove():
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import jobs, noise, remote, storage
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (jobs.JOBS, remote.current_marks, getattr(jobs.ORIGIN, "h", None), jobs.STATUS.get("gpu_problem"), storage.low_work_space, remote_api.doctor_log, dict(jobs._MADE))
+    jobs.JOBS, people, logged = jobs._Jobs(), [{ROBIN, DANA}], []
+    remote.current_marks = lambda: set(people[0])
+    storage.low_work_space = lambda *a, **k: None
+    jobs.STATUS.pop("gpu_problem", None)
+    remote_api.doctor_log = logged.append
+
+    def job(who, title, listed=True):
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "A guest", "name": "Phone", "owner": False, "pid": who}) if who else None
+        try:
+            j = jobs.Job("cover", title=title)
+        finally:
+            jobs.ORIGIN.h = None
+        if listed:
+            jobs.JOBS[j.id] = j
+        return j
+    try:
+        own, r_wait, r_run, d_wait, r_done = job(None, "The owner's"), job(ROBIN, "Robin's waiting SECRET-TITLE"), job(ROBIN, "Robin's running"), job(DANA, "Dana's"), job(ROBIN, "Robin's finished")
+        r_made = job(ROBIN, "Robin's, made and not listed yet", listed=False)
+        jobs._MADE[r_made.id] = r_made
+        r_run.state = "running"
+        r_done.finish("done")
+        assert all(jobs.for_someone(j) for j in (own, r_wait, d_wait)) and jobs.drop_strays() == [] and not r_wait.cancel
+        people[0] = {DANA}   # Robin is removed
+        assert jobs.for_someone(own) and jobs.for_someone(d_wait) and not jobs.for_someone(r_wait) and not jobs.for_someone(r_run)
+        remote_api._drop_work()
+        assert r_wait.cancel and r_run.cancel and r_made.cancel and not own.cancel and not d_wait.cancel and not r_done.cancel and r_done.state == "done"
+        assert len(logged) == 1 and "3 jobs" in logged[0] and all(j.id in logged[0] for j in (r_wait, r_run, r_made)) and "SECRET-TITLE" not in logged[0] and "Robin" not in logged[0], logged
+        remote_api._drop_work()   # (asked again: they are asked again, nothing else changes)
+        import inspect
+        assert "_LOCK" not in inspect.getsource(remote_api._drop_work) and "_LOCK" not in inspect.getsource(remote_api._route) + inspect.getsource(remote_api.handle)   # (never under Remote's lock)
+        assert not own.cancel and not d_wait.cancel
+        # one that reaches the worker anyway (made in the instant between) never starts, cancel flag or not
+        ran = []
+        late = job(ROBIN, "Robin's, made as they were removed")
+        assert not late.cancel
+        jobs.run_job(late, lambda j: ran.append(j.id) or j.finish("done"))
+        assert late.state == "cancelled" and ran == [], (late.state, ran)
+        jobs.run_job(d_wait, lambda j: ran.append(j.id) or j.finish("done"))
+        jobs.run_job(own, lambda j: ran.append(j.id) or j.finish("done"))
+        assert ran == [d_wait.id, own.id] and d_wait.state == own.state == "done"
+        back = job(ROBIN, "the same mark, a person again")   # (never happens: a removed mark is retired; the rule reads who is a person now)
+        people[0] = {ROBIN, DANA}
+        jobs.run_job(back, lambda j: ran.append(j.id) or j.finish("done"))
+        assert back.state == "done"
+        # a record that can't be read: no guest's job runs, the owner's still does
+        def broken():
+            raise OSError("the record can't be read")
+        remote.current_marks = broken
+        g, o = job(DANA, "Dana's next"), job(None, "The owner's next")
+        assert not jobs.for_someone(g) and jobs.for_someone(o)
+        jobs.run_job(g, lambda j: ran.append(j.id) or j.finish("done"))
+        jobs.run_job(o, lambda j: ran.append(j.id) or j.finish("done"))
+        assert g.state == "cancelled" and o.state == "done" and ran[-1] == o.id
+        assert set(jobs.drop_strays()) == {r_wait.id, r_run.id, r_made.id}   # (every guest's job still unfinished; the owner's never)
+        for j in (r_wait, r_run, r_made):
+            j.finish("cancelled")
+        # with the real record: a guest taken in, then removed, is no longer someone; unlinking drops everyone
+        remote.current_marks = real[1]
+        was = remote.SHARING
+        with isolated_data():
+            remote.forget_cache()
+            try:
+                kid, x, sign = _remote_signer()
+                host = {"name": "a host", "site": "https://remote.example", "relay": "https://remote.example/relay", "keys": {kid: x}}
+                SUB, GUEST = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555"
+                dev = [noise.public_bytes(noise.private_key()) for _ in range(2)]
+                link = _link_parts(remote.link_code(host)["url"])
+                pcid = remote.identity()["pcid"]
+                remote.enrol(link["code"], _remote_proof(sign, pcid, dev[0], SUB, "Test Owner"), dev[0], "My phone")
+                remote.set_enabled(True)
+                remote.SHARING = True
+                inv = _link_parts(remote.invite_code("Robin")["url"])
+                guest = remote.enrol(inv["code"], _remote_proof(sign, pcid, dev[1], GUEST, "robin_91"), dev[1], "Robin's phone")
+                theirs = job(guest["pid"], "A guest's cover")
+                assert jobs.for_someone(theirs) and jobs.drop_strays() == []
+                remote.remove_person(GUEST)
+                assert not jobs.for_someone(theirs) and jobs.drop_strays() == [theirs.id] and theirs.cancel
+                theirs.finish("cancelled")
+                # through the routes, every way the people can change: a person removed, a device removed with everyone it
+                # invited (the lost phone), the PC unlinked. Each asks the jobs of whoever is a person no longer, and nobody else's
+                from undercover.core import remotelink
+                assert remote_api.LINK[0] is None
+                told, real_unregister = [], remotelink.unregister
+                remotelink.unregister = lambda old: told.append("asked")   # (never the relay)
+
+                def route(p, **body):
+                    h = SimpleNamespace(afar=None, out=None, err=None)
+                    h._body, h._json, h._error = (lambda: body), (lambda x: setattr(h, "out", x)), (lambda m, s=400: setattr(h, "err", (m, s)))
+                    assert remote_api.handle(h, "POST", p) and h.err is None, (p, h.err)
+                    return h.out
+
+                def invited(n, label, by="pc"):
+                    remote._MINTED.clear()
+                    inv = _link_parts(remote.invite_code(label, ["make"], by)["url"])
+                    key = noise.public_bytes(noise.private_key())
+                    return remote.enrol(inv["code"], _remote_proof(sign, pcid, key, f"{n}{n}{n}{n}{n}{n}{n}{n}-2222-3333-4444-555555555555", label.lower()), key, f"{label}'s phone")
+                try:
+                    phone = remote.lookup(dev[0])
+                    a, b_, c = invited(2, "Ann", phone["id"]), invited(3, "Ben"), invited(4, "Cy")
+                    mine = job(None, "The owner's own")
+                    ja, jb, jc = job(a["pid"], "Ann's"), job(b_["pid"], "Ben's"), job(c["pid"], "Cy's")
+                    jb_run = job(b_["pid"], "Ben's running")
+                    jb_run.state = "running"
+                    asked = lambda: {j.id for j in (mine, ja, jb, jb_run, jc) if j.cancel}
+                    route("/api/remote/may-add", sub="22222222-2222-3333-4444-555555555555", on=True)   # (a route that changes no one: nothing is asked)
+                    assert asked() == set()
+                    route("/api/remote/remove-person", sub="33333333-2222-3333-4444-555555555555")
+                    assert asked() == {jb.id, jb_run.id}, "Ben was removed and his jobs weren't asked, or someone else's were"
+                    route("/api/remote/remove-device", id=phone["id"], cascade=True)   # the owner's phone, and Ann whom it invited
+                    assert a["pid"] not in remote.current_marks() and asked() == {jb.id, jb_run.id, ja.id}, "a device removed with the person it invited left that person's job going"
+                    route("/api/remote/unlink")
+                    assert asked() == {jb.id, jb_run.id, ja.id, jc.id} and not mine.cancel and remote.current_marks() == set()
+                    for _ in range(50):
+                        if told:
+                            break
+                        time.sleep(0.02)
+                    assert told == ["asked"]
+                finally:
+                    remotelink.unregister = real_unregister
+            finally:
+                remote.SHARING = was
+                remote.forget_cache()
+    finally:
+        jobs.JOBS, remote.current_marks, jobs.ORIGIN.h, storage.low_work_space, remote_api.doctor_log = real[0], real[1], real[2], real[4], real[5]
+        jobs._MADE.clear()
+        jobs._MADE.update(real[6])
+        if real[3] is not None:
+            jobs.STATUS["gpu_problem"] = real[3]
+    return "a removed guest's 3 jobs asked to stop, a late one never started, the others untouched"
+
+
 @check("sharing, a guest's status and jobs (app/guest_api.py): the status has exactly its own keys and none of the owner's (the restart banner, the "
        "Storage move, a training's project, the game question, the tour, Low profile, the app folder); the count ahead is a number; a guest's jobs "
        "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs; FrontMan's Recent and "
@@ -24568,7 +24709,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

@@ -343,6 +343,13 @@ the guest's own name. By id a thing is found only among a guest's own (`guest_ap
 `speak.speech_for`, `songs.song_for`); the owner's, another guest's and one that never was answer alike. What
 `job`, `cover_for` and `song_to_use` return is for acting on and is never sent.
 
+A removed guest's work stops: after every Remote route that writes (a person removed, a device removed with everyone
+it invited, the PC unlinked, and any way added later), `remote_api._drop_work` (in `handle`, after Remote's lock is
+let go: the order is a list's lock, then Remote's, never the other way) asks every job made for someone who is no
+longer a person here to stop (`jobs.drop_strays`), and a job that reaches the worker anyway never starts
+(`jobs.for_someone` in `run_job`). The owner's and the PC's own jobs are never asked; a record that can't be read
+lets no guest's job run. What the guest finished stays, the owner's to keep or delete.
+
 ### Jobs
 
 `core.jobs.Job(kind, title=None)` with SSE events at `/api/jobs/<id>/events`. `GET /api/jobs` lists jobs running or

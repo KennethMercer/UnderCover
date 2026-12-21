@@ -27,7 +27,7 @@ import threading
 import time
 from collections import deque
 
-from ..core import qr, remote, remotelink
+from ..core import jobs, qr, remote, remotelink
 from ..core.doctor import log as doctor_log
 from ..core.remote import RemoteError
 
@@ -93,6 +93,16 @@ def _poke(start: bool = False):
     link.poke()
 
 
+def _drop_work():
+    """After anything that may have changed who is a person here (a person removed, a device removed with everyone
+    it invited, the PC unlinked), with Remote's lock let go: the jobs made for anyone who is no longer a person here
+    are asked to stop. What they finished stays on the PC, the owner's to keep or delete."""
+    gone = jobs.drop_strays()
+    if gone:
+        doctor_log(f"Remote: {len(gone)} job{'s' if len(gone) != 1 else ''} of someone no longer on this PC "
+                   f"{'were' if len(gone) != 1 else 'was'} stopped ({', '.join(gone)}).")
+
+
 def handle(h, method: str, p: str) -> bool:
     if p != "/api/remote" and not p.startswith("/api/remote/"):
         return False
@@ -100,6 +110,9 @@ def handle(h, method: str, p: str) -> bool:
         _route(h, method, p)
     except RemoteError as e:
         h._error(str(e), e.status)
+    finally:
+        if method == "POST":   # whichever it was, and however it ended: one place, so a new way to lose a person can't forget it
+            _drop_work()
     return True
 
 
