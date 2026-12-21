@@ -51,8 +51,8 @@ def setup(answer, version: str = ""):
 def _heard(kind: str, info: dict):
     if kind == "enrolled":
         what = "became this PC's owner from afar (Link to Discord)" if info.get("new_owner") else "was added as a device"
-        if info.get("new_guest"):   # (the account's own name beside the owner's name for them: a link that went astray is seen at once)
-            theirs = f"their account's own name is {info['account']}" if info.get("account") else "their account gave no name"
+        if info.get("new_guest"):   # (what the account calls itself, which is whatever its holder wants: said, never a check)
+            theirs = f"their account calls itself {info['account']}" if info.get("account") else "their account gave no name"
             what = f"came in as a guest with an invite ({theirs})"
         announce(info, what)
     elif kind == "sites":
@@ -202,7 +202,7 @@ def _route(h, method: str, p: str):
     if p == "/api/remote/cancel-invite":
         if afar is not None and not afar.get("owner"):
             raise RemoteError("Only the owner cancels an invite.", 403)
-        n = remote.cancel_invite(b.get("id") if isinstance(b.get("id"), str) else None)
+        n = remote.cancel_invite(b.get("id"))   # (no id: all of them)
         if afar is not None:
             announce(afar, f"cancelled {n} invite{'s' if n != 1 else ''}")
         else:

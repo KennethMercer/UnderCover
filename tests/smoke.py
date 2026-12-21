@@ -20982,7 +20982,7 @@ def u_remote_invite():
             remote._MINTED.clear()
             # who may invite, and what an invite may give
             assert refused(remote.invite_code, "", status=400) and refused(remote.invite_code, "\u202e\x07 ", status=400)
-            for groups in (["library"], ["make", "voices"], ["tidy"], ["owner"], "make", [["make"]], None):
+            for groups in (["library"], ["make", "voices"], ["tidy"], ["owner"], "make", [["make"]], None, [], ()):
                 assert refused(remote.invite_code, "Robin", groups, status=400), groups
             assert refused(remote.invite_code, "Robin", ["make"], "bbbbbbbbbbbb", status=403), "a device that isn't here invited someone"
             got = remote.invite_code("  Robin\u202e <b>\n", ["make"])
@@ -21038,7 +21038,7 @@ def u_remote_invite():
             # what an invite gives is asked again when it is used; so is its mark
             inv = _link_parts(remote.invite_code("Dana")["url"])
             kept = on_disk()
-            for change in ({"groups": ["make", "voices"]}, {"groups": "make"}, {"pid": pid}, {"pid": "short"}, {"label": ""}):
+            for change in ({"groups": ["make", "voices"]}, {"groups": "make"}, {"groups": []}, {"pid": pid}, {"pid": "short"}, {"label": ""}):
                 time.sleep(0.02)
                 remote.state_file().write_text(json.dumps({**kept, "codes": [{**kept["codes"][0], **change}]}), encoding="utf-8")
                 remote.forget_cache()
@@ -21082,6 +21082,9 @@ def u_remote_invite():
             r = server._Replay("/api/remote/cancel-invite", {"id": ids[0]["id"]})
             assert remote_api.handle(r, "POST", "/api/remote/cancel-invite") and r.status == 200 and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 3
             assert refused(remote.enrol, _link_parts(ids[0]["url"])["code"], proof(dev[5], DANA), dev[5], status=403), "a cancelled invite worked"
+            for odd in (5, True, ["x"], {"id": 1}):   # an id that isn't text cancels nothing
+                r = server._Replay("/api/remote/cancel-invite", {"id": odd})
+                assert remote_api.handle(r, "POST", "/api/remote/cancel-invite") and r.status == 400 and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 3, odd
             assert remote.cancel_invite("nothing-like-it") == 0 and remote.cancel_invite(None) == remote.MAX_PEOPLE - 3 and not remote.public()["codes"]
             # at the PC, through the route: a link and its QR; the guest's coming is said with both names
             remote._MINTED.clear()
@@ -21092,7 +21095,7 @@ def u_remote_invite():
             dana = remote.enrol(_link_parts(got["url"])["code"], proof(dev[5], DANA, "dana.k"), dev[5], "Laptop")
             remote_api._heard("enrolled", dana)
             said = remote_api.NOTICES[-1]
-            assert said["who"] == "Dana" and "guest" in said["what"] and "dana.k" in said["what"], said
+            assert said["who"] == "Dana" and "guest" in said["what"] and "calls itself dana.k" in said["what"], said
             assert dana["pid"] not in (None, pid) and dana["pid"] not in marks
             # an invite made by a device that was removed since dies with it
             remote._MINTED.clear()
@@ -23006,11 +23009,11 @@ def u_remote_gate():
     guests = {
         "all": [
         ("GET", r"/|/index\.html"), ("GET", r"/static/(manifest\.webmanifest|icon-192\.png|icon-512\.png)"), ("GET", r"/static/.+"),
-        ("GET", r"/api/status"), ("GET", r"/api/voices"), ("GET", r"/api/jobs"), ("GET", r"/api/work"), ("GET", rf"/api/jobs/{_id}/events"),
-        ("POST", rf"/api/jobs/{_id}/cancel"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/themes"),
+        ("GET", r"/api/status"), ("GET", r"/api/jobs"), ("GET", rf"/api/jobs/{_id}/events"),
+        ("POST", rf"/api/jobs/{_id}/cancel"), ("GET", r"/api/themes"),
         ("GET", rf"/api/themes/{_id}/(theme\.css|preview\.png|fonts/{_id})")],
         "make": [
-        ("GET", r"/files/.+"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
+        ("GET", r"/files/.+"), ("GET", r"/api/voices"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
         ("GET", rf"/api/songs/{_id}(/key)?"), ("POST", r"/api/upload"), ("POST", r"/api/estimate"), ("POST", r"/api/covers"),
         ("POST", r"/api/preview"), ("POST", r"/api/songs/youtube"), ("POST", rf"/api/history/{_id}/again"), ("POST", rf"/api/history/{_id}/octaves"),
         ("POST", rf"/api/songs/{_id}/presep"), ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)"), ("POST", r"/api/speak/estimate"),
@@ -23026,7 +23029,7 @@ def u_remote_gate():
     for m, p in (("POST", "/api/auto"), ("GET", "/api/auto/plan"), ("GET", "/api/search"), ("POST", "/api/voices/install"), ("POST", "/api/voices/upload"),
                  ("DELETE", "/api/voices/a-voice"), ("POST", "/api/speak/cadence"), ("POST", "/api/speak/newvoice"), ("GET", "/api/train/projects"),
                  ("POST", "/api/train/projects"), ("GET", "/api/library/training"), ("GET", "/api/ear"), ("POST", "/api/ear/rate"),
-                 ("POST", "/api/work/pause"), ("POST", "/api/work/add"), ("POST", "/api/work/settings"), ("GET", "/api/work/candidates"),
+                 ("GET", "/api/work"), ("POST", "/api/work/pause"), ("POST", "/api/work/add"), ("POST", "/api/work/settings"), ("GET", "/api/work/candidates"),
                  ("GET", "/api/addons"), ("GET", "/api/storage"), ("GET", "/api/doctor"), ("POST", "/api/doctor/full"), ("GET", "/api/vault"),
                  ("GET", "/api/gamepause"), ("POST", "/api/gamepause"), ("POST", "/api/lowprofile"), ("POST", "/api/firstrun"),
                  ("GET", "/api/themes/a-theme/export"), ("POST", "/api/library/voices/a-voice/display"), ("POST", "/api/library/aside/a-voice/restore"),

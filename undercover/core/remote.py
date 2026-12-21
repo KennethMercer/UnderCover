@@ -287,7 +287,7 @@ def _clean_state(data: dict) -> dict:
                     "by": str(c.get("by") or "pc")[:12]}
             if c["kind"] == "invite":   # an invite carries who it is for, what it gives and the mark its person will have
                 groups = c.get("groups") if isinstance(c.get("groups"), list) else None
-                if (groups is None or any(g not in OPEN_GROUPS for g in groups) or not clean_name(c.get("label"))
+                if (not groups or any(g not in OPEN_GROUPS for g in groups) or not clean_name(c.get("label"))
                         or not isinstance(c.get("pid"), str) or not _PID.fullmatch(c["pid"]) or c["pid"] in marks):
                     continue
                 marks.add(c["pid"])
@@ -507,8 +507,8 @@ def invite_code(label, groups=("make",), by: str = "pc") -> dict:
     name = clean_name(label)
     if not name:
         raise RemoteError("Give them a name first, so you know whose work is whose.", 400)
-    if not isinstance(groups, (list, tuple)) or any(g not in OPEN_GROUPS for g in groups):
-        raise RemoteError("An invite can't give that.", 400)
+    if not isinstance(groups, (list, tuple)) or not groups or any(g not in OPEN_GROUPS for g in groups):   # (never an
+        raise RemoteError("An invite can't give that.", 400)                                               # invite to nothing)
     with _LOCK:
         st = _edit()
         if st["owner"] is None or st["pcid"] is None:
@@ -535,6 +535,8 @@ def invite_code(label, groups=("make",), by: str = "pc") -> dict:
 
 def cancel_invite(invite_id: str | None = None) -> int:
     """Cancel an invite that is still out (id: as public() names it), or all of them -> how many."""
+    if invite_id is not None and not isinstance(invite_id, str):
+        raise RemoteError("That isn't an invite.", 400)
     with _LOCK:
         st = _edit()
         gone = [c for c in st["codes"] if c["kind"] == "invite" and (invite_id is None or c["hash"][:12] == invite_id)]   # (the id is no secret: the card shows it)
@@ -878,7 +880,7 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
                 raise refused
         elif hit["kind"] == "invite":
             groups, pid = hit.get("groups"), hit.get("pid")
-            if (not SHARING or st["owner"] is None or not isinstance(groups, list) or any(g not in OPEN_GROUPS for g in groups)   # (what
+            if (not SHARING or st["owner"] is None or not isinstance(groups, list) or not groups or any(g not in OPEN_GROUPS for g in groups)   # (what
                     # an invite may give is asked again here: the set may have changed since it was made)
                     or not isinstance(pid, str) or not _PID.fullmatch(pid) or pid in _marks(st)
                     or (hit["by"] != "pc" and _device(st, hit["by"]) is None)):
