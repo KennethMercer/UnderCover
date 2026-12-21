@@ -19861,6 +19861,180 @@ def u_updater():
     shutil.rmtree(tmp, ignore_errors=True)
     return "signature, 9 field refusals, downgrade/seen, both hosts, redirects, size and hash, built-name deletes, routes, the key file"
 
+@check("the Doctor's graphics, tools and model checks with fixed inputs: the server's own GPU status (a problem with the processor offered, the processor, a card, still starting) and a driver changed since setup; ffmpeg without ffprobe, found, missing (deno only a warning); a model file gone that was there, one never fetched, empty, cut short, a wrong checksum, and the count")
+def u_doctor_fixed():
+    from types import SimpleNamespace
+    from undercover.core import doctor as D
+    saved = (D.manifest.gpu_driver, D.manifest.tool, D.setup_models.PINNED, D._cpu_fallback_ok)
+    try:
+        # the graphics card, from the running server's status (no torch here: the full probe is never reached with a status)
+        D._cpu_fallback_ok = lambda st: True
+        D.manifest.gpu_driver = lambda: None
+        row = lambda st, full=False: D.c_gpu({"status": st, "full": full, "manifest": {}})
+        r = row({"gpu_problem": "The card stopped answering."})[0]
+        assert r["state"] == "bad" and r["say"] == "The card stopped answering." and r["fix"]["id"] == "cpu", r
+        D._cpu_fallback_ok = lambda st: False
+        assert row({"gpu_problem": "x"})[0]["fix"] is None   # (no processor to fall back on: no button)
+        assert row({"cpu_mode": True, "backend": "cpu"})[0]["state"] == "info"
+        r = row({"gpu": "Radeon RX 7900 XTX", "vram_gb": 24, "backend": "rocm"})[0]
+        assert r["state"] == "ok" and r["say"] == "Radeon RX 7900 XTX · 24 GB", r
+        assert "Still checking" in row({})[0]["say"]
+        assert row({"gpu": "x", "vram_gb": 1}, full=False)[1:] == []   # (the driver only in full checks)
+        D.manifest.gpu_driver = lambda: {"name": "AMD", "version": "32.0.1", "date": "2026-11-01"}
+        same = D.c_gpu({"status": {"gpu": "x"}, "full": True, "manifest": {"gpu": {"driver": {"version": "32.0.1"}}}})[1]
+        moved = D.c_gpu({"status": {"gpu": "x"}, "full": True, "manifest": {"gpu": {"driver": {"version": "31.0.0"}}}})[1]
+        assert same["state"] == "ok" and moved["state"] == "info" and "it was 31.0.0" in moved["say"], (same, moved)
+        # ffmpeg and deno: found, ffmpeg without its ffprobe, missing
+        have = {}
+        D.manifest.tool = lambda name, folder=None: have.get(name)
+        rows = {r["id"]: r for r in D.c_tools({})}
+        assert rows["ffmpeg"]["state"] == "bad" and rows["deno"]["state"] == "warn" and rows["ffmpeg"]["fix"], rows
+        have.update(ffmpeg=Path("C:/t/ffmpeg.exe"), deno=Path("C:/t/deno.exe"))
+        rows = {r["id"]: r for r in D.c_tools({})}
+        assert rows["ffmpeg"]["state"] == "bad" and "ffprobe" in rows["ffmpeg"]["say"], rows   # (songs are read with both)
+        have["ffprobe"] = Path("C:/t/ffprobe.exe")
+        rows = {r["id"]: r for r in D.c_tools({})}
+        assert rows["ffmpeg"]["state"] == rows["deno"]["state"] == "ok", rows
+        # model files, in a temp models folder: pinned ones present, gone, never fetched, empty, cut short, damaged
+        with isolated_data():
+            m = D.path("models_dir")
+            m.mkdir(parents=True, exist_ok=True)
+            good, short, empty, damaged = b"good", b"cut", b"", b"evil"
+            for n, b in (("a/good.pt", good), ("a/short.pt", short), ("a/empty.pt", empty), ("a/damaged.pt", damaged)):
+                (m / n).parent.mkdir(parents=True, exist_ok=True)
+                (m / n).write_bytes(b)
+            import hashlib
+            sha = lambda b: hashlib.sha256(b).hexdigest()
+            D.setup_models.PINNED = {
+                "a/good.pt": {"part": "rvc", "size": 4, "sha256": sha(good)},
+                "a/short.pt": {"part": "rvc", "size": 9, "sha256": sha(b"123456789")},
+                "a/empty.pt": {"part": "rvc", "size": 0, "sha256": sha(b"")},
+                "a/damaged.pt": {"part": "rvc", "size": 4, "sha256": sha(b"good")},
+                "a/gone.pt": {"part": "separation", "size": 4, "sha256": sha(good)},
+                "a/later.pt": {"part": "whisper", "size": 4, "sha256": sha(good)}}
+            rec = {"a/gone.pt": {"size": 4, "sha256": sha(good)}}
+            fast = {"manifest": {"models": rec}, "full": False, "hash": lambda p: sha(p.read_bytes())}
+            rows = {r["id"]: r for r in D.c_models(fast)}
+            assert rows["model:a/gone.pt"]["state"] == "bad" and "is gone" in rows["model:a/gone.pt"]["say"], rows
+            assert "model:a/later.pt" not in rows   # (never fetched: it comes the first time it's needed)
+            assert "is empty" in rows["model:a/empty.pt"]["say"] and "not 9" in rows["model:a/short.pt"]["say"]
+            assert "model:a/damaged.pt" not in rows and "model:a/good.pt" not in rows   # (fast: the checksum isn't read)
+            assert rows["models"]["state"] == "bad" and "2 model files present; 1 more download" in rows["models"]["say"], rows["models"]
+            assert sorted(fast["broken_models"]) == ["a/empty.pt", "a/gone.pt", "a/short.pt"], fast["broken_models"]
+            full = {**fast, "full": True}
+            rows = {r["id"]: r for r in D.c_models(full)}
+            assert "checksum" in rows["model:a/damaged.pt"]["say"] and "model:a/good.pt" not in rows
+            assert rows["models"]["say"].startswith("1 model file checked against their checksums"), rows["models"]
+            assert rows["models"]["fix"]["id"] == "models"   # (more than one damaged: one button for all)
+    finally:
+        D.manifest.gpu_driver, D.manifest.tool, D.setup_models.PINNED, D._cpu_fallback_ok = saved
+    return "graphics card 6 ways, tools 3, model files 6 ways fast and full"
+
+
+@check("the voice engine's model on the processor, tiny and seeded: the v2 model with pitch (training's own class) and without turn T frames of HuBERT features into T x hop samples; a streamed part (skip_head, return_length) is that many frames long; the output is finite")
+def u_rvc_units():
+    import torch
+    from undercover.core.engine.rvc.synth import SynthesizerTrnMs768NSFsid, SynthesizerTrnMs768NSFsid_nono
+    from undercover.doubleagent.trainer import SR_CFG, model_config
+    torch.manual_seed(0)
+    sr = 40000
+    c = SR_CFG[sr]
+    hop = c["hop"]
+    real = model_config(sr)
+    assert real[0] == c["n_fft"] // 2 + 1 and real[12] == c["up"] and real[-1] == sr and len(real) == 18   # (the shape training builds)
+    import math
+    assert math.prod(c["up"]) == hop, "the generator's upsampling must make one hop per frame"
+    # the same layout, small: hidden 16, one layer, one resblock
+    tiny = [real[0], real[1], 16, 16, 32, 2, 1, 3, 0, "1", [3], [[1, 3, 5]], c["up"], 32, c["up_k"], 4, 8, sr]
+    T = 24
+    phone = torch.randn(1, T, 768)
+    lengths = torch.tensor([T])
+    pitch = torch.randint(1, 255, (1, T))
+    nsff0 = torch.full((1, T), 220.0)
+    sid = torch.tensor([0])
+    with torch.no_grad():
+        net = SynthesizerTrnMs768NSFsid(*tiny, is_half=False).eval()
+        o, mask, _ = net.infer(phone, lengths, pitch, nsff0, sid)
+        assert tuple(o.shape) == (1, 1, T * hop) and torch.isfinite(o).all(), tuple(o.shape)
+        assert tuple(mask.shape) == (1, 1, T)
+        part = net.infer(phone, lengths, pitch, nsff0, sid, skip_head=8, return_length=10)[0]
+        assert tuple(part.shape) == (1, 1, 10 * hop), tuple(part.shape)
+        nono = SynthesizerTrnMs768NSFsid_nono(*tiny, is_half=False).eval()
+        o2 = nono.infer(phone, lengths, sid)[0]
+        assert tuple(o2.shape) == (1, 1, T * hop) and torch.isfinite(o2).all(), tuple(o2.shape)
+    return f"{T} frames -> {T * hop} samples at {sr} Hz, a streamed part, with and without pitch"
+
+
+@check("Restart (POST /api/restart, the PC's) with the server stubbed: nothing running restarts at once; work that can't stop halfway refuses even with now; a cover refuses with now_ok; with now it stops the cover and restarts; and core/relaunch waits for the old process, logs it, and starts the server with the same arguments")
+def u_restart():
+    import io
+    from types import SimpleNamespace
+    from undercover.app import server as S
+    from undercover.core import relaunch as RL
+    calls = []
+    saved = (S.SERVER, dict(S.JOBS), S._unfinished_work, S.RESTART.is_set())
+
+    def handler(body):
+        h = S.Handler.__new__(S.Handler)
+        h._body = lambda: body
+        h.said = None
+        h._json = lambda obj, status=200: setattr(h, "said", (status, obj))
+        return h
+
+    def job(kind, title):
+        return SimpleNamespace(kind=kind, title=title, finished=False, cancel=False, control=SimpleNamespace(stop=False))
+    import time
+    try:
+        S.SERVER = SimpleNamespace(shutdown=lambda: calls.append("shutdown"))
+        S.JOBS.clear()
+        S._unfinished_work = lambda: [j for j in S.JOBS.values() if not j.finished]
+        from undercover.core import worklist
+        was_active, worklist.active = worklist.active, (lambda: False)
+        try:
+            S.RESTART.clear()
+            h = handler({}); h._restart(); time.sleep(0.2)
+            assert h.said == (200, {"ok": True}) and S.RESTART.is_set() and calls == ["shutdown"], (h.said, calls)
+            S.RESTART.clear(); calls.clear()
+            S.JOBS["m"] = job("move", "Moving the library")
+            h = handler({"now": True}); h._restart()
+            assert h.said[0] == 409 and h.said[1]["busy"] == ["Moving the library"] and not S.RESTART.is_set() and not calls
+            S.JOBS.clear()
+            cover = S.JOBS["c"] = job("cover", "A cover")
+            h = handler({}); h._restart()
+            assert h.said[0] == 409 and h.said[1]["now_ok"] and "A cover is still being made" in h.said[1]["error"] and not S.RESTART.is_set()
+            h = handler({"now": True}); h._restart(); time.sleep(0.2)
+            assert h.said == (200, {"ok": True, "stopped": ["A cover"]}) and cover.cancel and cover.control.stop, h.said
+            assert S.RESTART.is_set() and calls == ["shutdown"]
+        finally:
+            worklist.active = was_active
+    finally:
+        S.SERVER = saved[0]
+        S.JOBS.clear(); S.JOBS.update(saved[1])
+        S._unfinished_work = saved[2]
+        (S.RESTART.set if saved[3] else S.RESTART.clear)()
+    # relaunch: waits for the old pid, says so in the log, starts the server with the arguments it was given
+    import tempfile
+    got = {}
+    old = (RL.ROOT, RL.wait_for_exit, RL.platform.start_detached, RL.platform.console_python, list(sys.argv))
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            RL.ROOT = Path(td)
+            RL.wait_for_exit = lambda pid: got.setdefault("waited", pid) == 4242
+            RL.platform.console_python = lambda: "py.exe"
+            RL.platform.start_detached = lambda cmd, cwd=None, log=None: got.update(cmd=cmd, cwd=cwd, log=bool(log))
+            sys.argv = ["relaunch", "4242", "--no-browser", "--restarted", "--port", "7862"]
+            RL.main()
+            text = (Path(td) / "logs" / "server.log").read_text(encoding="utf-8")
+            assert got["waited"] == 4242 and "old server 4242 exited" in text, (got, text)
+            assert got["cmd"] == ["py.exe", "-m", "undercover.server", "--no-browser", "--restarted", "--port", "7862"] and got["cwd"] == Path(td) and got["log"], got
+            sys.argv = ["relaunch", "0"]
+            RL.main()
+            assert "start: in the background" in (Path(td) / "logs" / "server.log").read_text(encoding="utf-8")
+        finally:
+            RL.ROOT, RL.wait_for_exit, RL.platform.start_detached, RL.platform.console_python = old[:4]
+            sys.argv[:] = old[4]
+    return "4 restart answers, relaunch with and without an old process"
+
 
 @check("drill into a running job: a job says its steps (planned, now, done with their time, skipped, failed), Deep Cover's facts once per change, and a short log whose progress lines fold; /api/jobs carries the log only while a job runs (and for the one that ended last); the page opens the sheet from the strip and says hours over 90 min")
 def u_drill_in():
@@ -22754,7 +22928,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
