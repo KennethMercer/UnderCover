@@ -20982,7 +20982,7 @@ def u_remote_invite():
             remote._MINTED.clear()
             # who may invite, and what an invite may give
             assert refused(remote.invite_code, "", status=400) and refused(remote.invite_code, "\u202e\x07 ", status=400)
-            for groups in (["library"], ["make", "voices"], ["tidy"], ["owner"], "make", [["make"]], None):
+            for groups in (["library"], ["make", "voices"], ["tidy"], ["owner"], "make", [["make"]], None, [], ()):
                 assert refused(remote.invite_code, "Robin", groups, status=400), groups
             assert refused(remote.invite_code, "Robin", ["make"], "bbbbbbbbbbbb", status=403), "a device that isn't here invited someone"
             got = remote.invite_code("  Robin\u202e <b>\n", ["make"])
@@ -21038,7 +21038,7 @@ def u_remote_invite():
             # what an invite gives is asked again when it is used; so is its mark
             inv = _link_parts(remote.invite_code("Dana")["url"])
             kept = on_disk()
-            for change in ({"groups": ["make", "voices"]}, {"groups": "make"}, {"pid": pid}, {"pid": "short"}, {"label": ""}):
+            for change in ({"groups": ["make", "voices"]}, {"groups": "make"}, {"groups": []}, {"pid": pid}, {"pid": "short"}, {"label": ""}):
                 time.sleep(0.02)
                 remote.state_file().write_text(json.dumps({**kept, "codes": [{**kept["codes"][0], **change}]}), encoding="utf-8")
                 remote.forget_cache()
@@ -21082,6 +21082,9 @@ def u_remote_invite():
             r = server._Replay("/api/remote/cancel-invite", {"id": ids[0]["id"]})
             assert remote_api.handle(r, "POST", "/api/remote/cancel-invite") and r.status == 200 and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 3
             assert refused(remote.enrol, _link_parts(ids[0]["url"])["code"], proof(dev[5], DANA), dev[5], status=403), "a cancelled invite worked"
+            for odd in (5, True, ["x"], {"id": 1}):   # an id that isn't text cancels nothing
+                r = server._Replay("/api/remote/cancel-invite", {"id": odd})
+                assert remote_api.handle(r, "POST", "/api/remote/cancel-invite") and r.status == 400 and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 3, odd
             assert remote.cancel_invite("nothing-like-it") == 0 and remote.cancel_invite(None) == remote.MAX_PEOPLE - 3 and not remote.public()["codes"]
             # at the PC, through the route: a link and its QR; the guest's coming is said with both names
             remote._MINTED.clear()
@@ -21092,7 +21095,7 @@ def u_remote_invite():
             dana = remote.enrol(_link_parts(got["url"])["code"], proof(dev[5], DANA, "dana.k"), dev[5], "Laptop")
             remote_api._heard("enrolled", dana)
             said = remote_api.NOTICES[-1]
-            assert said["who"] == "Dana" and "guest" in said["what"] and "dana.k" in said["what"], said
+            assert said["who"] == "Dana" and "guest" in said["what"] and "calls itself dana.k" in said["what"], said
             assert dana["pid"] not in (None, pid) and dana["pid"] not in marks
             # an invite made by a device that was removed since dies with it
             remote._MINTED.clear()
@@ -21634,7 +21637,7 @@ def u_remote_link():
         elif f["type"] == L.STATE:
             assert set(json.loads(payload)) <= {"status", "jobs", "ask", "off"}, f"{f['name']}: a key this end never sends"
     saved = (L.POLL_LINKING, L.HANDSHAKE_S)
-    paces = (L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE)
+    paces = (L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK)
     relay = _FakeRelay()
     with isolated_data():
         remote.forget_cache()
@@ -21798,7 +21801,7 @@ def u_remote_link():
             def polls():
                 return [a for a in asked if a[1] in told]
 
-            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = 0.2, 0.1, 1.2
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = 0.2, 0.1, 1.2, 0.0
             assert not polls() and link._watcher is None, "the PC looked at its status for a page that never asked"
             b1.send(L.WATCH, 0, b"{}")
             assert state(b1) == {"status": {"n": 1}, "jobs": []}, "a page that starts watching isn't told the whole state"
@@ -21834,6 +21837,31 @@ def u_remote_link():
             told["/api/jobs"] = ["x" * (L.MAX_CHUNK + 5)]
             assert state(b1) == {"ask": ["jobs"]}
             assert state(b1, 4.0) == {}, "a large part that didn't change was said again"
+            # ... and no more often than its pace, however often it changes (each asking costs the relay three messages):
+            # a change inside the pace waits, and is named when the pace is up, as it is then
+            L.STATE_ASK = 2.0
+            told["/api/jobs"] = ["y" * (L.MAX_CHUNK + 5)]
+            t0 = time.time()
+            assert state(b1) == {"ask": ["jobs"]}
+            for n in range(3):
+                time.sleep(0.25)
+                told["/api/jobs"] = [str(n) * (4 * L.MAX_CHUNK)]   # (longer than is kept at all: measured, named, never held)
+            heard = []
+            while not any(h and "ask" in h for h in heard) and time.time() - t0 < 8:
+                heard.append(state(b1, 1.0))
+            took = time.time() - t0
+            assert heard[-1] == {"ask": ["jobs"]} and 1.8 < took < 6 and all(h in (None, {}) for h in heard[:-1]), (took, heard)
+            told["/api/status"] = {"n": 5.5}
+            assert state(b1) == {"status": {"n": 5.5}}, "a part that fits waited behind one that doesn't"
+            L.STATE_ASK = 0.0
+            # an answer that only fits a frame once it is written with nothing spare goes as a part, and is the same value
+            wide = ["\u00e9" * 20000, {"a": [1, 2, 3], "f": 0.1, "e": 1e-07, "big": 2 ** 70, "z": -0.0, "s": "a\u2028b\"\\/\U0001f3b5", "n": None, "t": True}]
+            assert L.STATE_KEEP > len(json.dumps(wide)) > L.STATE_PART > len(json.dumps(wide, ensure_ascii=False).encode())
+            told["/api/jobs"] = wide
+            got = state(b1)
+            assert got == {"jobs": wide} and repr(got["jobs"][1]) == repr(wide[1]), str(got)[:80]
+            assert L._compact(b'{"a": NaN}') is None and L._compact(b"not json") is None and L._compact(b'"\\ud800"') is None
+            assert L._compact(b'{ "a" : [ 1 , 2 ] }') == b'{"a":[1,2]}'
             told["/api/status"], told["/api/jobs"] = "s" * 40000, "j" * 40000
             first, second = state(b1), state(b1)
             assert [first, second] == [{"status": "s" * 40000}, {"jobs": "j" * 40000}], (str(first)[:40], str(second)[:40])
@@ -21865,7 +21893,7 @@ def u_remote_link():
                 bw.send(L.WATCH, sid, raw)
                 relay.saw("drop", n)
             assert b1.get("/who")[0] == 200 and state(b1, 0.5) is None
-            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = paces
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = paces
             # a second session with the same device: known at once, no enrolling
             b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
             kind, sid, payload = b2.open()
@@ -22029,7 +22057,7 @@ def u_remote_link():
             link.stop()
             relay.close()
             L.POLL_LINKING, L.HANDSHAKE_S = saved
-            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = paces
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = paces
             remote.forget_cache()
     return f"{sessions} sessions; 1.5 MiB up and 5 MiB down within their windows; 2 MiB in {first} relay messages; reconnects with its pass"
 
@@ -23019,11 +23047,11 @@ def u_remote_gate():
     guests = {
         "all": [
         ("GET", r"/|/index\.html"), ("GET", r"/static/(manifest\.webmanifest|icon-192\.png|icon-512\.png)"), ("GET", r"/static/.+"),
-        ("GET", r"/api/status"), ("GET", r"/api/voices"), ("GET", r"/api/jobs"), ("GET", r"/api/work"), ("GET", rf"/api/jobs/{_id}/events"),
-        ("POST", rf"/api/jobs/{_id}/cancel"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/themes"),
+        ("GET", r"/api/status"), ("GET", r"/api/jobs"), ("GET", rf"/api/jobs/{_id}/events"),
+        ("POST", rf"/api/jobs/{_id}/cancel"), ("GET", r"/api/themes"),
         ("GET", rf"/api/themes/{_id}/(theme\.css|preview\.png|fonts/{_id})")],
         "make": [
-        ("GET", r"/files/.+"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
+        ("GET", r"/files/.+"), ("GET", r"/api/voices"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
         ("GET", rf"/api/songs/{_id}(/key)?"), ("POST", r"/api/upload"), ("POST", r"/api/estimate"), ("POST", r"/api/covers"),
         ("POST", r"/api/preview"), ("POST", r"/api/songs/youtube"), ("POST", rf"/api/history/{_id}/again"), ("POST", rf"/api/history/{_id}/octaves"),
         ("POST", rf"/api/songs/{_id}/presep"), ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)"), ("POST", r"/api/speak/estimate"),
@@ -23039,7 +23067,7 @@ def u_remote_gate():
     for m, p in (("POST", "/api/auto"), ("GET", "/api/auto/plan"), ("GET", "/api/search"), ("POST", "/api/voices/install"), ("POST", "/api/voices/upload"),
                  ("DELETE", "/api/voices/a-voice"), ("POST", "/api/speak/cadence"), ("POST", "/api/speak/newvoice"), ("GET", "/api/train/projects"),
                  ("POST", "/api/train/projects"), ("GET", "/api/library/training"), ("GET", "/api/ear"), ("POST", "/api/ear/rate"),
-                 ("POST", "/api/work/pause"), ("POST", "/api/work/add"), ("POST", "/api/work/settings"), ("GET", "/api/work/candidates"),
+                 ("GET", "/api/work"), ("POST", "/api/work/pause"), ("POST", "/api/work/add"), ("POST", "/api/work/settings"), ("GET", "/api/work/candidates"),
                  ("GET", "/api/addons"), ("GET", "/api/storage"), ("GET", "/api/doctor"), ("POST", "/api/doctor/full"), ("GET", "/api/vault"),
                  ("GET", "/api/gamepause"), ("POST", "/api/gamepause"), ("POST", "/api/lowprofile"), ("POST", "/api/firstrun"),
                  ("GET", "/api/themes/a-theme/export"), ("POST", "/api/library/voices/a-voice/display"), ("POST", "/api/library/aside/a-voice/restore"),
