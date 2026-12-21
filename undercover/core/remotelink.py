@@ -53,6 +53,8 @@ OUT_QUEUE = 8 << 20            # sealed bytes waiting for the connection, all se
 IN_WINDOW = 1 << 20            # body bytes a browser may send on a stream before we grant more
 MAX_STREAMS = 16               # requests in flight per session
 MAX_UPLOADS = 4                # of those, requests with a body
+MAX_REFUSALS = 64              # requests refused for being too many, in a row: the next one ends the session
+FULL_REFUSALS = 4              # ... and this few while enough is already waiting for the connection (OUT_QUEUE)
 MAX_REQ = 16384                # a REQ's JSON
 MAX_PATH = 2048
 MAX_WATCH = 64                 # a WATCH's JSON
@@ -262,6 +264,7 @@ class Session:
         self.streams: dict[int, Stream] = {}
         self._out = threading.Lock()      # seal and queue as one step
         self._last = 0                    # the highest stream number seen (they only go up)
+        self._refused = 0                 # requests refused in a row for being too many (a refusal is a frame too)
         self.watch: dict | None = None    # pushed status, once the browser asked: {on, hidden, soon, sent, at, said}
 
     # ---- out
@@ -440,7 +443,10 @@ class Session:
             return self.close()
         live = list(self.streams.values())   # (a snapshot: request threads remove their streams as they finish)
         busy = len(live) >= MAX_STREAMS or (length and sum(1 for x in live if x.length) >= MAX_UPLOADS)
-        if busy:
+        if busy:   # a refusal is a frame like any other, and nothing holds it back: a session that keeps asking is ended
+            self._refused += 1
+            if self._refused > (FULL_REFUSALS if self.link.full() else MAX_REFUSALS):
+                return self.close()
             try:
                 s.respond(429, {"Content-Type": "application/json"})
                 self.send(BODY, sid, b'{"error": "Too many requests at once from this page."}')
@@ -448,6 +454,7 @@ class Session:
             except Gone:
                 pass
             return
+        self._refused = 0
         self.streams[sid] = s
         req = Request(who, r["m"], r["p"], headers, length, s)
         threading.Thread(target=self._answer, args=(req,), daemon=True, name=f"remote-{self.n}-{sid}").start()
@@ -548,6 +555,11 @@ class Link:
             if self._due is None or due < self._due:
                 self._due = due
             self._cv.notify_all()
+
+    def full(self) -> bool:
+        """More than the cap is waiting for the connection already."""
+        with self._cv:
+            return self._waiting > OUT_QUEUE
 
     def room(self, stream: Stream):
         """An answer's body waits here while enough is already waiting for the connection. A browser can grant credit
