@@ -27,7 +27,7 @@ import threading
 import time
 from collections import deque
 
-from ..core import qr, remote, remotelink
+from ..core import jobs, qr, remote, remotelink
 from ..core.doctor import log as doctor_log
 from ..core.remote import RemoteError
 
@@ -93,6 +93,15 @@ def _poke(start: bool = False):
     link.poke()
 
 
+def _drop_work():
+    """After a person is removed or the PC unlinked, with Remote's lock let go: the jobs made for anyone who is no
+    longer a person here are asked to stop. What they finished stays on the PC, the owner's to keep or delete."""
+    gone = jobs.drop_strays()
+    if gone:
+        doctor_log(f"Remote: {len(gone)} job{'s' if len(gone) != 1 else ''} of someone no longer on this PC "
+                   f"{'were' if len(gone) != 1 else 'was'} stopped ({', '.join(gone)}).")
+
+
 def handle(h, method: str, p: str) -> bool:
     if p != "/api/remote" and not p.startswith("/api/remote/"):
         return False
@@ -140,6 +149,7 @@ def _route(h, method: str, p: str):
             link.drop_all()
         old = remote.unlink()
         doctor_log("Remote: unlinked at the PC. Everyone was dropped; the next link starts fresh.")
+        _drop_work()
         if old is not None:   # tell the relay to forget the old name (best effort: it is useless without the key anyway)
             threading.Thread(target=remotelink.unregister, args=(old,), daemon=True, name="remote-unlink").start()
         _poke()
@@ -171,6 +181,7 @@ def _route(h, method: str, p: str):
         gone = remote.remove_person(str(b.get("sub") or ""))
         if link is not None:
             link.drop_devices(gone)
+        _drop_work()
         if afar is not None:
             announce(afar, "removed a person")
         else:

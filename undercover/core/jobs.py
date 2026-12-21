@@ -933,6 +933,33 @@ def serve_between(before=None):
         run_job(other, fn)
 
 
+def for_someone(job: "Job") -> bool:
+    """Whether a job may still run for whom it was made: the owner's and the PC's own always, a guest's only while
+    its mark is a person's on this PC (core/remote.py). A record that can't be read lets no guest's job run."""
+    by = job.by
+    if by is None:
+        return True
+    try:
+        from . import remote
+        return by in remote.current_marks()
+    except Exception:   # noqa: BLE001 - not knowing is a no
+        return False
+
+
+def drop_strays() -> list:
+    """Ask every job made for a guest who is no longer a person here to stop: the waiting ones end when their turn
+    comes, the running one at its next look (as Cancel does). -> their ids. Called once Remote's record has changed
+    and its lock is let go (a person removed, the PC unlinked): never while Remote's lock is held."""
+    with _CAP_LOCK:
+        every = list({**_MADE, **dict(JOBS)}.values())
+    gone = []
+    for j in every:
+        if not j.finished and not for_someone(j):
+            j.cancel = True
+            gone.append(j.id)
+    return gone
+
+
 def run_job(job: "Job", fn):
     """Run one queued GPU job (also called between training steps, so covers don't wait for training)."""
     if STATUS.get("gpu_problem"):
@@ -944,7 +971,7 @@ def run_job(job: "Job", fn):
         job.finish("error", message=f"Only {low[1] / 1e9:.1f} GB free on drive {low[0]}. "
                                     "Free some space (Library → Clean up) and try again.")
         return
-    if job.cancel:
+    if job.cancel or not for_someone(job):   # (made for a guest who has been removed since: it never starts)
         job.finish("cancelled", message="Cancelled.")
         return
     if storage.MOVING:   # SafeHouse is moving UnderCover's files: nothing may read or write them meanwhile
