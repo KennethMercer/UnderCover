@@ -326,7 +326,8 @@ def register_song(tmp: Path, name: str, sha256_hex: str | None = None, extra: di
         except (OSError, ValueError):
             old = None
         old = old if isinstance(old, dict) and not new else None
-        held = (holders(old) if old else set()) | {who}
+        held = (holders(old) if old else set() if new else {OWNER}) | {who}   # (a file that was here with nothing readable
+        #                                                                      beside it was the owner's before it was anyone's)
         names = {k: v for k, v in (old.get("names") or {}).items() if isinstance(k, str) and isinstance(v, str)} if old and isinstance(old.get("names"), dict) else {}
         if old and who != OWNER:
             meta = {**old, "names": {**names, who: name[:200]}}

@@ -21228,6 +21228,11 @@ def u_share_marks():
             assert got["id"] != sid and songs.holders(got) == {ROBIN} and got["name"] == "Robin's own.flac" and "names" not in got
             got = bring("Found it.flac")
             assert songs.holders(got) == {songs.OWNER, ROBIN} and got["name"] == "Found it.flac" and got["names"] == {ROBIN: "Robin's own.flac"}, got.get("names")
+            # a song whose description is lost was here before the guest: the owner still holds it
+            (path("uploads_dir") / f"{sid}.json").write_text("{half", encoding="utf-8")
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.05)).astype("float32"), 44100)
+            got = bring("Mine, they say.flac", DANA)
+            assert got["id"] == sid and songs.holders(got) == {songs.OWNER, DANA}, "a guest took a song whose description was lost"
         finally:
             jobs.ORIGIN.h = before
     return "8 forms that are no mark; guest, owner, guest, owner on one worker; a song with three holders keeps its first name"
