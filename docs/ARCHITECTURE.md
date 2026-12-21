@@ -1006,7 +1006,7 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   the library and working folders and a rename that would carry anything out of them, except the re-made working files that delete named itself (`trash.allow`: stems,
   a key, a speech's sentences; never a training project or a trash). `item.json` is read as outside input every
   time: an item that doesn't check out, or whose folder is a link or a junction, is listed as unreadable and nothing
-  acts on it. A take that was cut short is
+  acts on it; nothing goes into a trash folder that is itself a link. A take that was cut short is
   settled at the next start without deleting anything. Emptying is by hand, at the PC only; nothing empties on a
   timer. A tray's roll-off under a job that was asked from afar goes to the trash too (`jobs.running_afar`), and who
   asked stays with work that waits: a resume entry and a queue item keep it, so the job that Resume, a game's pause,

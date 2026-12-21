@@ -174,10 +174,11 @@ def root(key: str) -> Path:
     return path(key) / DIR
 
 
-def _plain(key: str, name: str) -> bool:
+def _plain(key: str, name: str = "") -> bool:
     """An item's folder is a real folder in its key's own trash: no link and no junction (Path.is_symlink() doesn't
     see a junction), and not inside a .trash that is one. Everything under it is compared by real path, so a folder
-    that leads elsewhere would make "inside the item" mean "inside wherever it leads"."""
+    that leads elsewhere would make "inside the item" mean "inside wherever it leads". No name: the key's trash
+    folder itself (one that isn't there yet is fine)."""
     return storage._same(Path(os.path.realpath(root(key) / name)), Path(os.path.realpath(path(key))) / DIR / name)
 
 
@@ -285,6 +286,8 @@ def take(kind: str, label: str, parts, record: dict | None = None, who: dict | N
             record = KINDS[kind]["check"](record or {}, todo)   # (what will be read back must pass its own check now)
         except ValueError as e:
             raise ModelError(f"That can't go to the trash from afar ({e}); delete it at the PC.") from None
+        if not all(_plain(p["key"]) for p in todo):   # (it would carry the thing off to wherever the link leads)
+            raise ModelError("The trash folder on the PC is a link to somewhere else, so nothing goes into it; delete this at the PC.")
         item_id = secrets.token_hex(6)
         while any((root(k) / item_id).exists() for k in KEYS):
             item_id = secrets.token_hex(6)

@@ -21379,6 +21379,14 @@ def u_trash():
             except ModelError:
                 pass
             assert trash.empty([yid]) == {"removed": [], "freed": 0} and _trash_snap(t) == snap
+            zparts = _trash_thing("z")   # and nothing more goes into it
+            snap = _trash_snap(t)
+            try:
+                trash.take("thing", "z", zparts, {"n": 3})
+                raise AssertionError("a thing went into a trash that leads elsewhere")
+            except ModelError as e:
+                assert "link" in str(e), e
+            assert _trash_snap(t) == snap and all(p.exists() for p in zparts)
             os.rmdir(trash.root("output_dir"))
             os.rename(away / "whole", trash.root("output_dir"))
             assert trash.restore(yid)["whole"] and (out / "y.bin").exists() and trash.items() == []
