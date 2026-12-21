@@ -21915,7 +21915,13 @@ def u_guest_views():
                 assert "holders" not in shared and "names" not in shared and "private" not in json.dumps(shared) and "Dana" not in json.dumps(shared) and DANA not in json.dumps(shared)
                 assert songs.for_guest(songs.song_for(ROBIN, r_song["id"]), ROBIN)["title"] == "Robin's tune"
                 assert songs.for_guest({**on_disk, "names": {ROBIN: "A title. With a dot"}}, ROBIN)["title"] == "A title. With a dot"   # (a fetched song's name is its title)
-                assert songs.for_guest(on_disk, "pc")["name"] == on_disk["name"] and songs.for_guest(on_disk, None).keys() == shared.keys()
+                # no name of their own on record for a song others hold too: plainly "Song", never another's name for it
+                for who in ("pc", None, ROBIN.upper(), "ef" * 8):
+                    assert songs.for_guest(on_disk, who)["name"] == songs.for_guest(on_disk, who)["title"] == "Song" and songs.for_guest(on_disk, who).keys() == shared.keys(), who
+                assert songs.for_guest({**on_disk, "names": {DANA: "what Dana calls it.flac"}}, ROBIN)["title"] == "Song"
+                assert songs.for_guest({**on_disk, "names": "damaged"}, ROBIN)["name"] == "Song" and "private" not in json.dumps(songs.for_guest({**on_disk, "names": None}, ROBIN))
+                alone = songs.song_meta(d_song["id"])   # (held by Dana alone: the name on it is Dana's own)
+                assert songs.holders(alone) == {DANA} and songs.for_guest(alone, DANA)["title"] == "Dana's tune" and songs.for_guest(alone, ROBIN)["title"] == "Song"
                 said = set()
                 for mark, sid in ((ROBIN, d_song["id"]), (DANA, r_song["id"]), (ROBIN, "0" * 16), (ROBIN, None), (ROBIN, "../" + o_song["id"]), (None, o_song["id"]), ("pc", o_song["id"])):
                     try:

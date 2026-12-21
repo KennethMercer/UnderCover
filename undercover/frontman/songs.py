@@ -345,12 +345,16 @@ SONG_KEYS = ("id", "name", "title", "file", "url", "duration", "sample_rate", "c
 
 def for_guest(meta: dict, mark) -> dict:
     """A song's description as a guest who holds it is given it: a list of its keys, under their own name for it
-    (the name they brought it by) where they have one. Every answer that carries a song to a guest goes through
+    (the name they brought it by). The name on the description itself is theirs only while nobody else holds the
+    song; held with others and with no name of their own on record (a description damaged or changed by hand), it
+    is plainly "Song", never someone else's name for it. Every answer that carries a song to a guest goes through
     here: the lists, a song by its id, and the answer to an upload or a fetch."""
     out = {k: meta[k] for k in SONG_KEYS if k in meta}
     mine = _names(meta).get(mark) if jobs.is_mark(mark) else None
     if mine:
         out["name"], out["title"] = mine, Path(mine).stem if Path(mine).suffix.lower() in AUDIO_EXT else mine
+    elif holders(meta) != {mark}:
+        out["name"] = out["title"] = "Song"
     return out
 
 
