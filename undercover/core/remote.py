@@ -57,10 +57,17 @@ MAX_SITES = 8           # a relay's site list
 SITES_FRESH_S = 86400   # ... signed at most this long ago
 USED_EVERY = 300        # write "last used" at most this often (s)
 GROUPS = ("make", "library", "voices", "tidy")
+OPEN_GROUPS = ("make",)  # ... of which an invite can give these today. The others aren't built: a group outside this
+#                          set is never taken from a request, a code or the file
+INVITE_S = 86400        # an invite
+INVITES_PER_HOUR = 3
+MAX_PEOPLE = 8          # on a PC, the owner included; an invite that is still out counts as a person
+MAX_RETIRED = 256       # the pids of people who were removed, remembered so none is given twice
 
 _SUB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _PCID = re.compile(r"[0-9a-f]{32}")
+_PID = re.compile(r"[0-9a-f]{16}")   # a guest's mark on what they make (never the account id, which stays in this file)
 _B64U = re.compile(r"[A-Za-z0-9_-]*")
 _KID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _HOST = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
@@ -120,6 +127,11 @@ def offered() -> bool:
     return _UNREADABLE[0] is not None   # (a record that can't be read may be a linked PC's: its card says why Remote is off)
 
 
+SHARING = False   # Inviting people. Off until every part of it is built and reviewed: no invite is made and none is
+#                   taken while it is off, on a test copy too (the checks switch it on for themselves).
+NO_SHARING_WHY = "Inviting people isn't part of this release yet."
+
+
 def pc_name() -> str:
     """What this PC is called on a visitor's screen: said only to a device that is let in (HELLO). The owner's own
     name for it (set_name), else the machine's."""
@@ -164,7 +176,7 @@ def _file_key(f: Path):
 def _blank() -> dict:
     return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(HOME)), "pcid": None,
             "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None, "sites": None, "site": None,
-            "name": None}
+            "name": None, "retired": []}
 
 
 def _address(v, site: bool) -> str | None:
@@ -247,23 +259,39 @@ def _clean_state(data: dict) -> dict:
                                 "added": float(d.get("added") or 0), "added_by": str(d.get("added_by") or "pc")[:12],
                                 "used": float(d.get("used") or 0)})
         st["people"].append({"sub": p["sub"], "label": clean_name(p.get("label"), "someone"), "owner": False,
-                             "groups": [g for g in p.get("groups") or [] if g in GROUPS], "may_add": p.get("may_add") is not False,
+                             "groups": [g for g in p.get("groups") or [] if g in OPEN_GROUPS], "may_add": p.get("may_add") is not False,
                              "invited_by": (str(p["invited_by"])[:12] if p.get("invited_by") else None),
-                             "added": float(p.get("added") or 0), "devices": devices[:MAX_DEVICES]})
+                             "added": float(p.get("added") or 0), "devices": devices[:MAX_DEVICES],
+                             "pid": p.get("pid") if isinstance(p.get("pid"), str) and _PID.fullmatch(p["pid"]) else None,
+                             "account": clean_name(p.get("account")) or None})
     owner = data.get("owner")
     if isinstance(owner, str) and any(p["sub"] == owner for p in st["people"]):
         st["owner"] = owner
         for p in st["people"]:
             p["owner"] = p["sub"] == owner
+    st["retired"] = [x for x in data.get("retired") or [] if isinstance(x, str) and _PID.fullmatch(x)][-MAX_RETIRED:]
+    marks = set(st["retired"])   # one pid, one person: the owner has none, and one that is retired or taken is no pid
+    for p in st["people"]:       # (a guest left without one keeps their place on the card and reaches nothing)
+        if p["owner"] or p["pid"] in marks:
+            p["pid"] = None
+        marks.add(p["pid"])
     seen = set()   # a device is asked after by its id: one device per id, the owner's first, then as listed
     for p in sorted(st["people"], key=lambda p: not p["owner"]):
         keep = [d for d in p["devices"] if not (d["id"] in seen or seen.add(d["id"]))]
         p["devices"][:] = keep
     for c in data.get("codes") or []:
-        if (isinstance(c, dict) and isinstance(c.get("hash"), str) and _HEX64.fullmatch(c["hash"]) and c.get("kind") in ("link", "device")
+        if (isinstance(c, dict) and isinstance(c.get("hash"), str) and _HEX64.fullmatch(c["hash"]) and c.get("kind") in ("link", "device", "invite")
                 and isinstance(c.get("until"), (int, float))):
-            st["codes"].append({"hash": c["hash"], "kind": c["kind"], "until": float(c["until"]), "sub": c.get("sub") if isinstance(c.get("sub"), str) else None,
-                                "by": str(c.get("by") or "pc")[:12]})
+            code = {"hash": c["hash"], "kind": c["kind"], "until": float(c["until"]), "sub": c.get("sub") if isinstance(c.get("sub"), str) else None,
+                    "by": str(c.get("by") or "pc")[:12]}
+            if c["kind"] == "invite":   # an invite carries who it is for, what it gives and the mark its person will have
+                groups = c.get("groups") if isinstance(c.get("groups"), list) else None
+                if (groups is None or any(g not in OPEN_GROUPS for g in groups) or not clean_name(c.get("label"))
+                        or not isinstance(c.get("pid"), str) or not _PID.fullmatch(c["pid"]) or c["pid"] in marks):
+                    continue
+                marks.add(c["pid"])
+                code.update(sub=None, label=clean_name(c["label"]), groups=sorted(set(groups)), pid=c["pid"])
+            st["codes"].append(code)
     ps = data.get("pass")
     if isinstance(ps, dict) and isinstance(ps.get("jws"), str) and len(ps["jws"]) <= MAX_JWS and isinstance(ps.get("until"), (int, float)):
         st["pass"] = {"jws": ps["jws"], "until": float(ps["until"])}
@@ -397,11 +425,11 @@ def identity() -> dict | None:
     return {"pcid": pcid, "secret": secret, "key": raw, "public": noise.public_bytes(noise.private_key(raw))}
 
 
-def _mint(st: dict, kind: str, seconds: int, sub: str | None, by: str) -> tuple[str, float]:
+def _mint(st: dict, kind: str, seconds: int, sub: str | None, by: str, **more) -> tuple[str, float]:
     if len(st["codes"]) >= MAX_CODES:
         st["codes"] = sorted(st["codes"], key=lambda c: c["until"])[-(MAX_CODES - 1):]
     code, until = secrets.token_bytes(16), time.time() + seconds
-    st["codes"].append({"hash": sha256hex(code), "kind": kind, "until": until, "sub": sub, "by": by})
+    st["codes"].append({"hash": sha256hex(code), "kind": kind, "until": until, "sub": sub, "by": by, **more})
     return b64u(code), until
 
 
@@ -458,14 +486,71 @@ def device_code(sub: str, by: str) -> dict:
         return {"url": f"{_site(st)}/link#{st['pcid']}.{b64u(pub)}.{code}", "until": until}
 
 
+def _marks(st: dict) -> set:
+    """Every pid that is someone's, was someone's, or waits in an invite."""
+    return ({p["pid"] for p in st["people"] if p.get("pid")} | set(st["retired"])
+            | {c["pid"] for c in st["codes"] if c["kind"] == "invite"})
+
+
+def _retire(st: dict, pids):
+    st["retired"] = (st["retired"] + [x for x in pids if x and x not in st["retired"]])[-MAX_RETIRED:]
+
+
+def invite_code(label, groups=("make",), by: str = "pc") -> dict:
+    """Invite someone: a link that makes whoever opens it and signs in a guest on this PC, with these groups and the
+    owner's name for them -> {url, until, id}. Single use, a day. by: "pc", or the owner's device that asked. Three an
+    hour; eight people on a PC with the invites still out."""
+    from . import noise
+    if not SHARING:
+        raise RemoteError(NO_SHARING_WHY, 409)
+    name = clean_name(label)
+    if not name:
+        raise RemoteError("Give them a name first, so you know whose work is whose.", 400)
+    if not isinstance(groups, (list, tuple)) or any(g not in OPEN_GROUPS for g in groups):
+        raise RemoteError("An invite can't give that.", 400)
+    with _LOCK:
+        st = _edit()
+        if st["owner"] is None or st["pcid"] is None:
+            raise RemoteError("Link this PC first.", 409)
+        if by != "pc" and (_device(st, by) is None or not _device(st, by)[0]["owner"]):
+            raise RemoteError("Only the owner invites people.", 403)
+        now = time.time()
+        out = [c for c in st["codes"] if c["kind"] == "invite" and c["until"] > now]
+        if len(st["people"]) + len(out) >= MAX_PEOPLE:
+            raise RemoteError(f"That's {MAX_PEOPLE} people, counting the invites still out. Remove someone or cancel an invite first.", 409)
+        made = [t for t in _MINTED.get("invite", []) if now - t < 3600]
+        if len(made) >= INVITES_PER_HOUR:
+            raise RemoteError("Three invites an hour is the limit. Try again later.", 429)
+        pid = secrets.token_hex(8)
+        while pid in _marks(st):
+            pid = secrets.token_hex(8)
+        _MINTED["invite"] = made + [now]
+        st["codes"] = [c for c in st["codes"] if c["kind"] != "invite" or c["until"] > now]   # (an invite that ran out frees its mark)
+        code, until = _mint(st, "invite", INVITE_S, None, by, label=name, groups=sorted(set(groups)), pid=pid)
+        _save()
+        pub = noise.public_bytes(noise.private_key(unb64u(st["key"])))
+        return {"url": f"{_site(st)}/link#{st['pcid']}.{b64u(pub)}.{code}", "until": until, "id": st["codes"][-1]["hash"][:12]}
+
+
+def cancel_invite(invite_id: str | None = None) -> int:
+    """Cancel an invite that is still out (id: as public() names it), or all of them -> how many."""
+    with _LOCK:
+        st = _edit()
+        gone = [c for c in st["codes"] if c["kind"] == "invite" and (invite_id is None or c["hash"][:12] == invite_id)]   # (the id is no secret: the card shows it)
+        st["codes"] = [c for c in st["codes"] if c not in gone]
+        _save()
+        return len(gone)
+
+
 def unlink() -> dict | None:
     """Unlink, at the PC only: everyone is dropped and this PC's identity is thrown away (the next Link makes a new
     pcid, secret and key). -> what the relay needs to forget the old one ({pcid, secret, profile}), or None."""
     with _LOCK:
         st = _edit()
         old = {"pcid": st["pcid"], "secret": st["secret"], "profile": st["profile"]} if st["pcid"] else None
-        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "name": st["name"]}   # (not the relay's site
-        #         list or the pick from it: the next Link starts from the site the profile pins, and asks again)
+        _retire(st, [p.get("pid") for p in st["people"]])   # (what they made is still on the disk, under those marks)
+        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "name": st["name"], "retired": st["retired"]}   # (not
+        #         the relay's site list or the pick from it: the next Link starts from the site the profile pins, and asks again)
         st.clear()
         st.update(_blank())
         st.update(keep)
@@ -502,9 +587,12 @@ def _device(st: dict, dev_id: str) -> tuple[dict, dict] | None:
 
 
 def grant(person: dict, st: dict | None = None) -> dict:
-    """What a person's devices may do: {owner, full (the owner, with full rights on), groups}."""
+    """What a person's devices may do: {owner, full (the owner, with full rights on), groups, pid (a guest's mark;
+    the owner has none, and a guest without one reaches nothing)}."""
     full_on = (st or _STATE).get("full_rights", True)
-    return {"owner": bool(person["owner"]), "full": bool(person["owner"] and full_on), "groups": list(person["groups"])}
+    owner = person["owner"] is True
+    return {"owner": owner, "full": bool(owner and full_on), "groups": [] if owner else [g for g in person["groups"] if g in OPEN_GROUPS],
+            "pid": None if owner else person.get("pid")}
 
 
 def lookup(public_key: bytes) -> dict | None:
@@ -579,6 +667,7 @@ def remove_device(dev_id: str, cascade: bool = False) -> list[str]:
                 if p["invited_by"] in gone and not p["owner"]:
                     gone.update(d["id"] for d in p["devices"])
                     st["people"].remove(p)
+                    _retire(st, [p.get("pid")])
         for p in st["people"]:
             p["devices"] = [d for d in p["devices"] if d["id"] not in gone]
         st["codes"] = [c for c in st["codes"] if c["by"] not in gone]
@@ -597,6 +686,7 @@ def remove_person(sub: str) -> list[str]:
             raise RemoteError("The owner can't be removed. Remove their devices, or Unlink.", 409)
         gone = [d["id"] for d in p["devices"]]
         st["people"].remove(p)
+        _retire(st, [p.get("pid")])
         st["codes"] = [c for c in st["codes"] if c["by"] not in gone and c["sub"] != sub]
         _save()
         return gone
@@ -632,10 +722,14 @@ def public() -> dict:
         return {"on": st["on"], "linked": st["owner"] is not None, "full_rights": st["full_rights"],
                 "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(), "named": bool(st["name"]),
                 "site": _site(st), "sites": list(_sites(st)["list"]) if _sites(st) else [st["profile"]["site"]],
+                "sharing": SHARING,
                 "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
+                            "account": p.get("account"),
                             "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}
                                         for d in p["devices"]]} for p in st["people"]],
-                "codes": [{"kind": c["kind"], "until": c["until"]} for c in st["codes"] if c["until"] > now],
+                "codes": [{"kind": c["kind"], "until": c["until"], **({"id": c["hash"][:12], "label": c["label"], "groups": list(c["groups"])}
+                                                                      if c["kind"] == "invite" else {})}
+                          for c in st["codes"] if c["until"] > now],
                 "unreadable": _UNREADABLE[0] is not None}
 
 
@@ -767,28 +861,49 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
         if any(d["key"] == key for p in st["people"] for d in p["devices"]):
             raise RemoteError("This device is on this PC already.", 409)
         t, first = time.time(), st["owner"] is None
+        new = None   # the person this makes. Nothing is changed in the record until every check below has passed
         if hit["kind"] == "link":
             if st["owner"] is not None and st["owner"] != who["sub"]:
                 raise RemoteError("This PC is linked to another account. Unlink it at the PC first.", 403)
             p = _person(st, who["sub"])
             if p is None:
-                p = {"sub": who["sub"], "label": who["name"] or "the owner", "owner": True, "groups": [], "may_add": True,
-                     "invited_by": None, "added": t, "devices": []}
-                st["people"].append(p)
-            st["owner"], p["owner"] = who["sub"], True
+                p = new = {"sub": who["sub"], "label": who["name"] or "the owner", "owner": True, "groups": [], "may_add": True,
+                           "invited_by": None, "added": t, "devices": [], "pid": None, "account": who["name"] or None}
         elif hit["kind"] == "device":
             p = _person(st, hit["sub"] or "")
             if p is None or who["sub"] != p["sub"]:   # the same account as the one that minted it, and still here
                 raise RemoteError("That code adds a device for the account that made it, and this is another account.", 403)
             if hit["by"] != "pc" and _device(st, hit["by"]) is None:   # the device that minted it was removed since
                 raise refused
+        elif hit["kind"] == "invite":
+            groups, pid = hit.get("groups"), hit.get("pid")
+            if (not SHARING or st["owner"] is None or not isinstance(groups, list) or any(g not in OPEN_GROUPS for g in groups)   # (what
+                    # an invite may give is asked again here: the set may have changed since it was made)
+                    or not isinstance(pid, str) or not _PID.fullmatch(pid) or pid in _marks(st)
+                    or (hit["by"] != "pc" and _device(st, hit["by"]) is None)):
+                raise refused
+            if who["sub"] == st["owner"]:
+                raise RemoteError("That invite is for someone else: this account owns this PC. Use Add a device.", 409)
+            if _person(st, who["sub"]) is not None:
+                raise RemoteError("This account is on this PC already.", 409)
+            if len(st["people"]) >= MAX_PEOPLE:
+                raise RemoteError("This PC has all the people it takes. Ask the owner.", 409)
+            p = new = {"sub": who["sub"], "label": hit["label"], "owner": False, "groups": sorted(set(groups)), "may_add": False,   # (one
+                       # invite is one device until the owner says otherwise; the label is the owner's, never the account's own name)
+                       "invited_by": hit["by"], "added": t, "devices": [], "pid": pid, "account": who["name"] or None}
         else:
             raise refused
         if len(p["devices"]) >= MAX_DEVICES:
             raise RemoteError(f"That's {MAX_DEVICES} devices already. Remove one at the PC first.", 409)
         if _device(st, device_id(device_key)) is not None:   # (another key under the same short id: one device per id)
             raise RemoteError("This device can't be added here. Try another browser on it, or another device.", 409)
+        if new is not None:
+            st["people"].append(new)
+        if hit["kind"] == "link":
+            _retire(st, [p.get("pid")])   # (a person who becomes the owner has no mark from here on)
+            st["owner"], p["owner"], p["pid"] = who["sub"], True, None
         d = {"id": device_id(device_key), "key": key, "name": clean_name(name, "a device"), "added": t, "added_by": hit["by"], "used": t}
         p["devices"].append(d)
         _save()
-        return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], "new_owner": first, **grant(p, st)}
+        return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], "account": p.get("account"), "new_owner": first,
+                "new_guest": hit["kind"] == "invite", **grant(p, st)}
