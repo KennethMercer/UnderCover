@@ -895,20 +895,23 @@ the browser's shell; sharing with friends comes next.
   After the handshake its socket never blocks: any thread may send (what the socket won't take yet waits in an outbox),
   one thread reads, and the reader pushes the outbox along. Opening a connection has one deadline, however the bytes
   are spaced; only the latest ping is owed a pong; a message may come in at most 4,096 fragments.
-- **The relay** (`remote/worker/`) is a Cloudflare Worker with two Durable Object classes. `Relay` (one per PC) holds
+- **The relay** (`remote/worker/`, served at `goundercover.app/relay/*`) is a Cloudflare Worker with two Durable Object classes. `Relay` (one per PC) holds
   the PC's connection and its visitors' and passes sealed bytes by session number; what it must remember lives on the
   sockets, so it sleeps between messages (what a PC paid for and didn't use is kept for its next connection). `Ledger` (one for the whole relay) keeps the day's budget and the registered
   PCs. `door.js` checks every request first: a Discord login (a Supabase token, verified against the project's public
   keys), a PC's secret or its signed pass, then a one-minute ticket for the WebSocket. Logins, secrets and passes
-  travel only in POST bodies. Unlinking a PC closes its connection at once.
+  travel only in POST bodies. Unlinking a PC closes its connection at once. The sites whose pages may use the relay
+  are one setting (`SITES` in `config.js`); `GET /relay/sites` publishes them signed with the relay's key (typ
+  `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
   account (as a visitor, or as the owner of a PC) or to one of two small ceilings (connections no PC has vouched for
   yet; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
   a PC that isn't registered or isn't online costs its account the one call that says so. After a PC vouches for a
   session its messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block;
   each `Relay` tells it the PC's vouches promptly and when the PC goes. No one account can fill the shared ceilings:
-  each has a small daily allowance of connections no PC vouches for, and tries at a PC's secret are held per address
-  (a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
+  each has a small daily allowance of connections no PC vouches for (an owner at their own PC is charged to that PC's
+  share instead, so others can't keep them out), and tries at a PC's secret are held per address
+  (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
   a WebSocket close code a browser can read, or a 503 with the time it ends, and the door stops asking until then.
   The limits are in `remote/worker/config.js`.
 

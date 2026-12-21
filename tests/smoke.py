@@ -14463,7 +14463,8 @@ def u_landing_page():
     assert cfg.get("SITE") == "https://undercover.catcave.gg" and cfg.get("RELAY_WS", "").startswith("wss://undercover.catcave.gg/"), cfg
     ws_origin = "/".join(cfg["RELAY_WS"].split("/")[:3])
     relay = (ROOT / "remote" / "worker" / "config.js").read_text(encoding="utf-8")
-    assert f'SUPABASE = "{cfg["SUPABASE"]}"' in relay and f'ORIGIN = "{cfg["SITE"]}"' in relay, "the shell and the relay name different hosts"
+    sites = re.search(r'export const SITES = \[([^\]]*)\];', relay)
+    assert sites and f'SUPABASE = "{cfg["SUPABASE"]}"' in relay and cfg["SITE"] in re.findall(r'"([^"]+)"', sites.group(1)), "the shell and the relay name different hosts"
     want = {"default-src": "'none'", "script-src": "'self'", "style-src": "'self' 'unsafe-inline'", "img-src": "'self' blob: data:",
             "media-src": "blob:", "font-src": "'self' data:",
             "connect-src": f"'self' {ws_origin} {cfg['SUPABASE']}",
