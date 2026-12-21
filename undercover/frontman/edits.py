@@ -51,6 +51,7 @@ STORED = ("id", "op", "part", "who", "octave", "by", "note", "t0", "t1", "words"
 SECTION_KINDS = ("verse", "chorus")
 PITCH = "pitch.npz"              # the lead's and the backing's pitch tracks (Hz, 100 a second), for pricing an octave edit
 MAX_PITCH = 8_000_000            # pitch.npz over this isn't one the app wrote
+PEAKS_N = 600                    # the bands' waveform (Deep Cover): this many bins of the lead's take, each 0-99
 POOR_COST = 0.25                 # an octave edit is a poor fit when the fit's cost (fit.pick_fit) rises this much over the singer's
                                  # own octave there: a verse sung an octave up, which the ear called awful, rose 0.58;
                                  # octaves that sat well rose under 0.06 or fell (the maintainers' notes, octprice)
@@ -234,9 +235,11 @@ def _drop(files: list, within: Path | None = None):
     storage.remove_files(files, [within or path("cache_dir") / "converted"])
 
 
-def save(doc: dict):
+def save(doc: dict, new: bool = False):
     d = folder(doc["cover"])
     d.mkdir(parents=True, exist_ok=True)
+    if new:
+        (d / "peaks.json").unlink(missing_ok=True)   # (a new list: its take's waveform is drawn again)
     fsutil.write_text(d / "edit.json", json.dumps(doc))
 
 
@@ -513,12 +516,48 @@ def compile_list(doc: dict, edits: list | None = None) -> dict:
     return out
 
 
-def view(doc: dict) -> dict:
+def peaks(x: np.ndarray, n: int = PEAKS_N) -> list:
+    """A take's waveform for the bands: n bins, each the loudest sample there on a 60 dB scale, 0-99 (0: silence)."""
+    x = np.abs(np.asarray(x, np.float32).reshape(len(x), -1).mean(axis=1)) if len(x) else np.zeros(0, np.float32)
+    if not len(x):
+        return []
+    n = max(1, min(n, len(x)))
+    edges = np.linspace(0, len(x), n + 1).astype(int)
+    top = np.maximum.reduceat(x, edges[:-1])
+    db = 20 * np.log10(np.maximum(top, 1e-6))
+    return [int(v) for v in np.clip((db + 60) / 60 * 99, 0, 99).round()]
+
+
+def peaks_of(item: dict, doc: dict) -> list:
+    """The bands' waveform, of the lead's base take: made once and kept beside the list in peaks.json, its own file so it
+    never races an edit's save (a drawing only: read back checked, made again if it isn't sound). [] when the take has gone."""
+    f = folder(doc["cover"]) / "peaks.json"
+    try:
+        pk = json.loads(f.read_text(encoding="utf-8")) if f.is_file() and f.stat().st_size < 16_000 else None
+    except (OSError, ValueError):
+        pk = None
+    if isinstance(pk, list) and 0 < len(pk) <= PEAKS_N and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 99 for v in pk):
+        return pk
+    import soundfile as sf
+    try:
+        x, _ = sf.read(str(base_files(item, doc)["lead"]), dtype="float32", always_2d=False)
+    except (ModelError, OSError, RuntimeError, ValueError):
+        return []
+    pk = peaks(x)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        fsutil.write_text(f, json.dumps(pk))
+    except OSError:
+        pass
+    return pk
+
+
+def view(doc: dict, peaks_: list | None = None) -> dict:
     """The list as the editor and an AI read it: no paths."""
     done = compile_list(doc)
     return {k: doc[k] for k in ("cover", "duration", "words", "words_hash", "sections", "plan", "backing_plan", "octaves", "duet",
                                 "backing", "edits", "cursor")} | {"compiled": {k: [p[:5] for p in v] for k, v in done.items()},
-                                                                  "points": doc["points"],
+                                                                  "points": doc["points"], "peaks": peaks_ or [],
                                                                   "kept_now": _state(doc) in doc.get("kept", [])}   # (this version is a cover already)
 
 
@@ -921,7 +960,7 @@ def prepare(engine, item: dict, report) -> dict:
     if opts.duet_backing == "other" and conv_back:
         bplan = duets.other_singer(bplan)
     doc = new_doc(item["id"], words, rows, plan, bplan, dur, _octaves(opts), snap_points(lead, back, words), gate, bool(opts.duet_voice), conv_back)
-    save(doc)
+    save(doc, new=True)
     report(0.9, "Reading the pitch")
     try:
         read_pitch(engine, doc, lead, back)
@@ -1064,6 +1103,6 @@ def at_make(item_id: str, opts, words: list, rows: list, lead: np.ndarray, back:
     again when the editor opens."""
     doc = new_doc(item_id, words, rows, opts.duet_plan, bplan or [list(p) for p in opts.duet_plan], len(lead) / duets.SR16, _octaves(opts),
                   snap_points(lead, back, words), _gate_of(gate, opts), True, bplan is not None)
-    save(doc)
+    save(doc, new=True)
     if engine is not None:
         read_pitch(engine, doc, lead, back)

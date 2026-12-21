@@ -644,8 +644,13 @@ redo included, and a kept edit's `edited_from: <id>`, which `/api/history` passe
   stretch picked from one word to another, and a bar that sends each choice through `.../edits/price` first, so what it says is the
   gate's own sentence and the fit's. Keep always asks first. A redraw keeps the keyboard on the control it was on, and what the page
   says goes through one live region beside it (`#shape-say`), so a screen reader hears each sentence once. Heard words, sentences, notes and titles are shown as text, never as
-  HTML (a lint in `tests/smoke.py` checks it). In basic view a changed stretch is underlined in one colour; Deep Cover adds the plan as
-  a strip, each word in its singer's colour, and who made each edit.
+  HTML (a lint in `tests/smoke.py` checks it). In basic view a changed stretch is underlined in one colour; Deep Cover adds, each word in
+  its singer's colour and who made each edit, and for a duet **the bands**: the lead's plan as bands over its take's waveform
+  (`edits.peaks_of`, 600 bins kept in `peaks.json` beside the list, drawn again for a new list), the backing's row only where it
+  doesn't follow the lead. A band picks its words, so the bar is its menu; an edge between two singers drags, or walks with the arrow
+  keys, to the places `snap()` would land on (ticks on the rail), and is sent as an edit by times: the stretch between where it was
+  and where it lands goes to the singer it grew into. Every change is an ordinary edit (undo, Keep, the gate) and sings its stretch
+  again.
 
 ### The one-shot's checks and gates
 

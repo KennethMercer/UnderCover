@@ -14835,7 +14835,9 @@ def _tpl_exprs(src: str) -> list:
 # names a page sets itself (markup it built from escaped parts, labels it wrote, numbers, ids) or plain-text templates that are
 # escaped where they're drawn (from, to, part, what); everything else in a ${...} must be esc(...) or a number
 _TEXT_OK = {"chips", "head", "st", "h", "cls", "lab", "part", "from", "to", "id", "what", "i", "c", "live.length", "SH.id", "SH.heard",
-            "SH.doc.result", "e.t0", "e.t1", "SH.said.k", "land.k", "bl.k", "d.words[a][1]", "d.words[b][2]"}
+            "SH.doc.result", "e.t0", "e.t1", "SH.said.k", "land.k", "bl.k", "d.words[a][1]", "d.words[b][2]",
+            # the bands (shBands): numbers (n, k, the wave's path), and parts built from templates this lint reads too
+            "bandsN", "bandsK", "bandsPath", "bandsWave", "bandsQuiet", "bandsPick", "bandsEdges", "bandsTicks"}
 
 
 def _text_ok(x: str) -> bool:
@@ -14844,7 +14846,7 @@ def _text_ok(x: str) -> bool:
         return True
     if x.startswith("esc(") and x.endswith(")") and _balanced(x[3:]):
         return True
-    if re.match(r"^(?:shClock|shLand|vinitial|vname|row|shBar)\(", x) and x.endswith(")") and _balanced(x[x.index("("):]):
+    if re.match(r"^(?:shClock|shLand|vinitial|vname|row|shBar|shPct|shBandRow)\(", x) and x.endswith(")") and _balanced(x[x.index("("):]):
         return True
     if re.match(r"^(?:Math\.(?:abs|floor|round)\(|String\(Math\.)", x) or re.fullmatch(r"[\w.\[\]]+\.(?:length|indexOf\(\w+\))", x):
         return True
@@ -15012,6 +15014,113 @@ def u_shape_keys():
     got = html.unescape(m.group(1)) if m else ""
     assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
     return got.replace(" | ", "; ")
+
+
+@check("the duet bands (Shape it, Deep Cover): the lead's take drawn as 0-99 peaks kept beside the list and made again for a new list; in headless Chrome the bands follow the plan, a band picks its words, an edge let go away from any pause springs back and says so, one let go at a pause sends the stretch to the singer it grew into, the arrow keys walk an edge from pause to pause, the backing's row only when it differs (skipped in Chrome's part when there is no Chrome)")
+def u_shape_bands():
+    import html, http.server, subprocess, tempfile, threading
+    import numpy as np
+    from undercover.frontman import edits as ED
+    pk = ED.peaks(np.concatenate([np.zeros(1000, np.float32), np.full(1000, 0.5, np.float32)]), n=10)
+    assert len(pk) == 10 and pk[:5] == [0] * 5 and all(v == 89 for v in pk[5:])   # (-6 dB: 54 of 60), pk
+    assert ED.peaks(np.zeros(0, np.float32)) == [] and len(ED.peaks(np.ones((50000, 2), np.float32))) == ED.PEAKS_N
+    src = (ROOT / "undercover" / "frontman" / "edits.py").read_text(encoding="utf-8")
+    assert '(d / "peaks.json").unlink(missing_ok=True)' in src and src.count("save(doc, new=True)") == 2   # (a new list: drawn again)
+    assert "if (moved) shDropEdge(k" in (ROOT / "undercover" / "web" / "shape.js").read_text(encoding="utf-8")   # (a click on an edge sends nothing)
+    assert '"peaks": peaks_ or []' in src and "edits.view(doc, pk)" in (ROOT / "undercover" / "frontman" / "api.py").read_text(encoding="utf-8")
+    exe = _chrome()
+    if not exe:
+        return "peaks; no Chrome here: the page skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const words = [["la", 1, 1.5], ["la", 1.6, 2], ["line", 2.1, 2.3], ["one", 2.4, 2.9], ["la", 3, 3.5], ["line", 6, 6.2], ["two", 6.3, 6.7], ["la", 6.8, 7.2]];
+    const doc = { cover: "bbbbbbbbbb", duration: 10, words, words_hash: "h", sections: [], plan: [[0, 4.5, "A"], [4.5, 10, "B"]], backing_plan: [[0, 4.5, "A"], [4.5, 10, "B"]],
+      octaves: { A: 0, B: 0 }, points: { lead: [[4.3, 4.7]], backing: [], dips: [2.05] }, duet: true, backing: true, edits: [], cursor: 0,
+      compiled: { lead: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]], backing: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]] },
+      peaks: [0, 40, 80, 99, 10, 0, 50, 60, 0, 0], result: "/wav", keep_as: "T (edited)" };
+    const item = { id: "bbbbbbbbbb", title: "T", voice: "a-uc", duet_voice: "b-uc", output: "/wav", created: "2026-12-21 10:00:00" };
+    HIST.length = 0; HIST.push(item);
+    const sent = [];
+    window.api = async (u, o) => {
+      if (/edits\/price$/.test(u)) return { edit: { t0: 0, t1: 4.5, words: o.json.words }, fit: null };
+      if (/\/edits$/.test(u) && o) { sent.push(o.json); return { job: "j1", edit: {}, fit: null }; }
+      if (/\/edits$/.test(u) && !o) return doc;
+      throw new Error("stub");
+    };
+    window.watchJob = () => () => {};
+    shapeOpen("bbbbbbbbbb"); await wait(100);
+    const box = $("#shape");
+    ok("two lead bands, singer A then B", $$('[data-band^="lead:"]', box).map(b => b.className).join(",") === "sh-band a,sh-band b");
+    ok("one edge, at the hand-over", $$("[data-edge]", box).length === 1 && parseFloat($('[data-edge="0"]', box).style.left) === 45);
+    ok("the waveform is drawn", !!$(".sh-wave path", box));
+    ok("the backing follows the lead: no row, a Show", !$(".sh-bands.back", box) && !!$('[data-sh="showback"]', box));
+    $('[data-sh="showback"]', box).click(); await wait(20);
+    ok("Show brings the backing's row", $$('[data-band^="backing:"]', box).length === 2);
+    $('[data-band="lead:1"]', box).click(); await wait(50);
+    ok("a band picks its words", JSON.stringify(SH.pick) === "[5,7]" && !!$(".sh-pickbox", box));
+    $('[data-sh="unpick"]', box)?.click(); await wait(20);
+    await shDropEdge(0, 8.6); await wait(20);
+    ok("no pause near: it springs back and says so", sent.length === 0 && /No pause near there/.test($(".sh-bandsbox", box).textContent));
+    ok("a pause within reach beats a nearer dip, as edits.snap() does", Math.abs(shSnap(2.6) - 4.32) < 1e-9 && shSnap(1.0) === 2.05);
+    await shDropEdge(0, 1.0); await wait(20);
+    const s0 = sent[0] || {};
+    ok("at a pause: the stretch goes to the singer it grew into", sent.length === 1 && s0.who === "B" && s0.part === "lead" && s0.t0 === 2.05 && s0.t1 === 4.5);
+    SH.busy = null; shDraw();
+    const edge = $('[data-edge="0"]', box);
+    edge.focus(); edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); await wait(20);
+    ok("ArrowLeft walks the edge to the pause before", SH.drag?.t === 2.05);
+    $('[data-edge="0"]', box).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(20);
+    ok("Escape puts it back", SH.drag === null);
+    shapeClose();
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace('<script src="/static/shape.js"></script>',
+                                                                   '<script src="/static/shape.js"></script><script src="/selftest.js"></script><img src="/hold" alt="">')
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return "peaks; " + got.replace(" | ", "; ")
 
 
 @check("the edit list's page in headless Chrome: Hear it takes the page's volume and mute, one player at a time with the voice line and the cover (both ways), the price probes drawn as the gate's sentences and a late answer dropped (skipped when there is no Chrome)")
@@ -21407,7 +21516,7 @@ def main():
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2, u_drill_in,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2, u_drill_in,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate, u_remote_card,
                u_fonts_latin):
