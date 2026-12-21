@@ -247,6 +247,8 @@ def _clean_state(data: dict) -> dict:
                 st["pcid"], st["secret"], st["key"] = data["pcid"], data["secret"], data["key"]
         except RemoteError:
             pass
+    st["retired"] = [x for x in data.get("retired") or [] if isinstance(x, str) and _PID.fullmatch(x)][-MAX_RETIRED:]   # (kept
+    #   through Unlink, when there is no identity: what those people made is still on the disk under these marks)
     if st["pcid"] is None:   # no identity, so nobody is enrolled against it
         return st
     for p in data.get("people") or []:
@@ -269,7 +271,6 @@ def _clean_state(data: dict) -> dict:
         st["owner"] = owner
         for p in st["people"]:
             p["owner"] = p["sub"] == owner
-    st["retired"] = [x for x in data.get("retired") or [] if isinstance(x, str) and _PID.fullmatch(x)][-MAX_RETIRED:]
     marks = set(st["retired"])   # one pid, one person: the owner has none, and one that is retired or taken is no pid
     for p in st["people"]:       # (a guest left without one keeps their place on the card and reaches nothing)
         if p["owner"] or p["pid"] in marks:

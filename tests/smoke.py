@@ -21116,6 +21116,14 @@ def u_remote_invite():
             remote.unlink()
             retired = on_disk()["retired"]
             assert {pid, dana["pid"], back["pid"]} <= set(retired) and not remote.public()["people"] and refused(remote.invite_code, "Robin", status=409)
+            remote.forget_cache()   # (read again from the file, as after a restart, and linked anew: the marks are still retired)
+            link = _link_parts(remote.link_code(host)["url"])
+            assert on_disk()["retired"] == retired, "Unlink and a restart forgot the retired marks"
+            again = remote.enrol(link["code"], _remote_proof(sign, remote.identity()["pcid"], dev[0], SUB), dev[0], "My phone")
+            assert again["new_owner"] and again["pid"] is None and on_disk()["retired"] == retired
+            nameless = {**again, "new_owner": False, "new_guest": True, "label": "Robin", "account": None}
+            remote_api._heard("enrolled", nameless)
+            assert "gave no name" in remote_api.NOTICES[-1]["what"], remote_api.NOTICES[-1]
         finally:
             remote.SHARING = was
             remote.forget_cache()

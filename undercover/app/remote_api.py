@@ -52,7 +52,8 @@ def _heard(kind: str, info: dict):
     if kind == "enrolled":
         what = "became this PC's owner from afar (Link to Discord)" if info.get("new_owner") else "was added as a device"
         if info.get("new_guest"):   # (the account's own name beside the owner's name for them: a link that went astray is seen at once)
-            what = f"came in as a guest with an invite (their account is called {info.get('account') or 'nothing'})"
+            theirs = f"their account's own name is {info['account']}" if info.get("account") else "their account gave no name"
+            what = f"came in as a guest with an invite ({theirs})"
         announce(info, what)
     elif kind == "sites":
         doctor_log(f"Remote: the relay's site list wasn't taken ({info.get('why')}). The one this PC has stays.")
