@@ -474,7 +474,7 @@ def u_vault():
             # a damaged object is an error, never a quiet bad restore
             victim = next(f for f in (root / "objects").rglob("*.raw"))
             good = victim.read_bytes()
-            victim.write_bytes(b"x" + good[1:])
+            victim.write_bytes(bytes([good[0] ^ 1]) + good[1:])   # (a byte sure to differ: b"x" was already there one run in 256)
             try:
                 vault.get(root / "objects", victim.name.split(".")[0])
                 raise AssertionError("a damaged object restored")
