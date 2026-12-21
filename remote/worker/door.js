@@ -1,9 +1,10 @@
-// UnderCover Remote's relay (undercover.catcave.gg/relay/*) passes sealed bytes between a PC and the browsers
+// UnderCover Remote's relay (goundercover.app/relay/*) passes sealed bytes between a PC and the browsers
 // allowed to reach it; it can't read them. This file is the door (worker.js hands every request to handle()):
 //
 // No cookies: the relay never sets one and never reads the Cookie header (the tests check both).
 //
 //   GET  /relay/health                     "ok"
+//   GET  /relay/sites                      the sites that may use this relay, signed (a compact JWS, typ uc-sites)
 //   POST /relay/ticket   {token, pcid}     a visitor's login (a Supabase token, in the body) -> {ticket}
 //   POST /relay/ticket   {pcid, secret}    a PC's own secret (in the body) -> {ticket, pass}
 //   POST /relay/ticket   {pcid, pass}      a PC's pass (in the body) -> {ticket}
@@ -22,7 +23,7 @@
 // daily ceiling of its own. A refused login, a bad ticket or a bad pass costs none. When the Ledger says something is
 // used up for a while (the day, or an address's hour), the door remembers until then and stops asking.
 
-import { ORIGIN, JWKS_URL, TICKET_SECONDS, ASSERT_SECONDS, PASS_DAYS, MAX_BODY, IP_BURST, IP_WINDOW_MS, CLOSE } from "./config.js";
+import { SITES, SITES_V, JWKS_URL, TICKET_SECONDS, ASSERT_SECONDS, PASS_DAYS, MAX_BODY, IP_BURST, IP_WINDOW_MS, CLOSE } from "./config.js";
 import { Jwks, verifyLogin, signer, sign, verify, sha256hex, AuthError } from "./auth.js";
 import { turnedAway } from "./relay.js";
 
@@ -131,6 +132,7 @@ export async function handle(request, env) {
   const ip = addr(request.headers.get("CF-Connecting-IP") || "");
   if (tooFast(ip, now) || (env.CONNECT_LIMIT && !(await env.CONNECT_LIMIT.limit({ key: ip })).success)) return reply(429, { error: "slow down" });
   try {
+    if (path === "/relay/sites" && request.method === "GET") return await sites(env, now);
     if (request.method === "POST") return await post(request, env, path, ip, now);
     if (request.method === "GET") return await connect(request, env, path, ip, now);
   } catch (e) {
@@ -141,11 +143,22 @@ export async function handle(request, env) {
 }
 
 // For the tests: forget what this isolate remembers (the per-address counts, what's used up, the key).
-export function forget() { seen.clear(); shut.clear(); key = null; }
+export function forget() { seen.clear(); shut.clear(); key = null; listed = null; }
+
+// The site list, signed with the relay's key (typ uc-sites, so it can pass for nothing else). No Durable Object is
+// asked. A PC asks at most every few hours; one signature is kept a minute per isolate.
+let listed = null;   // [when, jws]
+async function sites(env, now) {
+  if (!listed || now - listed[0] > 60e3) {
+    key = key || await signer(env.ENROL_SIGNING_KEY);
+    listed = [now, await sign(key, "uc-sites", { sites: SITES, v: SITES_V, iat: Math.floor(now / 1000) })];
+  }
+  return new Response(listed[1], { headers: { "Content-Type": "application/jose", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
+}
 
 async function post(request, env, path, ip, now) {
   const origin = request.headers.get("Origin");
-  if (origin !== null && origin !== ORIGIN) return reply(403, REFUSED);   // a browser, but not the shell
+  if (origin !== null && !SITES.includes(origin)) return reply(403, REFUSED);   // a browser, but not the shell
   const b = await body(request);
   if (!b || !PCID.test(b.pcid || "")) return reply(400, BAD);
   key = key || await signer(env.ENROL_SIGNING_KEY);
@@ -181,7 +194,7 @@ async function post(request, env, path, ip, now) {
     return reply(404, BAD);
   }
 
-  if (origin !== ORIGIN) return reply(403, REFUSED);   // everything with a login comes from the shell
+  if (!SITES.includes(origin)) return reply(403, REFUSED);   // everything with a login comes from the shell
   const who = await verifyLogin(b.token, jwks, now);
   if (path === "/relay/ticket") {   // no Durable Object asked: the connection itself is what's charged
     const pair = who.sub + ":" + b.pcid;
@@ -215,7 +228,7 @@ async function connect(request, env, path, ip, now) {
   if (!m || (request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return reply(404, BAD);
   const [, role, pcid] = m;
   const origin = request.headers.get("Origin");
-  if (role === "c" ? origin !== ORIGIN : origin !== null) return reply(403, REFUSED);
+  if (role === "c" ? !SITES.includes(origin) : origin !== null) return reply(403, REFUSED);
   const offered = (request.headers.get("Sec-WebSocket-Protocol") || "").split(",").map(s => s.trim());
   const ticket = offered.find(p => p.startsWith("ticket."));
   if (!offered.includes("undercover.v1") || !ticket) return reply(403, REFUSED);

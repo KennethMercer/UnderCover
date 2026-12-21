@@ -3,14 +3,14 @@
   "name": "undercover-relay",
   "main": "worker.js",
   "compatibility_date": "2026-12-20",
-  // Leave plain dashboard variables alone on deploy. One secret, ENROL_SIGNING_KEY (Ed25519 JWK), set in the
-  // dashboard by the host; deploys keep it. Never put keys in this file.
+  // Leave plain dashboard variables alone on deploy. One secret, ENROL_SIGNING_KEY (Ed25519 JWK), made by a script and
+  // handed straight to `wrangler secret put`; deploys keep it. Never put keys in this file.
   "keep_vars": true,
-  // Served on the site's subdomain only: undercover.catcave.gg/relay/*. The rest of
-  // undercover.catcave.gg is the "undercover" Pages project (catcave-gg/undercover/).
+  // Served under the site's own address only: goundercover.app/relay/*, the same origin as the shell (no CORS). A
+  // route runs before the site's Worker on the same hostname, which serves everything else.
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "undercover.catcave.gg/relay/*", "zone_name": "catcave.gg" }],
+  "routes": [{ "pattern": "goundercover.app/relay/*", "zone_name": "goundercover.app" }],
   // Logins, secrets and passes reach this Worker only in POST bodies, which request logs don't record; the code
   // prints nothing. A ticket in a WebSocket's Sec-WebSocket-Protocol header lasts a minute, works from one address
   // for one PC, and every connection it opens is charged.

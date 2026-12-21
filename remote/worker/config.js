@@ -2,12 +2,17 @@
 
 // The page that may use the relay (the shell), and the Supabase project whose Discord logins it accepts. The project
 // is pinned: a token is never asked where it came from.
-export const ORIGIN = "https://undercover.catcave.gg";
-export const SUPABASE = "https://trufuzbpuagdbhcnuqnr.supabase.co";
+// The sites whose pages may use this relay, in the host's order (the first is where a PC's invite links point). The
+// relay publishes this list signed (GET /relay/sites); raise SITES_V by hand whenever it changes, so a PC that has
+// kept a newer list never takes an older one back.
+export const SITES = ["https://goundercover.app"];
+export const SITES_V = 1;
+export const ORIGIN = SITES[0];
+export const SUPABASE = "https://raydsuowrphalwtaiaog.supabase.co";
 export const ISSUER = SUPABASE + "/auth/v1";
 export const JWKS_URL = ISSUER + "/.well-known/jwks.json";
 
-// The account's Durable Object requests are shared with catcave's own Workers (100,000 a day on Workers Free).
+// The account's requests (100,000 a day on Workers Free) are shared with the site's own Worker at goundercover.app.
 // The relay keeps itself to DAY of them, and to these shares.
 export const DAY = 25000;          // everything the relay may use in a day (UTC)
 export const PER_PC = 8000;        // one account's PCs, together

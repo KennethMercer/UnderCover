@@ -752,7 +752,7 @@ async function relayChecks() {
 const req = (method, path, { headers = {}, body = null } = {}) => {
   const text = body === null ? "" : typeof body === "string" ? body : JSON.stringify(body);
   const length = body === null ? {} : { "Content-Length": String(enc.encode(text).length) };
-  return { method, url: "https://undercover.catcave.gg" + path, headers: new Head({ "CF-Connecting-IP": "203.0.113.5", ...length, ...headers }), text: async () => text };
+  return { method, url: "https://goundercover.app" + path, headers: new Head({ "CF-Connecting-IP": "203.0.113.5", ...length, ...headers }), text: async () => text };
 };
 const post = (path, body, origin = cfg.ORIGIN, extra = {}) => req("POST", path, { headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}), ...extra }, body });
 const ws = (path, t, h = {}) => req("GET", path, { headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "undercover.v1, ticket." + t, ...h } });
@@ -775,6 +775,18 @@ async function doorChecks() {
   const no403 = [403, { error: "refused" }], no400 = [400, { error: "bad" }];
   const shell = { Origin: cfg.ORIGIN };
   eq(await go(req("GET", "/relay/health")), [200, "ok"]);
+  // the site list: signed with the relay's key as uc-sites (so it passes for nothing else), no Durable Object asked
+  {
+    const asked0 = w.calls.length, res = await door.handle(req("GET", "/relay/sites"), env), jws = await res.text();
+    eq([res.status, res.headers.get("Content-Type"), res.headers.get("Cache-Control"), w.calls.length - asked0], [200, "application/jose", "public, max-age=300", 0]);
+    const [h, c, sig] = jws.split(".");
+    const head = JSON.parse(new TextDecoder().decode(auth.unb64u(h))), claims = JSON.parse(new TextDecoder().decode(auth.unb64u(c)));
+    eq([head, claims.sites, claims.v, Math.abs(claims.iat - Date.now() / 1000) < 5], [{ alg: "EdDSA", kid: key.kid, typ: "uc-sites" }, cfg.SITES, cfg.SITES_V, true]);
+    ok(await crypto.subtle.verify({ name: "Ed25519" }, key.pub, auth.unb64u(sig), enc.encode(h + "." + c)), "the site list's signature");
+    ok(jws.length <= 2048 && cfg.SITES.length >= 1 && cfg.SITES.length <= 8 && cfg.SITES.every(o => /^https:\/\/[a-z0-9.-]{1,92}$/.test(o)) && Number.isInteger(cfg.SITES_V), "the site list's shape");
+    for (const typ of ["uc-ticket", "uc-pc", "uc-enrol"]) ok(await refused(() => auth.verify(key, typ, jws), auth.AuthError), "the site list passed for " + typ);
+    eq((await door.handle(req("POST", "/relay/sites"), env)).status, 400);
+  }
   const token = await kit.token({ sub: SUB(1) });
   const secret = "5".repeat(32), hash = await auth.sha256hex(secret);
 
