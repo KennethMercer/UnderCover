@@ -14507,6 +14507,7 @@ def u_landing_page():
     assert got.get("Content-Security-Policy") == csp.group(1) + "; frame-ancestors 'none'", got.get("Content-Security-Policy")
     assert got.get("X-Content-Type-Options") == "nosniff" and got.get("Referrer-Policy") == "no-referrer", got
     assert got.get("Cross-Origin-Opener-Policy") == "same-origin", got   # a page that opened the shell keeps no handle on it
+    assert got.get("Strict-Transport-Security") == "max-age=31536000; includeSubDomains", got   # https only, for a year
     return f"CSP {len(rules)} rules, {len(local)} local files, fonts with licences; offers {name}"
 
 
