@@ -13,6 +13,12 @@ A session, in order:
   3. requests. Each is a stream: REQ {m, p, h, n} then n bytes of BODY and END from the browser; RES {s, h}, BODY, END
      from here. CANCEL ends a stream from either side. CREDIT {bytes} lets the other side send that many more body
      bytes on the stream (each side starts with a window), so neither end can be made to hold more than a window.
+  4. pushed status, if the browser asks: WATCH {on, hidden} (stream 0), and from then on this PC sends STATE (stream 0)
+     when what GET /api/status or GET /api/jobs would answer that device has changed: {"status": ..., "jobs": ...}
+     with only the part that changed, {} once a minute when nothing did, {"ask": [part]} for a part too large for one
+     frame (the page asks for it itself), {"off": true} when watching ended here. Each part is asked the way a request
+     is (serve(), as that device), so the gate that answers its requests decides this too. An open page then asks for
+     neither, which is most of what a page costs the relay.
 
 A frame is one sealed Noise message: [type u8][stream u32][payload]. Frames for a session are sealed and queued under
 one lock, so the order on the wire is the order of the nonces. What is queued goes out in batches (core/relaywire.py):
@@ -23,6 +29,7 @@ session that hasn't shown a known key.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 import threading
@@ -37,6 +44,7 @@ HELLO, ENROL, ERROR, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x1
 READY = 0x04   # the browser's answer to HELLO (stream 0, nothing in it): its first sealed frame. A handshake's first
 #                message can be sent again by whoever carried it; a frame that opens can only come from the key's holder,
 #                so a known device is vouched for, listed and marked as used on that frame and not before.
+WATCH, STATE = 0x20, 0x21   # pushed status: WATCH from the browser, STATE from here (both stream 0, JSON)
 HEAD = 5                       # type and stream number
 MAX_PLAIN = 65535 - 16         # one Noise message, less its tag
 MAX_CHUNK = MAX_PLAIN - HEAD   # body bytes in one frame
@@ -46,6 +54,7 @@ MAX_STREAMS = 16               # requests in flight per session
 MAX_UPLOADS = 4                # of those, requests with a body
 MAX_REQ = 16384                # a REQ's JSON
 MAX_PATH = 2048
+MAX_WATCH = 64                 # a WATCH's JSON
 HANDSHAKE_S = 10.0             # from "open" to a finished handshake, and from HELLO to ENROL or to a first frame
 WAITING = 4                    # sessions not yet vouched for
 SESSIONS = 8                   # vouched sessions (the relay's own number)
@@ -53,6 +62,12 @@ FAST_S, FEED_S = 0.02, 0.1     # how long a frame waits for company
 CREDIT_STALL_S = 120.0         # a response the browser stopped taking
 PING_S, QUIET_S = 45.0, 150.0  # keep-alive; nothing heard this long means the connection is dead
 SITES_EVERY = 6 * 3600.0       # how often the relay's site list is asked for
+STATE_EVERY = 5.0              # a watching page hears of a change within this long,
+STATE_SOON = 1.0               # or this long after a request of its own that changed something;
+STATE_IDLE = 60.0              # with nothing new it hears "still so" this often (HELLO's "watch"), and a hidden tab hears
+#                                of changes this often too
+STATE_PARTS = (("status", "/api/status"), ("jobs", "/api/jobs"))
+STATE_PART = MAX_CHUNK - 64    # one part's JSON: it shares a frame with its name
 POLL_LINKING = (15.0, 10.0, 120.0, 30.0)  # while a Link code is out and nobody is linked, the relay is asked whether this
 #                                           PC is registered yet: first after 15 s (the link has to be opened and
 #                                           signed in to), every 10 s until two minutes, then every 30 s. Each try
@@ -202,6 +217,37 @@ class Request:
         return None if self.stream.cancelled or self.stream.session.state != "open" else remote.still_valid(self.who["id"])
 
 
+class Kept:
+    """A stream that keeps its answer and sends nothing: how this PC asks itself what a device would be told (pushed
+    status). It has no body to read. An answer longer than a part may be is measured and not kept."""
+
+    def __init__(self, session: "Session"):
+        self.session, self.id, self.length = session, 0, 0
+        self.cancelled, self.done, self.feed_s = False, False, FAST_S
+        self.status, self.headers, self.body, self.over = 0, {}, bytearray(), False
+        self._sum = hashlib.blake2b(digest_size=16)
+
+    def read(self, n: int) -> bytes:
+        return b""
+
+    def respond(self, status: int, headers: dict):
+        self.status, self.headers = status, dict(headers)
+
+    def write(self, data: bytes):
+        self._sum.update(data)
+        if self.over or len(self.body) + len(data) > STATE_PART:
+            self.over = True
+            self.body.clear()
+        else:
+            self.body += data
+
+    def end(self):
+        self.done = True
+
+    def digest(self) -> bytes:
+        return self._sum.digest()
+
+
 class Session:
     def __init__(self, link: "Link", number: int, handshake):
         self.link, self.n, self._hs = link, number, handshake
@@ -213,6 +259,7 @@ class Session:
         self.streams: dict[int, Stream] = {}
         self._out = threading.Lock()      # seal and queue as one step
         self._last = 0                    # the highest stream number seen (they only go up)
+        self.watch: dict | None = None    # pushed status, once the browser asked: {on, hidden, soon, sent, at, said}
 
     # ---- out
     def send(self, kind: int, stream: int, payload: bytes = b"", wait: float = FAST_S):
@@ -271,6 +318,8 @@ class Session:
             return
         if kind == REQ:
             return self._request(sid, body)
+        if kind == WATCH:
+            return self._watch(body) if sid == 0 else self.close()
         s = self.streams.get(sid)
         if s is None:   # a frame for a stream that has ended: late, and harmless
             return
@@ -307,7 +356,9 @@ class Session:
     def _hello(self):
         d = self.device
         self.send(HELLO, 0, json.dumps({"v": 1, "app": self.link.version, "pc": remote.pc_name(), "person": d["label"], "device": d["name"],
-                                        "owner": d["owner"], "full": d["full"], "groups": d["groups"]}).encode("utf-8"))
+                                        "owner": d["owner"], "full": d["full"], "groups": d["groups"],
+                                        # pushed status is on offer: the longest this PC stays silent to a page that watches
+                                        "watch": int(STATE_IDLE)}).encode("utf-8"))
 
     def _open(self) -> bool:
         """A frame from this device opened: it holds its key. Vouch for it at the relay, list it, mark it as used."""
@@ -337,6 +388,31 @@ class Session:
         self.link.notify("enrolled", self.device)
         if self._open():   # (ENROL was a sealed frame: the key's holder sent it)
             self._hello()
+
+    def _watch(self, body: bytes):
+        """WATCH {on, hidden}: the page wants to be told when its status or its jobs change (or, on: false, no longer
+        does). hidden: its tab isn't shown, so once a minute will do. Sent again whenever either changes; what the page
+        was last told is kept, so a second WATCH never brings the whole state again."""
+        try:
+            w = json.loads(body.decode("utf-8")) if len(body) <= MAX_WATCH else None
+        except ValueError:
+            w = None
+        if not isinstance(w, dict) or type(w.get("on", True)) is not bool or type(w.get("hidden", False)) is not bool:
+            return self.close(error="a request this PC couldn't read")
+        old = self.watch or {"on": False, "hidden": False, "soon": False, "sent": {}, "at": 0.0, "said": 0.0}
+        on, hidden = w.get("on", True), w.get("hidden", False)
+        if not on:
+            self.watch = {**old, "on": False, "sent": {}}   # (watching again later starts from the whole state)
+            return
+        self.watch = {**old, "on": True, "hidden": hidden, "soon": old["soon"] or not old["on"] or (old["hidden"] and not hidden)}
+        self.link.watching()
+
+    def nudge(self):
+        """Something this session did may have changed what it watches: it hears soon, not at the next look."""
+        w = self.watch
+        if w is not None and w["on"]:
+            w["soon"] = True
+            self.link.watching()
 
     def _request(self, sid: int, body: bytes):
         try:
@@ -388,6 +464,8 @@ class Session:
                 pass
             if self.streams.get(s.id) is s:
                 del self.streams[s.id]
+            if req.method != "GET":
+                self.nudge()
 
 
 class Link:
@@ -408,6 +486,9 @@ class Link:
         self._sites = ("", 0.0)            # the relay whose site list was asked for, and when it may be asked again
         self._poll_t0 = time.monotonic()   # ... and when it did
         self._status = {"state": "off", "text": "", "until": None, "since": time.time()}
+        self._wcv = threading.Condition()  # the watcher's (pushed status): its thread, and "look again"
+        self._watcher: threading.Thread | None = None
+        self._wkick = 0
 
     # ---- for the app
     def start(self):
@@ -418,6 +499,8 @@ class Link:
 
     def stop(self):
         self._stop.set()
+        with self._wcv:
+            self._wcv.notify_all()
         self.poke()
         t = self._thread
         if t is not None and t is not threading.current_thread():
@@ -466,6 +549,79 @@ class Link:
             self._queue.append(("note", json.dumps(note, separators=(",", ":"))))
             self._due = time.monotonic()
             self._cv.notify_all()
+
+    # ---- pushed status
+    def watching(self):
+        """A session watches, or something one watches may have changed: the watcher looks now. Its thread lives only
+        while some session watches."""
+        with self._wcv:
+            self._wkick += 1
+            if self._watcher is None or not self._watcher.is_alive():
+                self._watcher = threading.Thread(target=self._watch_loop, daemon=True, name="remote-watch")
+                self._watcher.start()
+            self._wcv.notify_all()
+
+    def _watch_loop(self):
+        while True:
+            with self._wcv:
+                kick = self._wkick
+            nxt = None
+            for s in list(self._sessions.values()):
+                w = s.watch
+                if self._stop.is_set() or s.state != "open" or w is None or not w["on"]:
+                    continue
+                due = w["at"] + (STATE_SOON if w["soon"] else STATE_IDLE if w["hidden"] else STATE_EVERY)
+                if time.monotonic() >= due:
+                    try:
+                        self._tell(s, w)
+                    except Gone:
+                        pass
+                    except Exception:   # (a fault of ours: this session's watching ends, the others' goes on)
+                        w["on"] = False
+                    due = time.monotonic() + (STATE_IDLE if w["hidden"] else STATE_EVERY)
+                if w["on"] and s.state == "open":
+                    nxt = due if nxt is None else min(nxt, due)
+            with self._wcv:
+                if self._wkick != kick:
+                    continue
+                if nxt is None or self._stop.is_set():
+                    self._watcher = None
+                    return
+                self._wcv.wait(max(0.05, nxt - time.monotonic()))
+
+    def _tell(self, s: Session, w: dict):
+        """Tell one watching session what changed since it was last told. Each part is what its own GET would answer
+        this device now, asked through serve() as a request is, so nothing is said that a request wouldn't be; an answer
+        that isn't a plain 200 ends the watching, and the page asks for itself again."""
+        w["soon"], w["at"] = False, time.monotonic()
+        new, parts, ask = {}, [], []
+        for name, path in STATE_PARTS:
+            who = remote.still_valid(s.device["id"])
+            if who is None:
+                return s.close()
+            kept = Kept(s)
+            self.serve(Request(who, "GET", path, {}, 0, kept))
+            if s.watch is not w or not w["on"] or s.state != "open":   # (it stopped watching, or left, meanwhile)
+                return
+            if kept.status != 200 or not kept.headers.get("Content-Type", "").startswith("application/json"):
+                w["on"], w["sent"] = False, {}
+                return s.send(STATE, 0, b'{"off":true}')
+            if kept.digest() == w["sent"].get(name):
+                continue
+            new[name] = kept.digest()
+            if kept.over:
+                ask.append(name)
+            else:
+                parts.append(b'"' + name.encode() + b'":' + bytes(kept.body))
+        if ask:
+            parts.append(b'"ask":' + json.dumps(ask).encode())
+        if not parts and w["at"] - w["said"] < STATE_IDLE:
+            return
+        whole = b"{" + b",".join(parts) + b"}"
+        for payload in ([whole] if len(whole) <= MAX_CHUNK else [b"{" + p + b"}" for p in parts]):
+            s.send(STATE, 0, payload)
+        w["sent"].update(new)
+        w["said"] = w["at"]
 
     def vouch(self, session: Session) -> bool:
         if sum(1 for s in list(self._sessions.values()) if s.state == "open") >= SESSIONS:

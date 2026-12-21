@@ -934,6 +934,15 @@ the browser's shell; sharing with friends comes next.
   then HTTP-shaped streams (request, body, end, answer, cancel, credit) with a window each way, so neither end holds
   more than a window per stream.
   `tests/session_frames.json` holds the frames as bytes for both ends.
+- **Pushed status** (`core/remotelink.py`: `WATCH`, `STATE`, `Link._tell`): the page asks `/api/status` and `/api/jobs`
+  every few seconds, and across the relay each of those would cost two messages. So HELLO offers `"watch"` (the longest
+  the PC stays silent, in seconds), the shell sends `WATCH {on, hidden}` on stream 0, and the PC then sends `STATE` on
+  stream 0: the whole state at first, afterwards only the part that changed (looked at every 5 s, 1 s after a request
+  of that session that wasn't a GET, once a minute for a hidden tab), `{}` once a minute when nothing did,
+  `{"ask": [part]}` for a part too large for one frame, and `{"off": true}` when watching ended on the PC. Each part
+  is the answer the device's own GET would get at that moment: the PC asks its own routes through the same handler
+  and gate (`Kept`, a stream that keeps its answer), so a pushed state says nothing a request wouldn't, and an answer
+  that isn't a plain 200 ends the watching. Nothing is looked at for a page that never sent `WATCH`.
 - **The sealed frame** (`remote/web/host.js`, `shim.js`): the PC's own page, from `v/<hash>/` for its version, runs in
   a sandboxed `srcdoc` frame with no same-origin access, no network (`connect-src 'none'`) and no way to navigate
   (the shell's `frame-src 'none'`; a blocked navigation ends the session). The shim inside it carries `fetch`,
