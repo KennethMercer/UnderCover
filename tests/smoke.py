@@ -21140,6 +21140,30 @@ def u_remote_store():
             assert remote.lookup(dev[0]) is None and remote.enabled() and remote.public()["full_rights"]
             again = _link_parts(remote.link_code()["url"])
             assert again["pcid"] != ident["pcid"] and again["public"] != ident["public"] and again["secret_hash"] != link["secret_hash"]
+            # one device per id. A device is asked after by a short id, so: a second key under an id already here is never
+            # enrolled; a record that holds two keeps one, the owner's first; and a session's later questions name the key
+            # it proved, which must be the one under that id
+            real_id = remote.device_id
+            try:
+                link2 = _link_parts(remote.link_code(host)["url"])
+                pcid2 = remote.identity()["pcid"]
+                one = remote.enrol(link2["code"], _remote_proof(sign, pcid2, dev[0], SUB), dev[0], "One")
+                assert remote.still_valid(one["id"])["owner"] and remote.still_valid(one["id"], dev[0])["owner"]
+                assert remote.still_valid(one["id"], dev[1]) is None, "an id answered for a key that isn't its device's"
+                remote.device_id = lambda key: one["id"]   # (as if a key had been found with the same twelve characters)
+                add = _link_parts(remote.device_code(SUB, "pc")["url"])
+                assert refused(remote.enrol, add["code"], _remote_proof(sign, pcid2, dev[1], SUB), dev[1], "Two", status=409)
+                assert remote.lookup(dev[1]) is None and len(remote.public()["people"][0]["devices"]) == 1
+                kept = json.loads(remote.state_file().read_text(encoding="utf-8"))
+                twin = {**kept["people"][0]["devices"][0], "key": dev[1].hex(), "name": "Twin"}
+                time.sleep(0.02)
+                remote.state_file().write_text(json.dumps({**kept, "people": [{"sub": OTHER, "label": "A friend", "groups": ["make"], "devices": [twin]},
+                                                                             kept["people"][0]]}), encoding="utf-8")
+                assert remote.lookup(dev[1]) is None and remote.lookup(dev[0])["owner"], "two devices under one id were both kept"
+                assert remote.still_valid(one["id"], dev[0])["owner"] and remote.still_valid(one["id"], dev[1]) is None
+                assert [len(p["devices"]) for p in remote.public()["people"]] in ([0, 1], [1, 0]), remote.public()["people"]
+            finally:
+                remote.device_id = real_id
         finally:
             remote.forget_cache()
     return f"{len(bad_proofs) + 1} assertions refused; one Link, one account, five devices; codes used once"
@@ -21341,7 +21365,7 @@ def u_remote_sites():
     return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; the shell's frame vectors (tests/session_frames.json) are the bytes this end builds; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; the shell's frame vectors (tests/session_frames.json) are the bytes this end builds; what waits for the connection is capped, and a body waits past the cap; a session whose id answers for another key is nobody; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -21513,6 +21537,44 @@ def u_remote_link():
                 if done:
                     break
             assert bytes(got) == big, "the download came through changed"
+            # what waits for the connection is counted and capped: past the cap an answer's body waits, whatever credit
+            # the browser grants, goes on once the connection has taken some, and ends if it takes nothing for too long
+            wait_for(lambda: link._waiting == 0, 5, 0.05, "the count of waiting bytes going back to nothing")
+            import types
+            held, went = L.Stream(types.SimpleNamespace(link=link, state="open"), 99, 0), []
+            with link._cv:
+                link._waiting += L.OUT_QUEUE + 1
+            writer = threading.Thread(target=lambda: (link.room(held), went.append(1)), daemon=True)
+            writer.start()
+            time.sleep(0.3)
+            assert not went, "a body went on with more than the cap already waiting"
+            with link._cv:
+                link._waiting -= L.OUT_QUEUE + 1
+                link._cv.notify_all()
+            writer.join(5)
+            assert went and not held.cancelled
+            stall = L.CREDIT_STALL_S
+            try:
+                L.CREDIT_STALL_S = 0.3
+                with link._cv:
+                    link._waiting += L.OUT_QUEUE + 1
+                try:
+                    link.room(held)
+                    raise AssertionError("a connection that takes nothing held a body for good")
+                except L.Gone:
+                    assert held.cancelled
+            finally:
+                L.CREDIT_STALL_S = stall
+                with link._cv:
+                    link._waiting -= L.OUT_QUEUE + 1
+                    link._cv.notify_all()
+            assert b1.get("/who")[0] == 200 and link._waiting >= 0
+            # a session's later questions name the key it proved: an id that answers for another key is nobody
+            bk = _FakeBrowser(relay, 66, parts["pcid"], parts["public"], key=b1.key)
+            assert bk.open()[0] == L.HELLO and relay.saw("auth", 66) and bk.get("/who")[0] == 200
+            link._sessions[66].key = os.urandom(32)
+            bk.request("GET", "/who")
+            relay.saw("drop", 66)
             # ---- pushed status
             def state(b, timeout: float = 3.0):
                 """The next STATE the PC sends this browser (None: none in time)."""
@@ -22812,8 +22874,8 @@ def u_remote_gate():
             from undercover.core import remotelink
 
             class _Watching:
-                def __init__(self, dev):
-                    self.device, self.state, self.sent = dev, "open", []
+                def __init__(self, dev, key):
+                    self.device, self.key, self.state, self.sent = dev, key, "open", []
                     self.watch = {"on": True, "hidden": False, "soon": False, "sent": {}, "at": 0.0, "said": 0.0}
 
                 def send(self, kind, sid, payload=b"", wait=0.0):
@@ -22823,7 +22885,7 @@ def u_remote_gate():
                     self.state = "closed"
 
             teller = remotelink.Link(lambda req: server.RemoteHandler(req).run())
-            ws = _Watching(me)
+            ws = _Watching(me, keys[0])
             teller._tell(ws, ws.watch)
             (kind, sid, pushed), = ws.sent
             assert (kind, sid) == (remotelink.STATE, 0) and set(pushed) == {"status", "jobs"}, pushed.keys()

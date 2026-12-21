@@ -49,6 +49,7 @@ HEAD = 5                       # type and stream number
 MAX_PLAIN = 65535 - 16         # one Noise message, less its tag
 MAX_CHUNK = MAX_PLAIN - HEAD   # body bytes in one frame
 OUT_WINDOW = 2 << 20           # body bytes we may send on a stream before the browser grants more
+OUT_QUEUE = 8 << 20            # sealed bytes waiting for the connection, all sessions together: past it, an answer's body waits
 IN_WINDOW = 1 << 20            # body bytes a browser may send on a stream before we grant more
 MAX_STREAMS = 16               # requests in flight per session
 MAX_UPLOADS = 4                # of those, requests with a body
@@ -190,6 +191,7 @@ class Stream:
     def write(self, data: bytes):
         view = memoryview(data)
         while view:
+            self.session.link.room(self)   # (credit says the browser will take it; this says the connection has)
             with self._cv:
                 deadline = time.monotonic() + CREDIT_STALL_S
                 while self._credit <= 0 and not self.cancelled:
@@ -214,7 +216,8 @@ class Request:
         self.who, self.method, self.path, self.headers, self.length, self.stream = who, method, path, headers, length, stream
 
     def still_valid(self) -> dict | None:
-        return None if self.stream.cancelled or self.stream.session.state != "open" else remote.still_valid(self.who["id"])
+        s = self.stream.session
+        return None if self.stream.cancelled or s.state != "open" else remote.still_valid(self.who["id"], s.key)
 
 
 class Kept:
@@ -362,7 +365,7 @@ class Session:
 
     def _open(self) -> bool:
         """A frame from this device opened: it holds its key. Vouch for it at the relay, list it, mark it as used."""
-        if remote.still_valid(self.device["id"]) is None:
+        if remote.still_valid(self.device["id"], self.key) is None:
             self.close()
             return False
         if not self.link.vouch(self):
@@ -432,7 +435,7 @@ class Session:
             if name and isinstance(v, str) and len(v) <= 1024 and v.isprintable():
                 headers[name] = v
         s = Stream(self, sid, length)
-        who = remote.still_valid(self.device["id"])
+        who = remote.still_valid(self.device["id"], self.key)
         if who is None:
             return self.close()
         live = list(self.streams.values())   # (a snapshot: request threads remove their streams as they finish)
@@ -482,6 +485,7 @@ class Link:
         self._queue: deque = deque()       # ("data", session number, sealed) | ("note", text)
         self._due: float | None = None
         self._queued = 0
+        self._waiting = 0                  # sealed bytes queued or on their way into the connection (room())
         self._polls = 0                    # tries since a Link code went out
         self._sites = ("", 0.0)            # the relay whose site list was asked for, and when it may be asked again
         self._poll_t0 = time.monotonic()   # ... and when it did
@@ -539,10 +543,25 @@ class Link:
         with self._cv:
             self._queue.append(("data", session.n, sealed))
             self._queued += len(sealed)
+            self._waiting += len(sealed)
             due = time.monotonic() + (0 if self._queued >= relaywire.MAX_BATCH // 2 else wait)
             if self._due is None or due < self._due:
                 self._due = due
             self._cv.notify_all()
+
+    def room(self, stream: Stream):
+        """An answer's body waits here while enough is already waiting for the connection. A browser can grant credit
+        faster than the connection carries bytes, and a file is read faster still: without this, what is queued would
+        grow as fast as the disk reads. A connection that takes nothing for too long ends the stream."""
+        with self._cv:
+            deadline = time.monotonic() + CREDIT_STALL_S
+            while self._waiting > OUT_QUEUE and not stream.cancelled and stream.session.state != "closed":
+                if time.monotonic() >= deadline:
+                    stream.cancelled = True
+                    break
+                self._cv.wait(min(1.0, max(0.01, deadline - time.monotonic())))
+        if stream.cancelled:
+            raise Gone("the connection stopped taking bytes")
 
     def _note(self, note: dict):
         with self._cv:
@@ -600,7 +619,7 @@ class Link:
         w["soon"], w["at"] = False, time.monotonic()
         new, parts, ask = {}, [], []
         for name, path in STATE_PARTS:
-            who = remote.still_valid(s.device["id"])
+            who = remote.still_valid(s.device["id"], s.key)
             if who is None:
                 return s.close()
             kept = Kept(s)
@@ -810,7 +829,7 @@ class Link:
             self._sessions.clear()
             with self._cv:
                 self._queue.clear()
-                self._queued, self._due = 0, None
+                self._queued, self._due, self._waiting = 0, None, 0
                 self._cv.notify_all()
             ws.close()
 
@@ -879,6 +898,7 @@ class Link:
                     return
                 items, self._queue = list(self._queue), deque()
                 self._queued, self._due = 0, None
+            taken = sum(len(i[2]) for i in items if i[0] == "data")
             try:
                 run_n, run = None, []
                 for item in items + [("end",)]:
@@ -893,3 +913,8 @@ class Link:
                         ws.send(item[1])
             except (wsclient.WsError, relaywire.WireError):
                 return   # (the reader sees the same failure and reconnects)
+            finally:
+                with self._cv:
+                    if self._ws is ws:   # (what a connection that ended still held was written off with it)
+                        self._waiting = max(0, self._waiting - taken)
+                    self._cv.notify_all()
