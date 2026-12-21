@@ -43,6 +43,11 @@ p { margin: 0 0 12px; max-width: 68ch; }
 .lead { font-size: 19px; color: var(--fg); max-width: 56ch; }
 .meta { color: var(--muted); font-size: 14px; }
 .note { color: var(--fg); background: var(--panel-2); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 0 8px 8px 0; font-size: 15px; }
+.unsigned { margin: 14px 0 12px; max-width: 640px; display: grid; gap: 10px; }
+.unsigned[hidden] { display: none; }
+.unsigned figcaption { color: var(--muted); font-size: 14px; max-width: 68ch; }
+.unsigned figcaption b { color: var(--fg); font-weight: 600; }
+.unsigned img { display: block; width: 100%; height: auto; border-radius: 12px; }
 
 .parts { list-style: none; margin: 26px 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .parts li { background: var(--panel); border-radius: 12px; padding: 14px 16px 14px 18px; border-left: 3px solid var(--c); display: grid; gap: 2px; align-content: start; }
