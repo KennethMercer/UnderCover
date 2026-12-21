@@ -16080,6 +16080,16 @@ def u_tray():
     assert tray.icon_state(idle, [], doctor_bad=True)[0] == "problem"
     finished = {**cover, "state": "done", "final": {"state": "done"}}
     assert tray.icon_state(idle, [finished]) == ("idle", None)
+    # things done from afar are said once each: nothing old at the first look, the newest with how many more, and
+    # everything a restarted server lists
+    did = lambda n, what="removed 1 device": {"from_afar": {"n": n, "last": {"who": "Sam", "device": "Phone", "what": what, "at": 1.0}}}
+    assert tray.afar_notice(None, did(3)) == (3, None) and tray.afar_notice(3, did(3)) == (3, None)
+    assert tray.afar_notice(3, did(4)) == (4, "From afar: Sam (Phone) removed 1 device.")
+    assert tray.afar_notice(3, did(6)) == (6, "From afar: Sam (Phone) removed 1 device. And 2 more: SafeHouse's Settings lists them.")
+    assert tray.afar_notice(6, did(1, "asked for Restart")) == (1, "From afar: Sam (Phone) asked for Restart.")
+    for nothing in (None, {}, {"from_afar": None}, {"from_afar": {"n": "4"}}, {"from_afar": {"n": True}}, {"from_afar": {"n": -1}}):
+        assert tray.afar_notice(3, nothing) == (3, None), nothing
+    assert tray.afar_notice(0, {"from_afar": {"n": 0, "last": None}}) == (0, None)
     # the icon leaves with UnderCover after any stop on purpose, stays through a restart or a crash
     assert [tray.leaves_with_server(r) for r in ("quit", "window closed", "", "log off", "restart", None)] == \
         [True, True, True, True, False, False]
@@ -21217,6 +21227,8 @@ def a_remote():
         s = json.loads(body)
         assert status == 200 and s["client"] == "remote" and s["afar"] == {"person": "The Owner", "device": "Test phone", "owner": True, "full": True}, s
         assert s["app_folder"] is None and s["launcher"] is None and set(headers) <= set(server._RemoteOut.PASS.values()), headers
+        at_pc = api("/api/status")["from_afar"]   # the PC's own status says what was done from afar (its tray and page say it); a visitor's doesn't
+        assert s["from_afar"] is None and at_pc["n"] >= 1 and at_pc["last"]["who"] == "The Owner" and "owner from afar" in at_pc["last"]["what"], (s["from_afar"], at_pc)
         status, headers, body = b.get("/api/voices")
         assert status == 200 and json.loads(body) is not None
         status, headers, body = b.get("/static/app.js")
@@ -21374,6 +21386,22 @@ def u_remote_card():
        && $("#remote-site").selectedOptions[0].textContent === "two.example");
     show({ site: "https://two.example", sites: ["https://one.example", "https://two.example"] });
     ok("the row names the site links lead to", $("#set-remote-say").textContent.includes("two.example") && !$("#set-remote-say").textContent.includes("undercover.example"));
+    // done from afar: said on the page in any room, once each, never over a real error
+    const did = (n, what) => ({ n, last: { who: evil, device: "Phone", what, at: now } });
+    $("#err").hidden = true; RM.said = null; showRoom("system");
+    afarSaid(did(2, "did an old thing"));
+    ok("the first look says nothing old", $("#err").hidden);
+    afarSaid(did(3, "removed 1 device"));
+    ok("a new thing from afar is said, as text", !$("#err").hidden && $("#err").classList.contains("info") && $("#err-title").textContent === "From afar"
+       && $("#err-msg").textContent === evil + " (Phone) removed 1 device." && !$("#err img"));
+    showError("The disk is full.", "Couldn't save");
+    afarSaid(did(5, "asked for Restart"));
+    ok("a real error stays up", $("#err-title").textContent === "Couldn't save");
+    $("#err").hidden = true; afarSaid(did(5, "asked for Restart"));
+    ok("... and it is said after, with how many more", /asked for Restart\. And 1 more/.test($("#err-msg").textContent));
+    afarSaid(did(1, "came back")); 
+    ok("a restarted UnderCover's count starts over", /came back\.$/.test($("#err-msg").textContent));
+    afarSaid(null); afarSaid({}); $("#err").hidden = true; showRoom("settings");
     show({ ...linked, unreadable: true });
     ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
     show(linked);

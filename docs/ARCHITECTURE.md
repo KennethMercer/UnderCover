@@ -997,6 +997,11 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   links lead to (only when the relay lists several), the last things done from afar,
   Turn Remote off and Unlink this PC. It is hidden, and Link refused, until `core/remote.OFFERED` is flipped by the
   release that opens Remote (a PC that is linked keeps its card; a test copy always has it).
+- **Said on the PC.** Everything announced from afar (an enrolment, Remote's own routes, every `pc`-class action) is
+  a line in the Doctor's log and a notice (`remote_api.announce`). The PC's own `/api/status` carries `from_afar`
+  (`{n, last}`: how many since UnderCover started, and the newest); a phone's and a visitor's don't. The tray icon
+  (`trayicon.afar_notice`) and the PC's page in any room (`rooms.js` `afarSaid`) say each new one once, the newest
+  with how many more; neither says anything old at its first look, and the page never covers a real error.
 - **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a
   phone, and so are a phone's own (`[data-phone]`).
 

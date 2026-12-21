@@ -556,7 +556,7 @@ function renderPhone() {
 // UnderCover Remote's card (PC only; app/remote_api.state). Link to Discord makes a link that works once, for ten
 // minutes: opened on a device and logged in with Discord, it makes that device this PC's owner's. The card then holds
 // the devices with Remove, Add a device, the owner's full rights from afar, and what was done from afar.
-const RM = { st: null, url: null, tick: null, poll: null, seen: null };
+const RM = { st: null, url: null, tick: null, poll: null, seen: null, said: null };
 const REMOTE_HOST = s => (s.site || s.host.site || "").replace(/^https?:\/\//, "");
 async function loadRemote(after) {
   if (AWAY_PAGE()) return;
@@ -630,6 +630,18 @@ function renderRemote() {
   $("#remote-off").hidden = !s.on;
   $("#remote-unlink-wrap").hidden = !s.linked;
   if (s.on) RM.poll = setInterval(() => { if (R.room === "settings" && !document.hidden) loadRemote(); }, out ? 3000 : 15000);
+}
+// Something done from afar is said on the PC's page in whatever room it is (the status poll carries the count and the
+// newest; app/remote_api.said). The first look says nothing old; a real error on screen isn't covered, it waits.
+function afarSaid(fa) {
+  if (!fa || typeof fa.n !== "number") return;
+  if (RM.said == null) { RM.said = fa.n; return; }
+  const fresh = fa.n >= RM.said ? fa.n - RM.said : fa.n;   // (a lower count: UnderCover restarted)
+  if (fresh <= 0 || !fa.last) { RM.said = fa.n; return; }
+  if (!$("#err").hidden && !$("#err").classList.contains("info")) return;
+  RM.said = fa.n;
+  showError(`${fa.last.who} (${fa.last.device}) ${fa.last.what}.${fresh > 1 ? ` And ${fresh - 1} more: Settings lists them.` : ""}`, "From afar", null, true);
+  if (R.room === "settings") loadRemote();
 }
 const remoteDo = (path, body, title, add) => async () => {
   try { RM.add = !!add; await loadRemote(await api(path, { json: body })); } catch (e) { showError(e.message, title); }

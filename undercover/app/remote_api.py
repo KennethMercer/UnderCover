@@ -29,6 +29,7 @@ from ..core.remote import RemoteError
 
 LINK: list = [None]            # the connector (core/remotelink.Link), once setup() has run
 NOTICES: deque = deque(maxlen=30)   # what was done from afar, newest last: {at, who, device, what}
+SAID = [0]                     # how many there have been since UnderCover started (the tray and the page say new ones)
 _LOCK = threading.Lock()
 
 
@@ -56,6 +57,14 @@ def announce(who: dict, what: str):
     doctor_log(f"From afar: {label}'s {device}: {what}.")
     with _LOCK:
         NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what})
+        SAID[0] += 1
+
+
+def said() -> dict:
+    """For the PC's own status (the tray icon, the page in any room): how many things were done from afar since
+    UnderCover started, and the newest."""
+    with _LOCK:
+        return {"n": SAID[0], "last": dict(NOTICES[-1]) if NOTICES else None}
 
 
 def state() -> dict:
