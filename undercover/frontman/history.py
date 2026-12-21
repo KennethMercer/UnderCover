@@ -129,18 +129,43 @@ def _load() -> list:
     return items
 
 
+def _key(p) -> str:
+    """A path as two lines are compared by it: whole, in the case the OS compares in."""
+    return os.path.normcase(os.path.abspath(p))
+
+
+def _claim(items: list, keeper, p):
+    """The path p has just been given to the line `keeper` (a new cover's free name, a rename to a free name, a
+    cover back from the trash). Any other line that names it had lost its file, or the name wasn't free: its claim
+    ends here, for good (`lost`), whatever its place in the list. In place, on the list about to be written."""
+    key = _key(p)
+    for i in items:
+        if i.get("id") != keeper and not i.get("lost"):
+            o = resolved_output(i)
+            if o is not None and _key(o) == key:
+                i["lost"] = True
+
+
 def finished() -> list:
     """Every finished cover whose file is there, oldest first (history order), with its output path made current.
-    One path, one cover: a line whose own file went and whose path a later cover has since been given is not a
-    finished cover any more (the file there is the later cover's), so it is in no list and no tray."""
+    One path, one cover: a line whose own file went and whose path another cover was given since (`lost`, noted when
+    the path was given: _claim) is not a finished cover any more, so it is in no list and no tray. Two lines from
+    before that note that name one file: the later one has it."""
     with LOCK:
         out = []
         for i in _load():
-            o = resolved_output(i)
+            o = None if i.get("lost") else resolved_output(i)
             if o is not None:
                 out.append({**i, "output": str(o)})
-        last = {os.path.normcase(i["output"]): n for n, i in enumerate(out)}
-        return [i for n, i in enumerate(out) if last[os.path.normcase(i["output"])] == n]
+        last = {_key(i["output"]): n for n, i in enumerate(out)}
+        return [i for n, i in enumerate(out) if last[_key(i["output"])] == n]
+
+
+def _standing(line: dict):
+    """A line found by its id is acted on only if it is a finished cover, or its file isn't there at all (a library
+    on a drive that is away). One whose path is another cover's now is not there any more."""
+    if resolved_output(line) is not None and line.get("id") not in {i["id"] for i in finished()}:
+        raise LookupError("That cover isn't there any more.")
 
 
 def every_line() -> list | None:
@@ -170,11 +195,15 @@ def update(item_id: str, **fields) -> dict:
         items = _load()
         for i in items:
             if i.get("id") == item_id:
+                _standing(i)
                 for k, v in fields.items():
                     if v is None:
                         i.pop(k, None)
                     else:
                         i[k] = v
+                if fields.get("output") is not None:   # (given a path: it is this cover's alone from here on)
+                    i.pop("lost", None)
+                    _claim(items, item_id, i["output"])
                 _write(items)
                 return dict(i)
     raise LookupError("That cover isn't there any more.")
@@ -204,6 +233,7 @@ def bin_cover(item_id: str, who: dict | None = None):
         line = next((i for i in _load() if i.get("id") == item_id), None)
         if line is None or not ID.fullmatch(item_id or ""):
             raise LookupError("That cover isn't there any more.")
+        _standing(line)   # (a line whose path is another cover's now would take that cover's file along)
         files, paths = [], {}
         for k in PATH_FIELDS:
             f = resolved_output(line) if k == "output" else (Path(line[k]) if line.get(k) and str(line[k]) != "None" else None)
@@ -259,6 +289,8 @@ def _trash_back(record: dict, places: list):
         line["song"] = str(trash.home(record["song"]))
     with LOCK:
         items = [i for i in _load() if i.get("id") != line["id"]]   # (a line that never left is replaced, not doubled)
+        line.pop("lost", None)
+        _claim(items, line["id"], line["output"])   # (its files are back at their path: nothing else names it now)
         made = str(line.get("created") or "")
         at = next((n for n, i in enumerate(items) if str(i.get("created") or "") > made), len(items))
         _write(items[:at] + [line] + items[at:])
@@ -278,7 +310,7 @@ def files_for(mark) -> list:
     last = {}   # one path, one cover: a file is the last cover's that names it, whichever field names it
     for i in finished():
         for f in files_of(i):
-            last[os.path.normcase(os.path.abspath(f))] = (i, f)
+            last[_key(f)] = (i, f)
     return [f for i, f in last.values() if guest.may(i, mark)]
 
 
@@ -295,7 +327,9 @@ def record(rec: dict, spare: tuple = ()) -> dict:
     with LOCK:
         items = _load()
         by = jobs.mark()   # whose it is: a guest's mark, written with the line (never taken from the record handed in)
-        rec = {**{k: v for k, v in rec.items() if k != "by"}, "id": new_id({i.get("id") for i in items}), **({"by": by} if by else {})}
+        rec = {**{k: v for k, v in rec.items() if k not in ("by", "lost")}, "id": new_id({i.get("id") for i in items}), **({"by": by} if by else {})}
+        if rec.get("output"):
+            _claim(items, rec["id"], rec["output"])   # (a new cover's name was free: a line that still names it lost its file)
         _write(items + [rec])   # not an append: after a power cut the last line may be half written and would swallow this one
         try:
             roll_off(rec["id"], spare)

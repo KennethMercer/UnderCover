@@ -21633,6 +21633,63 @@ def u_guest_reach():
             listed = [x["id"] for x in speak.list_speech()]
             assert later["id"] in listed and r_clip["id"] not in listed, "a description whose file a later speech has is listed"
             assert not guest_api.may_file(ROBIN, asked(clip_file(later))) and not any("speech" in k for k in guest_api.files(ROBIN))
+            # decided when a name is given, not by place in the list. An OLDER cover renamed onto a lost cover's name has the
+            # file (the Library's rename: the file, then the line where it stands), and it stays listed; the lost line's
+            # claim ended there, and found by its id it isn't there any more
+            def refused_as_gone(*acts):
+                for act in acts:
+                    try:
+                        act()
+                        raise AssertionError("a thing whose file is another's now was acted on")
+                    except LookupError:
+                        pass
+            lines = lambda: {i["id"]: i for i in H._load()}
+            standing = lambda: {i["id"] for i in H.finished()}
+            older, lostc = cover(None, "o"), cover(ROBIN, "r")   # (the guest's is the later line)
+            name = Path(lostc["output"])
+            name.unlink()
+            Path(older["output"]).rename(name)
+            H.update(older["id"], output=str(name))
+            assert older["id"] in standing() and lostc["id"] not in standing() and lines()[lostc["id"]].get("lost") is True, "the renamed cover is hidden, or the lost one is back"
+            assert not guest_api.may_file(ROBIN, asked(name)) and Path(H.get(older["id"])["output"]) == name
+            binned = len(trash.items())
+            refused_as_gone(lambda: H.get(lostc["id"]), lambda: H.update(lostc["id"], title="x"), lambda: H.set_kept(lostc["id"], True),
+                            lambda: made_by(ROBIN, lambda: H.bin_cover(lostc["id"], {"label": "Robin", "device": "Phone"})))
+            assert name.exists() and len(trash.items()) == binned and "kept" not in lines()[lostc["id"]]
+            g_old, o_lost = cover(ROBIN, "r"), cover(None, "o")   # the other way: the guest's older cover renamed onto the owner's lost name
+            name = Path(o_lost["output"])
+            name.unlink()
+            Path(g_old["output"]).rename(name)
+            H.update(g_old["id"], output=str(name))
+            assert g_old["id"] in standing() and o_lost["id"] not in standing() and guest_api.may_file(ROBIN, asked(name)) and lines()[g_old["id"]]["by"] == ROBIN
+            back, stale = cover(None, "o"), None   # a cover back from the trash has its path, though a later line names it
+            name = Path(back["output"])
+            made_by(None, lambda: H.bin_cover(back["id"]))
+            stale = {**_fake_cover(95, "r"), "id": H.new_id(set(lines())), "by": ROBIN, "output": str(name)}
+            Path(stale["converted_vocal"]).unlink()
+            (path("output_dir") / "r95.mp3").unlink()
+            H._write(H._load() + [stale])
+            trash.restore(next(i["id"] for i in trash.items() if i["label"] == back["title"]))
+            assert name.exists() and back["id"] in standing() and stale["id"] not in standing() and not guest_api.may_file(ROBIN, asked(name)), "a cover came back and a later line had its path"
+            assert H._key(name.parent / ".." / name.parent.name / name.name) == H._key(name)   # (one way to compare two paths, in the lists and in the index)
+            # the same for speech: the rename onto a lost speech's name, both ways, and by id the lost one isn't there
+            listed = lambda: {x["id"] for x in speak.list_speech()}
+            s_old = made_by(None, lambda: _fake_speech(3, speak, "o"))
+            s_lost = made_by(ROBIN, lambda: _fake_speech(4, speak, "r"))
+            name = clip_file(s_lost)
+            name.unlink()
+            renamed = speak.rename_speech(s_old["id"], name.stem)
+            assert renamed["file"] == name.name and s_old["id"] in listed() and s_lost["id"] not in listed() and on_disk(s_lost).get("lost") is True
+            assert not guest_api.may_file(ROBIN, asked(name)) and name.exists()
+            refused_as_gone(lambda: speak.get_speech(s_lost["id"]), lambda: speak.set_kept(s_lost["id"], True), lambda: speak.rename_speech(s_lost["id"], "mine again"),
+                            lambda: speak.delete_speech(s_lost["id"]), lambda: made_by(ROBIN, lambda: speak._bin_speech(s_lost["id"], {"label": "Robin", "device": "Phone"})))
+            assert name.exists() and s_old["id"] in listed()
+            g_clip = made_by(ROBIN, lambda: _fake_speech(5, speak, "r"))
+            o_gone = made_by(None, lambda: _fake_speech(6, speak, "o"))
+            name = clip_file(o_gone)
+            name.unlink()
+            made_by(ROBIN, lambda: speak.rename_speech(g_clip["id"], name.stem))
+            assert g_clip["id"] in listed() and o_gone["id"] not in listed() and guest_api.may_file(ROBIN, asked(name))
             if os.name == "nt":   # the index compares names as the disk does: a look-alike letter is another name
                 assert os.path.normcase("\u212a.MP3") == "\u212a.mp3" != os.path.normcase("K.mp3"), "this Python folds path case another way: read core/guest.file_key again"
     finally:
