@@ -10467,7 +10467,9 @@ def u_edits():
                 raise AssertionError("kept twice")
             except ModelError as e:
                 assert "already kept" in str(e)
-            assert H.record({**H.get(it["id"]), "output": str(out)}, spare=(it["id"],)) and H.get(it["id"])
+            another = out.with_name("another cover.flac")   # (its own file: one path is one cover's)
+            shutil.copyfile(out, another)
+            assert H.record({**H.get(it["id"]), "output": str(another)}, spare=(it["id"],)) and H.get(it["id"])
             # each version once, however the list moves between them
             E.mix = stand_in
             E.step(engine, it, 1)
@@ -21604,6 +21606,33 @@ def u_guest_reach():
             where.write_bytes(b"the owner's new cover, at the path a guest's cover had")
             made_by(None, lambda: H.record({**_fake_cover(91, "o"), "output": str(where)}))
             assert where.exists() and not guest_api.may_file(ROBIN, asked(where)), "a path that is the owner's now still answered the guest"
+            # one path, one thing: a guest's line left behind when its file went (deleted by hand, a delete cut short) names
+            # nothing once a later cover has that path; the line is no finished cover, in no list and no tray
+            gone = Path(r2["output"])
+            gone.unlink()
+            assert r2["id"] not in {i["id"] for i in H.finished()} and r2["id"] in {i["id"] for i in H._load()}
+            gone.write_bytes(b"the owner's next cover of that song with that voice")
+            newer = made_by(None, lambda: H.record({**_fake_cover(92, "o"), "output": str(gone)}))
+            ids = [i["id"] for i in H.finished()]
+            assert newer["id"] in ids and r2["id"] not in ids and r2["id"] not in H.tray_ids(), "a line whose path a later cover has is listed as finished"
+            assert not guest_api.may_file(ROBIN, asked(gone)) and guest.file_key(gone) not in guest_api.files(ROBIN), "a guest's old line opened the owner's new cover"
+            assert not guest_api.may_file(ROBIN, asked(r2["converted_vocal"]))   # (a line that is no finished cover names nothing at all)
+            shared = Path(d1["converted_vocal"])   # a later cover that names another's converted file: the file is the later one's
+            late = made_by(None, lambda: H.record({**_fake_cover(93, "o"), "converted_vocal": str(shared)}))
+            assert guest_api.may_file(DANA, asked(d1["output"])) and not guest_api.may_file(DANA, asked(shared)) and late["id"] in {i["id"] for i in H.finished()}
+            took = made_by(ROBIN, lambda: H.record({**_fake_cover(94, "r"), "output": own["output"]}))   # the other way round: the path is the guest's now
+            assert own["id"] not in {i["id"] for i in H.finished()} and guest_api.may_file(ROBIN, asked(took["output"]))
+            # the same for speech: a description left behind names nothing once a later speech has that file
+            on_disk = lambda c: json.loads((speak.speech_dir() / f"{c['id']}.json").read_text(encoding="utf-8"))
+            theirs_was = clip_file(r_clip)
+            later = made_by(None, lambda: _fake_speech(2, speak, "o"))
+            theirs_was.unlink()
+            (speak.speech_dir() / f"{r_clip['id']}.json").write_text(json.dumps({**on_disk(r_clip), "file": later["file"]}), encoding="utf-8")
+            listed = [x["id"] for x in speak.list_speech()]
+            assert later["id"] in listed and r_clip["id"] not in listed, "a description whose file a later speech has is listed"
+            assert not guest_api.may_file(ROBIN, asked(clip_file(later))) and not any("speech" in k for k in guest_api.files(ROBIN))
+            if os.name == "nt":   # the index compares names as the disk does: a look-alike letter is another name
+                assert os.path.normcase("\u212a.MP3") == "\u212a.mp3" != os.path.normcase("K.mp3"), "this Python folds path case another way: read core/guest.file_key again"
     finally:
         remote.current_marks, speak._mp3 = real[0], real[1]
         jobs.ORIGIN.h, jobs.RUNNING.job = real[2], real[3]

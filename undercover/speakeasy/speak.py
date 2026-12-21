@@ -7,6 +7,7 @@ Results live in output/speech/: <name>.wav (+ .mp3) and <id>.json describing it 
 SafeHouse lists, renames and deletes them through this file. A speech job is short GPU work like a cover: never paused.
 """
 import json
+import os
 import queue
 import re
 import shutil
@@ -692,7 +693,9 @@ def _meta(sid: str) -> tuple[Path, dict]:
 
 
 def _finished() -> list[dict]:
-    """The stored descriptions of every finished speech (its file is there), oldest first."""
+    """The stored descriptions of every finished speech (its file is there), oldest first. One file, one speech: a
+    description whose own audio went and whose file name a later speech has since been given is not a finished
+    speech any more (the audio there is the later one's)."""
     out = []
     for f in speech_dir().glob("*.json"):
         try:
@@ -702,15 +705,20 @@ def _finished() -> list[dict]:
         if isinstance(m, dict) and re.fullmatch(r"[0-9a-f]{10}", m.get("id") or "") and (speech_dir() / m.get("file", "")).exists():
             out.append((m.get("created") or "", m.get("finished") or 0.0, m))
     out.sort(key=lambda x: x[:2])   # when it finished; `finished` breaks ties inside one second
-    return [m for _, _, m in out]
+    metas = [m for _, _, m in out]
+    last = {os.path.normcase(str(m.get("file"))): n for n, m in enumerate(metas)}
+    return [m for n, m in enumerate(metas) if last[os.path.normcase(str(m.get("file")))] == n]
 
 
 def files_for(mark) -> list:
     """The files of the speech made for the guest with this mark (core/guest.py's index is made from these)."""
     from ..core import guest
-    d = speech_dir()
-    return [d / n for m in _finished() if guest.may(m, mark) for n in (m.get("file"), m.get("mp3"))
-            if isinstance(n, str) and n and Path(n).name == n]
+    d, last = speech_dir(), {}   # (a file is the last speech's that names it, as its audio or as its mp3)
+    for m in _finished():
+        for n in (m.get("file"), m.get("mp3")):
+            if isinstance(n, str) and n and Path(n).name == n:
+                last[os.path.normcase(n)] = (m, d / n)
+    return [f for m, f in last.values() if guest.may(m, mark)]
 
 
 def list_speech(everything: bool = True) -> list[dict]:

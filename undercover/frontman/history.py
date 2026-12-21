@@ -11,6 +11,7 @@ recent tray rolls one cover off (core/tray.py explains the rule and its safety).
 All reads and writes of the file go through LOCK; writes are crash-safe (core/fsutil).
 """
 import json
+import os
 import re
 import shutil
 import threading
@@ -129,14 +130,17 @@ def _load() -> list:
 
 
 def finished() -> list:
-    """Every finished cover whose file is there, oldest first (history order), with its output path made current."""
+    """Every finished cover whose file is there, oldest first (history order), with its output path made current.
+    One path, one cover: a line whose own file went and whose path a later cover has since been given is not a
+    finished cover any more (the file there is the later cover's), so it is in no list and no tray."""
     with LOCK:
         out = []
         for i in _load():
             o = resolved_output(i)
             if o is not None:
                 out.append({**i, "output": str(o)})
-        return out
+        last = {os.path.normcase(i["output"]): n for n, i in enumerate(out)}
+        return [i for n, i in enumerate(out) if last[os.path.normcase(i["output"])] == n]
 
 
 def every_line() -> list | None:
@@ -271,7 +275,11 @@ def files_of(item: dict) -> list:
 def files_for(mark) -> list:
     """The files of the covers made for the guest with this mark (core/guest.py's index is made from these)."""
     from ..core import guest
-    return [f for i in finished() if guest.may(i, mark) for f in files_of(i)]
+    last = {}   # one path, one cover: a file is the last cover's that names it, whichever field names it
+    for i in finished():
+        for f in files_of(i):
+            last[os.path.normcase(os.path.abspath(f))] = (i, f)
+    return [f for i, f in last.values() if guest.may(i, mark)]
 
 
 def dirs_of(item: dict) -> list:
