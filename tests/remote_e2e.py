@@ -757,7 +757,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         conn = WsConn(self.connection, w)
         if w.offline > 0:   # the relay's word that the PC isn't there, and when it last was
             w.offline -= 1
-            conn.shutdown(4001, json.dumps({"seen": int(time.time()) - 3 * 3600}))
+            conn.shutdown(4001, "last seen %d" % ((int(time.time()) - 3 * 3600) * 1000))   # as the relay says it
         conn.run()
 
 

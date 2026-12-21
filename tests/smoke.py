@@ -14505,6 +14505,7 @@ def u_landing_page():
     got = dict(line.strip().split(": ", 1) for line in hdr.splitlines()[1:] if line.strip())
     assert got.get("Content-Security-Policy") == csp.group(1) + "; frame-ancestors 'none'", got.get("Content-Security-Policy")
     assert got.get("X-Content-Type-Options") == "nosniff" and got.get("Referrer-Policy") == "no-referrer", got
+    assert got.get("Cross-Origin-Opener-Policy") == "same-origin", got   # a page that opened the shell keeps no handle on it
     return f"CSP {len(rules)} rules, {len(local)} local files, fonts with licences; offers {name}"
 
 

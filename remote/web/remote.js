@@ -15,6 +15,7 @@ import { SealedFrame, FrameError, pickFolder } from "./host.js";
 // Remote can make) and a browser that already knows a PC still work.
 const LIVE = false;
 const LINK_KEY = "uc-remote-link";
+const LINK_WAIT_MS = 30000;   // a just-linked PC that isn't on the relay yet is asked again after 30 s, then 60, then 90
 // the link the person chose Continue for, before a sign-in: only that carries a link out afterwards, never a plain
 // Sign in (the maintainers' notes, CounterIntelligence, CI-105)
 const LINK_GO = "uc-remote-link-go";
@@ -59,7 +60,7 @@ function ago(ms) {
 function plain(err) {
   const k = err && err.kind;
   if (k === "offline") {
-    const seen = err.detail && Number.isFinite(err.detail.seen) ? ` It was last online ${ago(err.detail.seen * 1000)}.` : "";
+    const seen = err.detail && Number.isFinite(err.detail.seen) && err.detail.seen > 0 ? ` It was last online ${ago(err.detail.seen)}.` : "";
     return "This PC is off, asleep or not running UnderCover." + seen;
   }
   return ({
@@ -191,8 +192,9 @@ async function connect(pcid, pcKey, { wait = false } = {}) {
     try { return { s, hello: await s.hello, device, token }; }
     catch (e) {
       if (e.kind === "door" && doorTries++ < 1) continue;
-      // just linked, the PC may not be on the relay yet; each offline try costs the account one, so wait longer each time
-      if (e.kind === "offline" && wait && offlineTries < 4) { offlineTries++; status("Waiting for your PC to come online…"); await new Promise(r => setTimeout(r, 5000 * offlineTries)); continue; }
+      // just linked, the PC may not be on the relay yet; each offline try costs the account one request at the relay,
+      // so the waits start at 30 s and grow (30, 60, 90 s)
+      if (e.kind === "offline" && wait && offlineTries < 3) { offlineTries++; status("Waiting for your PC to come online…"); await new Promise(r => setTimeout(r, LINK_WAIT_MS * offlineTries)); continue; }
       throw e;
     }
   }

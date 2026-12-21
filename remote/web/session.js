@@ -274,7 +274,10 @@ export class Session {
     // with a new ticket is worth it) or the relay can't be reached. A browser can't tell which.
     const kind = CLOSED[code] || (this.opened ? "closed" : "door");
     let detail = null;
-    if (kind === "offline") { try { detail = JSON.parse(String(reason).slice(0, 200)); } catch { detail = null; } }
+    if (kind === "offline") {   // the relay's reason: "last seen <ms since 1970>" or "never seen"
+      const m = /^last seen (\d{1,15})$/.exec(String(reason || ""));
+      detail = m ? { seen: Number(m[1]) } : null;
+    }
     this._finish(new SessionError(kind === "closed" ? "The connection ended." : kind === "door" ? "The relay didn't let this connection in." : kind, kind, detail));
   }
 
