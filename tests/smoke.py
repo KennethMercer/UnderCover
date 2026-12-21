@@ -21487,6 +21487,129 @@ def u_share_trays():
     return "9 marks that can't be read; 15 each of the owner's, a guest's and a removed guest's; one cover and one speech gone for good, the rest to the trash"
 
 
+@check("sharing, what a guest may reach (core/guest.py, app/guest_api.py): a thing whose mark is theirs to the letter and nothing else, the owner's and "
+       "another guest's alike; a song they hold; a file only when the real path a request would open is one their own things name in the stores, "
+       "inside UnderCover's folders and outside every trash, as the stores are at that moment")
+def u_guest_reach():
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.app import guest_api
+    from undercover.core import guest, jobs, remote, trash
+    from undercover.core.config import path
+    from undercover.frontman import history as H, songs
+    from undercover.speakeasy import speak
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None))
+    remote.current_marks, speak._mp3 = (lambda: {ROBIN, DANA}), (lambda wav: None)
+
+    def made_by(who, make):   # as a job asked by this guest runs it (None: at the PC)
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        # the rule, by example
+        things = [{"id": 1}, {"id": 2, "by": ROBIN}, {"id": 3, "by": DANA}, {"id": 4, "by": None}, {"id": 5, "by": ROBIN.upper()}, {"id": 6, "by": [ROBIN]}]
+        assert [t["id"] for t in guest.visible(things, ROBIN)] == [2] and [t["id"] for t in guest.visible(things, DANA)] == [3]
+        for no_mark in (None, "", "pc", "x", ROBIN.upper(), ROBIN + "0", 5, [ROBIN], True):
+            assert guest.visible(things, no_mark) == [] and not guest.may({}, no_mark) and not guest.holds({"holders": [no_mark, ROBIN]}, no_mark), no_mark
+        assert not guest.may(None, ROBIN) and not guest.may("x", ROBIN) and not guest.may([{"by": ROBIN}], ROBIN)
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "Robin", "name": "Phone", "owner": False, "pid": ROBIN})
+        theirs = jobs.Job("cover")
+        jobs.ORIGIN.h = None
+        mine = jobs.Job("cover")
+        assert guest.may(theirs, ROBIN) and not guest.may(theirs, DANA) and not guest.may(mine, ROBIN) and guest.visible([mine, theirs], ROBIN) == [theirs]
+        assert guest.holds({"holders": ["pc", ROBIN]}, ROBIN) and not guest.holds({"holders": ["pc", ROBIN]}, DANA) and not guest.holds({}, ROBIN)
+        assert not guest.holds({"holders": ROBIN}, ROBIN) and not guest.holds({"holders": [[ROBIN], 5, None]}, ROBIN) and not guest.holds(None, ROBIN)
+        with isolated_data():
+            n = [0]
+
+            def cover(who, tag):
+                n[0] += 1
+                return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+            own, r1, r2, d1 = cover(None, "o"), cover(ROBIN, "r"), cover(ROBIN, "r"), cover(DANA, "d")
+            say = lambda who, tag: made_by(who, lambda: _fake_speech(1, speak, tag))
+            own_clip, r_clip = say(None, "o"), say(ROBIN, "r")
+            clip_file = lambda c: speak.speech_dir() / c["file"]
+            src = path("cache_dir") / "tone.flac"
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+            def bring(freq, who):
+                sf.write(str(src), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+                tmp = path("cache_dir") / "drop.flac"
+                shutil.copyfile(src, tmp)
+                jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+                try:
+                    return songs.register_song(tmp, "A song.flac")
+                finally:
+                    jobs.ORIGIN.h = None
+            own_song, r_song, d_song = bring(0.05, None), bring(0.06, ROBIN), bring(0.07, DANA)
+            both = bring(0.05, ROBIN)   # the owner's song, held by Robin too
+            assert both["id"] == own_song["id"]
+            song_file = lambda m: path("uploads_dir") / m["file"]
+            want = {Path(r1["output"]), Path(r1["converted_vocal"]), Path(r2["output"]), Path(r2["converted_vocal"]), clip_file(r_clip),
+                    song_file(r_song), song_file(own_song)}
+            idx = guest_api.files(ROBIN)
+            assert idx == guest.index(want) and len(idx) == 7, sorted(idx)
+            others = [Path(own["output"]), Path(own["converted_vocal"]), Path(d1["output"]), clip_file(own_clip), song_file(d_song),
+                      speak.speech_dir() / f"{r_clip['id']}.json", path("uploads_dir") / f"{r_song['id']}.json", H._file(), path("logs_dir") / "server.log"]
+            twin = path("cache_dir") / "converted" / Path(r2["output"]).name   # another file with the name of one of theirs
+            twin.write_bytes(b"not theirs")
+            others.append(twin)
+            assert all(f.exists() for f in [*want, *others[:8], twin])
+            asked = lambda f: (Path(str(f)).resolve())   # as /files/ resolves the path it would open
+            assert all(guest_api.may_file(ROBIN, asked(f)) for f in want) and not any(guest_api.may_file(ROBIN, asked(f)) for f in others)
+            assert all(guest_api.may_file(DANA, asked(f)) for f in (d1["output"], song_file(d_song))) and not any(guest_api.may_file(DANA, asked(f)) for f in want)
+            for nobody in (None, "", "pc", "x", ROBIN.upper(), "ef" * 8):   # no mark, or one that made nothing: nothing
+                assert guest_api.files(nobody) == frozenset() and not any(guest_api.may_file(nobody, asked(f)) for f in [*want, *others]), nobody
+            # a path dressed up: whatever it resolves to is looked up, so it opens a file of theirs or nothing
+            same = lambda a, b: a.exists() and b.exists() and os.path.samefile(a, b)
+            dressed = lambda f: [str(f) + ".", str(f) + "::$DATA", str(f) + " ", str(f).upper(), str(f.parent / "." / f.name),
+                                 str(f.parent / ".." / f.parent.name / f.name), str(f) + "/", str(f.parent / (f.stem[:6] + "~1" + f.suffix))]
+            for f in [*want, *others]:
+                for form in dressed(f):
+                    try:
+                        got = asked(form)
+                    except (OSError, ValueError):
+                        continue
+                    if guest_api.may_file(ROBIN, got):
+                        assert any(same(got, w) for w in want), (form, got)
+                    if f in others:
+                        assert not guest_api.may_file(ROBIN, got), form
+            link = path("output_dir") / "mine.mp3"   # a link in their reach to a file that isn't theirs: looked up as what it is
+            try:
+                os.symlink(own["output"], link)
+            except (OSError, NotImplementedError):
+                link = None
+            if link is not None:
+                assert not guest_api.may_file(ROBIN, asked(link))
+                link.unlink()
+            # a line of theirs that names a file outside UnderCover's folders (a store written by hand) adds nothing
+            outside = ROOT / "README.md"
+            assert outside.is_file() and guest.file_key(outside) is None and guest.file_key(path("output_dir")) is None and guest.file_key(None) is None and guest.file_key("\0") is None
+            H._write(H._load() + [{**_fake_cover(90, "r"), "id": H.new_id({i["id"] for i in H._load()}), "by": ROBIN, "output": str(outside), "converted_vocal": str(ROOT / "config.toml")}])
+            assert any(Path(i["output"]) == outside for i in H.finished() if i.get("by") == ROBIN), "the line with a path outside wasn't read at all"
+            assert guest_api.files(ROBIN) == idx and not guest_api.may_file(ROBIN, asked(outside))
+            H._write([i for i in H._load() if i.get("output") != str(outside)])
+            # the trash: what went there is not theirs to open, and a path that is someone else's now is no longer theirs
+            where = Path(r1["output"])
+            made_by(ROBIN, lambda: H.bin_cover(r1["id"], {"label": "Robin", "device": "Phone"}))
+            held = [f for f in path("output_dir").rglob("*") if f.is_file() and trash.DIR in f.parts]
+            assert held and all(guest.file_key(f) is None for f in held) and not where.exists()
+            assert guest_api.files(ROBIN) == guest.index(want - {Path(r1["output"]), Path(r1["converted_vocal"])})
+            assert not any(guest_api.may_file(ROBIN, asked(f)) for f in held) and not guest_api.may_file(ROBIN, where)
+            where.write_bytes(b"the owner's new cover, at the path a guest's cover had")
+            made_by(None, lambda: H.record({**_fake_cover(91, "o"), "output": str(where)}))
+            assert where.exists() and not guest_api.may_file(ROBIN, asked(where)), "a path that is the owner's now still answered the guest"
+    finally:
+        remote.current_marks, speak._mp3 = real[0], real[1]
+        jobs.ORIGIN.h, jobs.RUNNING.job = real[2], real[3]
+    return "9 forms that are no mark; 7 files of a guest's among 17; 8 ways to dress a path up; the trash; a path that changed hands"
+
+
 def _link_parts(url: str) -> dict:
     """A Link (or Add a device) address, as the shell reads its fragment."""
     from undercover.core import remote
@@ -24030,7 +24153,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

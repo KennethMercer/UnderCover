@@ -333,6 +333,20 @@ def _described(up: Path, song_id: str) -> dict | None:
     return old if _own_file(song_id, f) and (up / f).is_file() else None
 
 
+def files_for(mark) -> list:
+    """The audio of the songs the guest with this mark holds (core/guest.py's index is made from these)."""
+    from ..core import guest
+    up, out = path("uploads_dir"), []
+    for f in up.glob("*.json") if up.is_dir() else ():
+        sid = f.stem
+        if not re.fullmatch(r"[0-9a-f]{16}", sid):
+            continue
+        meta = _described(up, sid)
+        if meta is not None and guest.holds(meta, mark):
+            out.append(up / meta["file"])
+    return out
+
+
 def hold(song_id: str, name: str | None = None) -> dict:
     """A song that is here, asked for again without its file (a video fetched before) -> its description. A guest
     who asks comes to hold it, with their name for it; nothing else about it changes."""

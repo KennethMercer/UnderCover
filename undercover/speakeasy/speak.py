@@ -705,6 +705,14 @@ def _finished() -> list[dict]:
     return [m for _, _, m in out]
 
 
+def files_for(mark) -> list:
+    """The files of the speech made for the guest with this mark (core/guest.py's index is made from these)."""
+    from ..core import guest
+    d = speech_dir()
+    return [d / n for m in _finished() if guest.may(m, mark) for n in (m.get("file"), m.get("mp3"))
+            if isinstance(n, str) and n and Path(n).name == n]
+
+
 def list_speech(everything: bool = True) -> list[dict]:
     """Saved speech, newest first, each with `kept`, `kept_at` and `recent` (in the recent tray: the latest 15).
     everything=False: just the tray (SpeakEasy's Recent)."""

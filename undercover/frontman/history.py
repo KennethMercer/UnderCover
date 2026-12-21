@@ -268,6 +268,12 @@ def files_of(item: dict) -> list:
             if f and str(f) != "None"]
 
 
+def files_for(mark) -> list:
+    """The files of the covers made for the guest with this mark (core/guest.py's index is made from these)."""
+    from ..core import guest
+    return [f for i in finished() if guest.may(i, mark) for f in files_of(i)]
+
+
 def dirs_of(item: dict) -> list:
     """The cover's edit list and its snippets (frontman/edits.py), when it has them."""
     from . import edits
