@@ -1010,7 +1010,8 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   settled at the next start without deleting anything. Emptying is by hand, at the PC only; nothing empties on a
   timer. A tray's roll-off under a job that was asked from afar goes to the trash too (`jobs.running_afar`), and who
   asked stays with work that waits: a resume entry and a queue item keep it, so the job that Resume, a game's pause,
-  a restart or tonight's queue makes from them is its asker's again (`jobs.asked_by`). The
+  a restart or tonight's queue makes from them is its asker's again (`jobs.asked_by`). A theme saved from afar over
+  one of the same name sends the version it replaces to the trash (Restore needs its place free first). The
   vault neither copies a `.trash` nor restores into one. Routes: `GET /api/trash` (the PC; the owner from afar),
   `POST /api/trash/restore` (`{id}`; `{all: true}` at the PC only), `POST /api/trash/empty` (the PC only). On the
   page it is the Trash row of SafeHouse's Storage room.

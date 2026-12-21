@@ -21587,6 +21587,42 @@ def u_trash_afar():
             assert Path(line["output"]).is_file() and Path(line["converted_vocal"]).is_file() and line["title"] == "Cover 1"
             assert json.loads(after["cache/youtube_songs.json"])["vid1"] == ids["song"] and ids["song"] in library._song_metas()
             assert ids["speech"] in [x["id"] for x in speak._finished()] and themes.find(ids["theme"])[0].is_dir() and P.Project.load(ids["project"]).name == ids["project"]
+            # ---- a theme saved from afar over one of the same name: the version it replaces goes to the trash
+            def a_theme(name):
+                return {"json": {"id": "smoke-afar", "name": name}, "css": _theme_css("smoke-afar"),
+                        "fonts": [{"file": "Manrope.woff2", "data": __import__("base64").b64encode(b"wOF2xx").decode()}]}
+            there = path("themes_dir") / "smoke-afar"
+            status, _ = run(owner, "POST", "/api/themes", a_theme("One"))
+            assert status == 200 and trash.items() == [] and there.is_dir(), status   # (nothing was replaced)
+            one = {f.relative_to(there).as_posix(): f.read_bytes() for f in there.rglob("*") if f.is_file()}
+            status, _ = run(owner, "POST", "/api/themes", a_theme("Two"))
+            now_held = trash.items()
+            assert status == 200 and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["Two"], status
+            assert len(now_held) == 1 and now_held[0]["kind"] == "theme" and now_held[0]["state"] == "held" and now_held[0]["label"].startswith("smoke-afar") \
+                and now_held[0]["who"]["label"] == "Test Owner", now_held
+            was = path("themes_dir") / ".trash" / now_held[0]["id"] / "smoke-afar"
+            assert {f.relative_to(was).as_posix(): f.read_bytes() for f in was.rglob("*") if f.is_file()} == one, "the earlier version isn't whole in the trash"
+            status, err = run(owner, "POST", "/api/trash/restore", {"id": now_held[0]["id"]})   # its place is taken by the new one: said, nothing changed
+            assert status == 409 and len(trash.items()) == 1 and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["Two"], (status, err)
+            themes.delete("smoke-afar")   # (at the PC, for good: the new version, in this check's own folder)
+            assert trash.restore(now_held[0]["id"])["whole"] and trash.items() == []
+            assert {f.relative_to(there).as_posix(): f.read_bytes() for f in there.rglob("*") if f.is_file()} == one
+            real_fsutil = themes.fsutil   # the new one can't go in: the earlier version comes back out of the trash
+
+            def no_way(fn):
+                raise OSError("the folder is in use")
+            themes.fsutil = SimpleNamespace(retry=no_way)
+            try:
+                status, _ = run(owner, "POST", "/api/themes", a_theme("Three"))
+            finally:
+                themes.fsutil = real_fsutil
+            assert status >= 400 and trash.items() == [] and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["One"], status
+            assert {f.relative_to(there).as_posix(): f.read_bytes() for f in there.rglob("*") if f.is_file()} == one
+            assert not [d.name for d in path("themes_dir").iterdir() if d.name.startswith((".incoming-", ".old-"))], "a staging folder stayed behind"
+            themes.save(a_theme("Four"))   # at the PC a save over is as it was: nothing goes to the trash
+            assert trash.items() == [] and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["Four"]
+            themes.delete("smoke-afar")
+            remote_api.NOTICES.clear()
             # ---- at the PC: Restore all and emptying
             trash.mark(owner, "a check")
             try:

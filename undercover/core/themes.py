@@ -24,7 +24,7 @@ import stat
 import zipfile
 from pathlib import Path
 
-from . import fsutil, storage, trash
+from . import fsutil, jobs, storage, trash
 from .config import path
 from .voices import ModelError
 
@@ -377,17 +377,23 @@ def _place(staged: Path, theme_id: str, replace: bool) -> Path:
         if (SHIPPED / theme_id).exists():
             raise FileExistsError(f"{theme_id} is the name of a theme that comes with UnderCover; give yours another name.")
         _guard()
-        old = None
+        old = held = None
         if target.exists():
             if not replace:
                 raise FileExistsError(f"You already have a theme called {theme_id}.")
-            old = library() / f".old-{secrets.token_hex(4)}"   # aside first: if the new one can't go in, it comes back
-            fsutil.retry(lambda: os.replace(target, old))
+            who = jobs.afar_of_request()
+            if who is not None:   # saved over from afar: the version it replaces goes to the trash, never for good
+                held = trash.take("theme", f"{theme_id}, as it was before a save", [target], {"id": theme_id}, who=who)
+            else:
+                old = library() / f".old-{secrets.token_hex(4)}"   # aside first: if the new one can't go in, it comes back
+                fsutil.retry(lambda: os.replace(target, old))
         try:
             fsutil.retry(lambda: os.replace(staged, target))
         except OSError:
             if old is not None:
                 fsutil.retry(lambda: os.replace(old, target))
+            if held is not None:
+                trash.restore(held["id"])
             raise
         if old is not None:
             _drop(old)
