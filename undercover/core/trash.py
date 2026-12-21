@@ -174,6 +174,14 @@ def root(key: str) -> Path:
     return path(key) / DIR
 
 
+def _plain(key: str, name: str = "") -> bool:
+    """An item's folder is a real folder in its key's own trash: no link and no junction (Path.is_symlink() doesn't
+    see a junction), and not inside a .trash that is one. Everything under it is compared by real path, so a folder
+    that leads elsewhere would make "inside the item" mean "inside wherever it leads". No name: the key's trash
+    folder itself (one that isn't there yet is fine)."""
+    return storage._same(Path(os.path.realpath(root(key) / name)), Path(os.path.realpath(path(key))) / DIR / name)
+
+
 def _text(v, n: int = 120) -> str:
     return _UNSEEN.sub("", v if isinstance(v, str) else "").strip()[:n]
 
@@ -278,6 +286,8 @@ def take(kind: str, label: str, parts, record: dict | None = None, who: dict | N
             record = KINDS[kind]["check"](record or {}, todo)   # (what will be read back must pass its own check now)
         except ValueError as e:
             raise ModelError(f"That can't go to the trash from afar ({e}); delete it at the PC.") from None
+        if not all(_plain(p["key"]) for p in todo):   # (it would carry the thing off to wherever the link leads)
+            raise ModelError("The trash folder on the PC is a link to somewhere else, so nothing goes into it; delete this at the PC.")
         item_id = secrets.token_hex(6)
         while any((root(k) / item_id).exists() for k in KEYS):
             item_id = secrets.token_hex(6)
@@ -334,7 +344,9 @@ def _forget(item_id: str, keys):
 def _read(key: str, item_id: str) -> dict:
     """An item as stored, checked -> the item; ValueError says why it can't be read."""
     f = root(key) / item_id / "item.json"
-    if not ID.fullmatch(item_id) or f.is_symlink() or not f.is_file() or f.stat().st_size > MAX_ITEM:
+    if not ID.fullmatch(item_id) or not _plain(key, item_id):
+        raise ValueError("its folder is a link to somewhere else")
+    if f.is_symlink() or not f.is_file() or f.stat().st_size > MAX_ITEM:
         raise ValueError("its record is missing or too big")
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
@@ -395,6 +407,8 @@ def _find(item_id: str) -> tuple[dict | None, list, str]:
     keys = (_folders().get(item_id) or []) if isinstance(item_id, str) and ID.fullmatch(item_id) else []
     if not keys:
         raise LookupError("That isn't in the trash any more.")
+    if not all(_plain(k, item_id) for k in keys):   # (one folder that leads elsewhere spoils the whole item)
+        return None, keys, "its folder is a link to somewhere else"
     homes = [k for k in keys if (root(k) / item_id / "item.json").is_file()]
     if len(homes) != 1:
         return None, keys, "its record is missing" if not homes else "it has two records"
@@ -425,12 +439,12 @@ def items() -> list[dict]:
         for name, keys in _folders().items():
             if not ID.fullmatch(name):
                 out.append({"id": name, "kind": None, "label": name, "at": 0.0, "who": None, "state": "unreadable", "files": 0,
-                            "size": sum(_size(root(k) / name) for k in keys), "why": "it isn't an item of the trash"})
+                            "size": sum(_size(root(k) / name) for k in keys if _plain(k, name)), "why": "it isn't an item of the trash"})
                 continue
             item, keys, why = _find(name)
             if item is None:
                 out.append({"id": name, "kind": None, "label": name, "at": 0.0, "who": None, "state": "unreadable", "files": 0,
-                            "size": sum(_size(root(k) / name) for k in keys), "why": why})
+                            "size": sum(_size(root(k) / name) for k in keys if _plain(k, name)), "why": why})
             else:
                 out.append(_public(item))
     return sorted(out, key=lambda i: -i["at"])
@@ -532,6 +546,8 @@ def empty(ids=None) -> dict:
             keys = folders.get(item_id) if isinstance(item_id, str) else None
             if not keys or item_id in (".", "..") or "/" in item_id or "\\" in item_id:
                 continue
+            if not all(_plain(k, item_id) for k in keys):
+                continue   # a folder that leads elsewhere: nothing here follows it; it is taken away by hand
             dirs = [root(k) / item_id for k in keys]
             freed += sum(_size(d) for d in dirs)
             for k, d in zip(keys, dirs):

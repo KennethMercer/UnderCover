@@ -56,7 +56,7 @@ def register_resume(kind: str, start, queue_as=None):
         QUEUE_AS[kind] = queue_as
 
 
-_SPEC_EXTRA = ("id", "held_at")   # added to a held entry; not part of what the work is
+_SPEC_EXTRA = ("id", "held_at", "afar")   # added to a held entry (afar: who asked, core/jobs.asked_by); not part of what the work is
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -176,7 +176,8 @@ def remember(job):
         return
     if getattr(job, "then_queue", False) and spec.get("kind") in QUEUE_AS:   # paused to go to tonight's queue (add())
         try:   # straight to the queue: never on the resume list, where the loop could start it again live
-            add(*QUEUE_AS[spec["kind"]](spec))
+            with jobs.asked_by(spec.get("afar")):
+                add(*QUEUE_AS[spec["kind"]](spec))
             _log(f"to the queue: {spec.get('label')}")
             return
         except ModelError as e:   # held instead, so it waits for the user (Train tonight instead / Resume)
@@ -231,7 +232,8 @@ def to_queue(entry_id: str) -> dict:
     mapped = QUEUE_AS[spec["kind"]](spec) if spec["kind"] in QUEUE_AS else None
     if not mapped:
         raise ModelError("This one can't run overnight. Resume it, or dismiss it.")
-    add(*mapped)   # checked as any add is (the voice name guard, nothing ticked, already queued)
+    with jobs.asked_by(spec.get("afar")):
+        add(*mapped)   # checked as any add is (the voice name guard, nothing ticked, already queued)
     with _LOCK:
         st = _state()
         st["resume"] = [s for s in st["resume"] if s.get("id") != entry_id]
@@ -284,7 +286,8 @@ def restore(specs: list, start: bool) -> dict:
 def _start(spec: dict):
     k = spec["kind"]
     if k in RESUMERS:
-        return RESUMERS[k](spec)
+        with jobs.asked_by(spec.get("afar")):   # (work asked from afar is still that when it starts again)
+            return RESUMERS[k](spec)
     raise ModelError(f"Don't know how to resume '{k}'.")
 
 
@@ -364,6 +367,9 @@ def add(kind: str, target: str, now: bool = False, mode: str | None = None, opti
         item["mode"] = mode
     if phone:
         item["device"] = phone
+    asker = jobs.afar_of_request() or jobs.asked_afar()
+    if asker:
+        item["afar"] = asker   # (kept for the job that runs it: _run_item)
     item["estimate"] = estimate(item)
     with _LOCK:
         if phone:   # (under the lock that appends: adds from one phone at the same moment can't all pass the count)
@@ -533,7 +539,8 @@ def status() -> dict:
             t += m
     total = sum(i.get("estimate", {}).get("total", 0) for i in left if i["id"] not in waits)
     return {"held": st["held"], "resume": [_resume_row(s) for s in st["resume"]], "running": running,
-            "queue": [{**i, "display": _shown(i), **({"waits_next_night": True} if i["id"] in waits else {}),
+            "queue": [{**{k: v for k, v in i.items() if k != "afar"}, "display": _shown(i),
+                       **({"waits_next_night": True} if i["id"] in waits else {}),
                        **({"retry_at": retry[i["id"]].strftime("%H:%M")} if i["id"] in retry else {})}
                       for i in st["queue"]], "armed": st["armed"],
             "waits_until": waits_until.strftime("%H:%M") if waits_until else None,
@@ -703,7 +710,8 @@ def _keep_awake(on: bool):
 
 
 def _run_item(item: dict):
-    job = jobs.Job("night")
+    with jobs.asked_by(item.get("afar")):
+        job = jobs.Job("night")
     job.lp_kind = item["kind"]   # (Low profile sizes the card's shares by the item's own kind)
     jobs.JOBS[job.id] = job
     est = item.get("estimate") or {}

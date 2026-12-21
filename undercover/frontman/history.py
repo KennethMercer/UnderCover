@@ -234,6 +234,11 @@ def _trash_check(record: dict, parts: list) -> dict:
         edits = p["dir"] and p["key"] == "cache_dir" and p["rel"] == f"converted/edits/{line['id']}"
         if not (mine or edits):
             raise ValueError("it holds files that aren't a cover's")
+    line = dict(line)
+    for k in (*PATH_FIELDS, "song"):   # a path the item doesn't name itself stays only inside UnderCover's own folders
+        named = k in paths if k != "song" else song is not None
+        if not named and line.get(k) is not None and not (isinstance(line[k], str) and (not line[k] or trash.place(line[k]))):
+            line[k] = None
     return {"line": line, "paths": {k: {"key": v["key"], "rel": v["rel"]} for k, v in paths.items()},
             "song": {"key": song["key"], "rel": song["rel"]} if song else None}
 
