@@ -21621,7 +21621,7 @@ def u_remote_link():
         elif f["type"] == L.STATE:
             assert set(json.loads(payload)) <= {"status", "jobs", "ask", "off"}, f"{f['name']}: a key this end never sends"
     saved = (L.POLL_LINKING, L.HANDSHAKE_S)
-    paces = (L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE)
+    paces = (L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK)
     relay = _FakeRelay()
     with isolated_data():
         remote.forget_cache()
@@ -21785,7 +21785,7 @@ def u_remote_link():
             def polls():
                 return [a for a in asked if a[1] in told]
 
-            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = 0.2, 0.1, 1.2
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = 0.2, 0.1, 1.2, 0.0
             assert not polls() and link._watcher is None, "the PC looked at its status for a page that never asked"
             b1.send(L.WATCH, 0, b"{}")
             assert state(b1) == {"status": {"n": 1}, "jobs": []}, "a page that starts watching isn't told the whole state"
@@ -21821,6 +21821,31 @@ def u_remote_link():
             told["/api/jobs"] = ["x" * (L.MAX_CHUNK + 5)]
             assert state(b1) == {"ask": ["jobs"]}
             assert state(b1, 4.0) == {}, "a large part that didn't change was said again"
+            # ... and no more often than its pace, however often it changes (each asking costs the relay three messages):
+            # a change inside the pace waits, and is named when the pace is up, as it is then
+            L.STATE_ASK = 2.0
+            told["/api/jobs"] = ["y" * (L.MAX_CHUNK + 5)]
+            t0 = time.time()
+            assert state(b1) == {"ask": ["jobs"]}
+            for n in range(3):
+                time.sleep(0.25)
+                told["/api/jobs"] = [str(n) * (4 * L.MAX_CHUNK)]   # (longer than is kept at all: measured, named, never held)
+            heard = []
+            while not any(h and "ask" in h for h in heard) and time.time() - t0 < 8:
+                heard.append(state(b1, 1.0))
+            took = time.time() - t0
+            assert heard[-1] == {"ask": ["jobs"]} and 1.8 < took < 6 and all(h in (None, {}) for h in heard[:-1]), (took, heard)
+            told["/api/status"] = {"n": 5.5}
+            assert state(b1) == {"status": {"n": 5.5}}, "a part that fits waited behind one that doesn't"
+            L.STATE_ASK = 0.0
+            # an answer that only fits a frame once it is written with nothing spare goes as a part, and is the same value
+            wide = ["\u00e9" * 20000, {"a": [1, 2, 3], "f": 0.1, "e": 1e-07, "big": 2 ** 70, "z": -0.0, "s": "a\u2028b\"\\/\U0001f3b5", "n": None, "t": True}]
+            assert L.STATE_KEEP > len(json.dumps(wide)) > L.STATE_PART > len(json.dumps(wide, ensure_ascii=False).encode())
+            told["/api/jobs"] = wide
+            got = state(b1)
+            assert got == {"jobs": wide} and repr(got["jobs"][1]) == repr(wide[1]), str(got)[:80]
+            assert L._compact(b'{"a": NaN}') is None and L._compact(b"not json") is None and L._compact(b'"\\ud800"') is None
+            assert L._compact(b'{ "a" : [ 1 , 2 ] }') == b'{"a":[1,2]}'
             told["/api/status"], told["/api/jobs"] = "s" * 40000, "j" * 40000
             first, second = state(b1), state(b1)
             assert [first, second] == [{"status": "s" * 40000}, {"jobs": "j" * 40000}], (str(first)[:40], str(second)[:40])
@@ -21852,7 +21877,7 @@ def u_remote_link():
                 bw.send(L.WATCH, sid, raw)
                 relay.saw("drop", n)
             assert b1.get("/who")[0] == 200 and state(b1, 0.5) is None
-            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = paces
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = paces
             # a second session with the same device: known at once, no enrolling
             b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
             kind, sid, payload = b2.open()
@@ -22016,7 +22041,7 @@ def u_remote_link():
             link.stop()
             relay.close()
             L.POLL_LINKING, L.HANDSHAKE_S = saved
-            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE = paces
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = paces
             remote.forget_cache()
     return f"{sessions} sessions; 1.5 MiB up and 5 MiB down within their windows; 2 MiB in {first} relay messages; reconnects with its pass"
 

@@ -71,6 +71,9 @@ STATE_IDLE = 60.0              # with nothing new it hears "still so" this often
 #                                of changes this often too
 STATE_PARTS = (("status", "/api/status"), ("jobs", "/api/jobs"))
 STATE_PART = MAX_CHUNK - 64    # one part's JSON: it shares a frame with its name
+STATE_KEEP = 3 * STATE_PART    # an answer is kept up to this long, to see whether it fits a frame once written with nothing spare
+STATE_ASK = 15.0               # a part too long for a frame is named for the page to fetch at most this often: each time
+#                                costs three relay messages (the naming, the page's request, its answer) where a part costs one
 POLL_LINKING = (15.0, 10.0, 120.0, 30.0)  # while a Link code is out and nobody is linked, the relay is asked whether this
 #                                           PC is registered yet: first after 15 s (the link has to be opened and
 #                                           signed in to), every 10 s until two minutes, then every 30 s. Each try
@@ -224,7 +227,7 @@ class Request:
 
 class Kept:
     """A stream that keeps its answer and sends nothing: how this PC asks itself what a device would be told (pushed
-    status). It has no body to read. An answer longer than a part may be is measured and not kept."""
+    status). It has no body to read. An answer too long to become a part (STATE_KEEP) is measured and not kept."""
 
     def __init__(self, session: "Session"):
         self.session, self.id, self.length = session, 0, 0
@@ -240,7 +243,7 @@ class Kept:
 
     def write(self, data: bytes):
         self._sum.update(data)
-        if self.over or len(self.body) + len(data) > STATE_PART:
+        if self.over or len(self.body) + len(data) > STATE_KEEP:
             self.over = True
             self.body.clear()
         else:
@@ -251,6 +254,16 @@ class Kept:
 
     def digest(self) -> bytes:
         return self._sum.digest()
+
+
+def _compact(raw: bytes) -> bytes | None:
+    """An answer's JSON written again with nothing spare (no spaces, text as UTF-8 and not as escapes): the same value
+    in fewer bytes. None when it isn't a part: not JSON, or still too long for a frame."""
+    try:
+        out = json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    return out if len(out) <= STATE_PART else None
 
 
 class Session:
@@ -405,10 +418,10 @@ class Session:
             w = None
         if not isinstance(w, dict) or type(w.get("on", True)) is not bool or type(w.get("hidden", False)) is not bool:
             return self.close(error="a request this PC couldn't read")
-        old = self.watch or {"on": False, "hidden": False, "soon": False, "sent": {}, "at": 0.0, "said": 0.0}
+        old = self.watch or {"on": False, "hidden": False, "soon": False, "sent": {}, "asked": {}, "at": 0.0, "said": 0.0}
         on, hidden = w.get("on", True), w.get("hidden", False)
         if not on:
-            self.watch = {**old, "on": False, "sent": {}}   # (watching again later starts from the whole state)
+            self.watch = {**old, "on": False, "sent": {}, "asked": {}}   # (watching again later starts from the whole state)
             return
         self.watch = {**old, "on": True, "hidden": hidden, "soon": old["soon"] or not old["on"] or (old["hidden"] and not hidden)}
         self.link.watching()
@@ -608,7 +621,7 @@ class Link:
                     except Gone:
                         pass
                     except Exception:   # (a fault of ours: this session's watching ends and it is told; the others' goes on)
-                        w["on"], w["sent"] = False, {}
+                        w["on"], w["sent"], w["asked"] = False, {}, {}
                         try:
                             s.send(STATE, 0, b'{"off":true}')
                         except Gone:
@@ -639,15 +652,19 @@ class Link:
             if s.watch is not w or not w["on"] or s.state != "open":   # (it stopped watching, or left, meanwhile)
                 return
             if kept.status != 200 or not kept.headers.get("Content-Type", "").startswith("application/json"):
-                w["on"], w["sent"] = False, {}
+                w["on"], w["sent"], w["asked"] = False, {}, {}
                 return s.send(STATE, 0, b'{"off":true}')
             if kept.digest() == w["sent"].get(name):
                 continue
-            new[name] = kept.digest()
-            if kept.over:
+            body = None if kept.over else _compact(bytes(kept.body))
+            if body is None:   # too long for a frame: the page is told to fetch it, and no more often than STATE_ASK
+                if name in w["asked"] and w["at"] - w["asked"][name] < STATE_ASK:
+                    continue   # (not marked as sent: it is named when its turn comes, as it is then)
+                w["asked"][name] = w["at"]
                 ask.append(name)
             else:
-                parts.append(b'"' + name.encode() + b'":' + bytes(kept.body))
+                parts.append(b'"' + name.encode() + b'":' + body)
+            new[name] = kept.digest()
         if ask:
             parts.append(b'"ask":' + json.dumps(ask).encode())
         if not parts and w["at"] - w["said"] < STATE_IDLE - STATE_EVERY:   # (so the silence never outlasts what HELLO said)
