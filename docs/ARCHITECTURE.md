@@ -957,11 +957,20 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   diagnostics file leave it out. A device is known by its static key, proven by the Noise handshake. An unknown device
   may do one thing: enrol, with a single-use code this PC minted (128 bits, ten minutes, used up by any try) and the
   relay's signed word on who is signed in. That assertion must be EdDSA, signed by a key the PC pins for its host
-  (`remote.CATCAVE`, or another host's profile chosen when linking), made for this PC and this device key, at most
+  (`remote.HOME`, or another host's profile chosen when linking; the default host's relay address and keys are always the app's own, never a stored copy), made for this PC and this device key, at most
   five minutes long and in date. A Link code makes the first account to use it the owner, and nobody else after; an
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
   and so does choosing another host before anyone has linked.
+- **The relay's site list.** A relay may be reached from more than one site. It says which in a list it signs with
+  the same pinned key (`GET <relay>/sites`: a compact JWS, `typ` `uc-sites`, claims `{sites, v, iat}`: one to eight bare
+  https origins, the list's number, when it was signed). The PC asks for it as it connects, at most every six hours
+  (`remotelink.Link._ask_sites`), and keeps it (`remote.keep_sites`) only if it was signed within the last day, its
+  number isn't lower than the kept list's, and it isn't another list under the same number: a host raises `v` with
+  every change, so a site it took off can't be handed back. A proof of who someone is has `typ` `uc-enrol`; neither
+  passes as the other. Link and Add a device links lead to the list's first site, or to the owner's pick from it
+  (`POST /api/remote/site`, at the PC only; the card shows the pick when there is more than one site). With no list
+  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
   called, or that it must enrol; a known device answers READY, and it is vouched for, listed and marked as used on
@@ -989,12 +998,20 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   connection, what was done from afar lately), `POST /api/remote {on}`, `/api/remote/link` (a link and its QR; the
   address's fragment carries the PC's name, public key, the code and the hash of its secret, and a browser never sends
   a fragment to a server), `/api/remote/unlink`, `/api/remote/rights`, `/api/remote/device-code`,
-  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`.
+  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`, `/api/remote/name` (what this PC
+  is called on its people's screens: the owner's own name for it, else the machine's; the PC, or the owner from afar),
+  `/api/remote/site` (PC only).
 - **The card** (`web/index.html` `#set-remote-row` and `#remote-box`, `web/rooms.js` `loadRemote`/`renderRemote`; PC
   only, in Settings under Your phone): Link to Discord shows the link's QR and address once, with its ten minutes;
-  after that the devices with Remove, Add a device, the owner's full rights from afar, the last things done from afar,
+  after that the devices with Remove, Add a device, the owner's full rights from afar, this PC's name, the site its
+  links lead to (only when the relay lists several), the last things done from afar,
   Turn Remote off and Unlink this PC. It is hidden, and Link refused, until `core/remote.OFFERED` is flipped by the
   release that opens Remote (a PC that is linked keeps its card; a test copy always has it).
+- **Said on the PC.** Everything announced from afar (an enrolment, Remote's own routes, every `pc`-class action) is
+  a line in the Doctor's log and a notice (`remote_api.announce`). The PC's own `/api/status` carries `from_afar`
+  (`{n, since, last}`: how many since UnderCover started, when that was, and the newest); a phone's and a visitor's don't. The tray icon
+  (`trayicon.afar_notice`) and the PC's page in any room (`rooms.js` `afarSaid`) say each new one once, the newest
+  with how many more; neither says anything old at its first look, and the page never covers a real error.
 - **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a
   phone, and so are a phone's own (`[data-phone]`).
 

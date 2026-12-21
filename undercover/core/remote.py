@@ -40,8 +40,10 @@ from urllib.parse import urlsplit
 
 from . import config, fsutil
 
-HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay",
-           "keys": {"uc-enrol-2026-12-20": "NcneXesYaUv-2FkFD8jNdr1pRBr_inhjHCi7imMpYcs"}}
+# The default host. keys: the relay's Ed25519 signing keys this app takes for it, by kid (the public x, base64url).
+# None yet: the relay's key is made when it is deployed, and until its public half is pinned here nothing signed for
+# the default host is accepted (no proof of who someone is, no site list), so nobody can be enrolled through it.
+HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay", "keys": {}}
 RETIRED = ("https://undercover.catcave.gg",)   # the default host's earlier address, before the site's own domain
 LINK_S = 600            # a Link code
 DEVICE_CODE_S = 600     # an Add a device code
@@ -51,6 +53,8 @@ MAX_CODES = 16          # outstanding at once, all kinds
 ASSERT_MAX_S = 300      # an assertion's whole life (exp - iat)
 SKEW_S = 60             # this PC's clock against the relay's
 MAX_JWS = 2048
+MAX_SITES = 8           # a relay's site list
+SITES_FRESH_S = 86400   # ... signed at most this long ago
 USED_EVERY = 300        # write "last used" at most this often (s)
 GROUPS = ("make", "library", "voices", "tidy")
 
@@ -116,12 +120,27 @@ def offered() -> bool:
 
 
 def pc_name() -> str:
-    """What this PC is called on a visitor's screen: said only to a device that is let in (HELLO)."""
+    """What this PC is called on a visitor's screen: said only to a device that is let in (HELLO). The owner's own
+    name for it (set_name), else the machine's."""
     import socket
+    with _LOCK:
+        given = _load().get("name")
+    if given:
+        return given
     try:
         return clean_name(socket.gethostname(), "UnderCover PC")
     except OSError:
         return "UnderCover PC"
+
+
+def set_name(name):
+    """The owner's name for this PC (40 characters, shown as text); nothing: the machine's name again."""
+    with _LOCK:
+        st = _edit()
+        new = clean_name(name) or None
+        if st.get("name") != new:
+            st["name"] = new
+            _save()
 
 
 def state_file() -> Path:
@@ -143,7 +162,25 @@ def _file_key(f: Path):
 
 def _blank() -> dict:
     return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(HOME)), "pcid": None,
-            "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None}
+            "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None, "sites": None, "site": None,
+            "name": None}
+
+
+def _address(v, site: bool) -> str | None:
+    """An https address with a host and no login, query or fragment (a site: nothing after the host either), without
+    its last slash; None for anything else. Plain http to this machine only in test mode."""
+    try:
+        u = urlsplit(v) if isinstance(v, str) and len(v) <= 200 and not _UNSEEN.search(v) and v.isascii() else None
+        if u is not None:
+            u.port   # (a port that isn't a number raises here)
+    except ValueError:
+        u = None
+    local = bool(u) and u.scheme == "http" and u.hostname == "127.0.0.1" and _test_mode()
+    if not u or not (u.scheme == "https" or local) or not u.hostname or u.username or u.password or u.query or u.fragment:
+        return None
+    if site and u.path not in ("", "/"):
+        return None
+    return v.rstrip("/")
 
 
 def clean_profile(p) -> dict:
@@ -153,17 +190,17 @@ def clean_profile(p) -> dict:
         raise RemoteError("That host's profile can't be read.")
     out = {"name": clean_name(p.get("name"), "a host")}
     for field in ("site", "relay"):
-        v = p.get(field)
-        try:
-            u = urlsplit(v) if isinstance(v, str) and len(v) <= 200 else None
-        except ValueError:
-            u = None
-        local = bool(u) and u.scheme == "http" and u.hostname == "127.0.0.1" and _test_mode()
-        if not u or not (u.scheme == "https" or local) or not u.hostname or u.username or u.password or u.query or u.fragment:
+        v = _address(p.get(field), site=field == "site")
+        if v is None:
+            if field == "site" and _address(p.get(field), site=False) is not None:
+                raise RemoteError("That host's site must be an address with nothing after the host.")
             raise RemoteError(f"That host's {field} address must be an https address.")
-        if field == "site" and u.path not in ("", "/"):
-            raise RemoteError("That host's site must be an address with nothing after the host.")
-        out[field] = v.rstrip("/")
+        out[field] = v
+        if field == "site" and (v == HOME["site"] or v in RETIRED):
+            # the default host, wherever the profile came from (the record, or a host handed in at Link): its relay
+            # address and its keys are the app's own, so a pin an update changes reaches every PC, and a stored copy
+            # can't keep an old key or name another relay for it. Only a host the owner chose keeps what was stored.
+            return json.loads(json.dumps(HOME))
     keys = p.get("keys")
     if not isinstance(keys, dict) or not 1 <= len(keys) <= 4:
         raise RemoteError("That host's profile has no signing keys.")
@@ -178,15 +215,11 @@ def clean_profile(p) -> dict:
 def _clean_state(data: dict) -> dict:
     st = _blank()
     st["on"], st["full_rights"] = bool(data.get("on")), data.get("full_rights") is not False
+    st["name"] = clean_name(data.get("name")) or None
     try:
         st["profile"] = clean_profile(data.get("profile"))
     except RemoteError:
         pass   # (the default host)
-    # The default host (or its earlier address) is the app's to describe: its relay and signing keys come from this
-    # version, never from the stored copy, so a moved site or a new signing key reaches every PC on its next start
-    # (the maintainers' notes, CounterIntelligence, CI-111). Only a host the owner chose keeps what was stored.
-    if st["profile"]["site"] in RETIRED or st["profile"]["site"] == HOME["site"]:
-        st["profile"] = json.loads(json.dumps(HOME))
     if (isinstance(data.get("pcid"), str) and _PCID.fullmatch(data["pcid"]) and isinstance(data.get("secret"), str)
             and re.fullmatch(r"[0-9a-f]{32}", data["secret"]) and isinstance(data.get("key"), str)):
         try:
@@ -222,7 +255,19 @@ def _clean_state(data: dict) -> dict:
     ps = data.get("pass")
     if isinstance(ps, dict) and isinstance(ps.get("jws"), str) and len(ps["jws"]) <= MAX_JWS and isinstance(ps.get("until"), (int, float)):
         st["pass"] = {"jws": ps["jws"], "until": float(ps["until"])}
+    _clean_sites(st, data)
     return st
+
+
+def _clean_sites(st: dict, data: dict):
+    """The relay's site list as this PC kept it, and the owner's pick from it (both dropped if they can't be read)."""
+    kept = data.get("sites")
+    if (isinstance(kept, dict) and type(kept.get("v")) is int and kept["v"] >= 1 and isinstance(kept.get("list"), list)
+            and 1 <= len(kept["list"]) <= MAX_SITES and all(_address(s, site=True) == s for s in kept["list"])
+            and len(set(kept["list"])) == len(kept["list"])):
+        st["sites"] = {"list": list(kept["list"]), "v": kept["v"], "at": float(kept.get("at") or 0) if isinstance(kept.get("at"), (int, float)) else 0.0}
+    if isinstance(data.get("site"), str) and st["sites"] and data["site"] in st["sites"]["list"]:
+        st["site"] = data["site"]
 
 
 def _load() -> dict:
@@ -346,6 +391,7 @@ def link_code(host: dict | None = None) -> dict:
             new = clean_profile(host)
             if new != st["profile"]:
                 st["profile"], st["pcid"], st["codes"] = new, None, []
+                st["sites"] = st["site"] = None   # (another relay's list)
         if st["pcid"] is None:
             st["pcid"], st["secret"] = secrets.token_hex(16), secrets.token_hex(16)
             st["key"] = b64u(noise.private_bytes(noise.private_key()))
@@ -354,7 +400,7 @@ def link_code(host: dict | None = None) -> dict:
         code, until = _mint(st, "link", LINK_S, None, "pc")
         _save()
         pub = noise.public_bytes(noise.private_key(unb64u(st["key"])))
-        url = f"{st['profile']['site']}/link#{st['pcid']}.{b64u(pub)}.{code}.{sha256hex(st['secret'].encode('ascii'))}"
+        url = f"{_site(st)}/link#{st['pcid']}.{b64u(pub)}.{code}.{sha256hex(st['secret'].encode('ascii'))}"
         return {"url": url, "until": until}
 
 
@@ -382,7 +428,7 @@ def device_code(sub: str, by: str) -> dict:
         code, until = _mint(st, "device", DEVICE_CODE_S, sub, by)
         _save()
         pub = noise.public_bytes(noise.private_key(unb64u(st["key"])))
-        return {"url": f"{st['profile']['site']}/link#{st['pcid']}.{b64u(pub)}.{code}", "until": until}
+        return {"url": f"{_site(st)}/link#{st['pcid']}.{b64u(pub)}.{code}", "until": until}
 
 
 def unlink() -> dict | None:
@@ -391,7 +437,7 @@ def unlink() -> dict | None:
     with _LOCK:
         st = _edit()
         old = {"pcid": st["pcid"], "secret": st["secret"], "profile": st["profile"]} if st["pcid"] else None
-        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"]}
+        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "sites": st["sites"], "site": st["site"], "name": st["name"]}
         st.clear()
         st.update(_blank())
         st.update(keep)
@@ -553,7 +599,8 @@ def public() -> dict:
         st = _load()
         now = time.time()
         return {"on": st["on"], "linked": st["owner"] is not None, "full_rights": st["full_rights"],
-                "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(),
+                "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(), "named": bool(st["name"]),
+                "site": _site(st), "sites": list(st["sites"]["list"]) if st["sites"] else [st["profile"]["site"]],
                 "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
                             "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}
                                         for d in p["devices"]]} for p in st["people"]],
@@ -561,32 +608,95 @@ def public() -> dict:
                 "unreadable": _UNREADABLE[0] is not None}
 
 
-# ------------------------------------------------------------------------------------------------ enrolment
-def verify_assertion(jws: str, device_key: bytes, now: float | None = None) -> dict:
-    """The relay's signed word on who is asking -> {sub, name}. EdDSA only; the kid must be one this PC's profile
-    pins; for this PC (aud) and this device key (cnf) only; at most five minutes from iat to exp, and in date."""
+# ------------------------------------------------------------------------------------------------ the relay's word
+def _signed(jws, typ: str, keys: dict, bad: RemoteError) -> dict:
+    """What the relay signed (a compact JWS) -> its claims. EdDSA only, of this typ only, by a key the profile pins."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    bad = RemoteError("That proof of who you are wasn't accepted.", 403)
     if not isinstance(jws, str) or len(jws) > MAX_JWS or jws.count(".") != 2:
         raise bad
     head64, body64, sig64 = jws.split(".")
     try:
         header, claims, sig = json.loads(unb64u(head64)), json.loads(unb64u(body64)), unb64u(sig64)
-    except (RemoteError, ValueError):
+    except (RemoteError, ValueError, RecursionError):
         raise bad from None
     if not isinstance(header, dict) or not isinstance(claims, dict):
         raise bad
-    with _LOCK:
-        st = _load()
-        keys, pcid = dict(st["profile"]["keys"]), st["pcid"]
     kid = header.get("kid")
-    if header.get("alg") != "EdDSA" or header.get("typ") != "uc-enrol" or not isinstance(kid, str) or kid not in keys or len(sig) != 64:
+    if header.get("alg") != "EdDSA" or header.get("typ") != typ or not isinstance(kid, str) or kid not in keys or len(sig) != 64:
         raise bad
     try:
         Ed25519PublicKey.from_public_bytes(unb64u(keys[kid])).verify(sig, f"{head64}.{body64}".encode("ascii"))
     except (InvalidSignature, ValueError, RemoteError):
         raise bad from None
+    return claims
+
+
+def _site(st: dict) -> str:
+    """Where this PC's links lead: the owner's pick from the relay's site list, else the list's first, else the site
+    the profile pins."""
+    if st["sites"]:
+        return st["site"] if st["site"] in st["sites"]["list"] else st["sites"]["list"][0]
+    return st["profile"]["site"]
+
+
+def site() -> str:
+    with _LOCK:
+        return _site(_load())
+
+
+def keep_sites(jws: str, relay: str, now: float | None = None) -> bool:
+    """The relay's site list, as it signed it (GET <relay>/sites) -> True when it was kept. Signed by a key this PC's
+    profile pins, typ uc-sites; claims {sites: 1 to 8 https origins, v: the list's number, iat}. Signed within the
+    last day; never a lower v than the list this PC has, and never another list under the same v, so a site the
+    host took off can't be handed back by whoever sits in between. relay: the address it was asked at (refused if the
+    profile changed meanwhile)."""
+    bad = RemoteError("The relay's site list wasn't accepted.", 403)
+    with _LOCK:
+        st = _load()
+        if st["profile"]["relay"] != relay:
+            raise bad
+        claims = _signed(jws, "uc-sites", dict(st["profile"]["keys"]), bad)
+        now = time.time() if now is None else now
+        got, v, iat = claims.get("sites"), claims.get("v"), claims.get("iat")
+        if (type(iat) is not int or abs(now - iat) > SITES_FRESH_S + SKEW_S or type(v) is not int or not 1 <= v < 2 ** 31
+                or not isinstance(got, list) or not 1 <= len(got) <= MAX_SITES
+                or any(_address(s, site=True) != s or len(s) > 100 for s in got) or len(set(got)) != len(got)):
+            raise bad
+        kept = st["sites"]
+        if kept and (v < kept["v"] or (v == kept["v"] and got != kept["list"])):
+            raise bad
+        if kept and v == kept["v"]:   # (the list this PC has)
+            return True
+        st = _edit()
+        st["sites"] = {"list": list(got), "v": v, "at": float(now)}
+        if st["site"] not in got:
+            st["site"] = None
+        _save()
+        return True
+
+
+def set_site(pick):
+    """The owner's pick of the site this PC's links lead to (at the PC): one from the relay's list, or None for the
+    list's first."""
+    with _LOCK:
+        st = _edit()
+        if pick is not None and not (st["sites"] and pick in st["sites"]["list"]):
+            raise RemoteError("That site isn't one this relay lists.", 400)
+        if st["site"] != pick:
+            st["site"] = pick
+            _save()
+
+
+# ------------------------------------------------------------------------------------------------ enrolment
+def verify_assertion(jws: str, device_key: bytes, now: float | None = None) -> dict:
+    """The relay's signed word on who is asking -> {sub, name}. EdDSA only; the kid must be one this PC's profile
+    pins; for this PC (aud) and this device key (cnf) only; at most five minutes from iat to exp, and in date."""
+    bad = RemoteError("That proof of who you are wasn't accepted.", 403)
+    with _LOCK:
+        st = _load()
+        keys, pcid = dict(st["profile"]["keys"]), st["pcid"]
+    claims = _signed(jws, "uc-enrol", keys, bad)
     now = time.time() if now is None else now
     iat, exp, sub = claims.get("iat"), claims.get("exp"), claims.get("sub")
     if (type(iat) is not int or type(exp) is not int or not 0 < exp - iat <= ASSERT_MAX_S or iat > now + SKEW_S or exp < now - SKEW_S

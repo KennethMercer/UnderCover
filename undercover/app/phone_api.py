@@ -158,6 +158,8 @@ ROUTES = [
     ("GET", r"/api/remote", "pc", "Remote: its state, the people and their devices", "remote"),
     ("POST", r"/api/remote", "pc", "Remote on or off", "never"),
     ("POST", r"/api/remote/(link|unlink)", "pc", "Link to Discord, Unlink", "never"),
+    ("POST", r"/api/remote/site", "pc", "which of the relay's sites this PC's links lead to", "never"),
+    ("POST", r"/api/remote/name", "pc", "what this PC is called on its people's screens", "remote"),
     ("POST", r"/api/remote/rights", "pc", "the owner's full rights from afar (off from anywhere, on at the PC)", "remote"),
     ("POST", r"/api/remote/device-code", "pc", "Add a device", "remote"),
     ("POST", r"/api/remote/(remove-device|remove-person|may-add)", "pc", "Remove a device or a person; may add own devices", "remote"),

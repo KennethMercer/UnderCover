@@ -556,8 +556,8 @@ function renderPhone() {
 // UnderCover Remote's card (PC only; app/remote_api.state). Link to Discord makes a link that works once, for ten
 // minutes: opened on a device and logged in with Discord, it makes that device this PC's owner's. The card then holds
 // the devices with Remove, Add a device, the owner's full rights from afar, and what was done from afar.
-const RM = { st: null, url: null, tick: null, poll: null, seen: null };
-const REMOTE_HOST = s => (s.host.site || "").replace(/^https?:\/\//, "");
+const RM = { st: null, url: null, tick: null, poll: null, seen: null, said: null };
+const REMOTE_HOST = s => (s.site || s.host.site || "").replace(/^https?:\/\//, "");
 async function loadRemote(after) {
   if (AWAY_PAGE()) return;
   try { RM.st = after || await api("/api/remote"); } catch (e) { return; }   // (an older server: no card)
@@ -615,12 +615,34 @@ function renderRemote() {
   $("#remote-add-row").hidden = !s.linked || !!out;
   $("#remote-rights-row").hidden = !s.linked;
   $("#remote-rights").setAttribute("aria-checked", String(!!s.full_rights));
+  $("#remote-name-row").hidden = !s.linked;
+  if (document.activeElement !== $("#remote-name")) $("#remote-name").value = s.name || "";
+  // a relay with several sites: which one this PC's links open (one site: nothing to pick)
+  const sites = s.sites || [];
+  $("#remote-site-row").hidden = sites.length < 2;
+  if (sites.length > 1 && document.activeElement !== $("#remote-site")) {
+    $("#remote-site").innerHTML = sites.map(u => `<option value="${esc(u)}">${esc(u.replace(/^https?:\/\//, ""))}</option>`).join("");
+    $("#remote-site").value = s.site;
+  }
   // what was done from afar with the owner's full rights (since UnderCover started; the Doctor's log keeps the rest)
   phoneDraw("remote-notices", s.notices.slice(-5).reverse().map(n => `
     <div class="sys"><span><b>From afar</b><small class="meta">${esc(n.who)}${n.device ? ` (${esc(n.device)})` : ""} ${esc(n.what)} · ${new Date(n.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</small></span></div>`).join(""));
   $("#remote-off").hidden = !s.on;
   $("#remote-unlink-wrap").hidden = !s.linked;
   if (s.on) RM.poll = setInterval(() => { if (R.room === "settings" && !document.hidden) loadRemote(); }, out ? 3000 : 15000);
+}
+// Something done from afar is said on the PC's page in whatever room it is (the status poll carries the count and the
+// newest; app/remote_api.said). The first look says nothing old; a real error on screen isn't covered, it waits.
+function afarSaid(fa) {
+  if (!fa || typeof fa.n !== "number") return;
+  const was = RM.said, now = { since: fa.since, n: fa.n };
+  if (!was) { RM.said = now; return; }
+  const fresh = was.since === now.since && now.n >= was.n ? now.n - was.n : now.n;   // (another run: UnderCover restarted)
+  if (fresh <= 0 || !fa.last) { RM.said = now; return; }
+  if (!$("#err").hidden && !$("#err").classList.contains("info")) return;
+  RM.said = now;
+  showError(`${fa.last.who} (${fa.last.device}) ${fa.last.what}.${fresh > 1 ? ` And ${fresh - 1} more: Settings lists them.` : ""}`, "From afar", null, true);
+  if (R.room === "settings") loadRemote();
 }
 const remoteDo = (path, body, title, add) => async () => {
   try { RM.add = !!add; await loadRemote(await api(path, { json: body })); } catch (e) { showError(e.message, title); }
@@ -629,6 +651,8 @@ $("#remote-link").onclick = remoteDo("/api/remote/link", {}, "Couldn't make a li
 $("#remote-again").onclick = () => remoteDo(RM.st && RM.st.linked ? "/api/remote/device-code" : "/api/remote/link", {}, "Couldn't make a link", RM.st && RM.st.linked)();
 $("#remote-add").onclick = remoteDo("/api/remote/device-code", {}, "Couldn't make a link", true);
 $("#remote-on").onclick = remoteDo("/api/remote", { on: true }, "Couldn't turn Remote on");
+$("#remote-name").onchange = () => remoteDo("/api/remote/name", { name: $("#remote-name").value }, "Couldn't name this PC")();
+$("#remote-site").onchange = () => remoteDo("/api/remote/site", { site: $("#remote-site").value }, "Couldn't change the site")();
 $("#remote-rights").onclick = () => remoteDo("/api/remote/rights", { on: $("#remote-rights").getAttribute("aria-checked") !== "true" }, "Couldn't change full rights")();
 confirmClick($("#remote-off"), "Turn off? Click again", async () => { await loadRemote(await api("/api/remote", { json: { on: false } })); });
 confirmClick($("#remote-unlink"), "Unlink? Every device is removed. Click again", async () => { RM.url = null; await loadRemote(await api("/api/remote/unlink", { json: {} })); });
