@@ -27,8 +27,8 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Relay"] },
     { "tag": "v2", "new_sqlite_classes": ["Ledger"] }
-  ]
-  // Optional, the host's call: a rate-limit binding named CONNECT_LIMIT (keyed by address) is used when present,
-  // on top of the Worker's own per-address limit:
-  //   "ratelimits": [{ "name": "CONNECT_LIMIT", "namespace_id": "1220", "simple": { "limit": 60, "period": 60 } }]
+  ],
+  // Cloudflare's own per-address limit (keyed by the door's address: an IPv6 /64), on top of the Worker's per-isolate
+  // one. The account's 100,000 requests a day are shared with the site, and plain requests to /relay/* use them.
+  "ratelimits": [{ "name": "CONNECT_LIMIT", "namespace_id": "1220", "simple": { "limit": 60, "period": 60 } }]
 }

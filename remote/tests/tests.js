@@ -937,6 +937,15 @@ async function doorChecks() {
   for (let i = 0; i < cfg.IP_BURST + 10; i++) if ((await go(post("/relay/ticket", { token: "junk", pcid: PC(1) }, cfg.ORIGIN, { "CF-Connecting-IP": i % 2 ? "2001:db8:9:9::1" : "2001:db8:9:9:8::2" })))[0] === 429) turned++;
   eq([turned, w.calls.length], [10, asked]);
   eq((await go(req("GET", "/relay/health")))[0], 200);
+  {   // Cloudflare's own limit, when bound: keyed by the address the door goes by; a no is a 429 before anything else
+    door.forget();
+    const keys = [], limited = { ...env, CONNECT_LIMIT: { limit: async ({ key }) => { keys.push(key); return { success: keys.length < 2 }; } } };
+    const at = w.calls.length;
+    eq((await go(post("/relay/ticket", { token: "junk", pcid: PC(1) }, cfg.ORIGIN, { "CF-Connecting-IP": "2001:db8:5:6::1" }), limited))[0], 403);
+    eq(await go(post("/relay/ticket", { token: "junk", pcid: PC(1) }, cfg.ORIGIN, { "CF-Connecting-IP": "2001:db8:5:6::2" }), limited), [429, { error: "slow down" }]);
+    eq([keys, w.calls.length], [["2001:db8:5:6::/64", "2001:db8:5:6::/64"], at]);
+    door.forget();
+  }
   const table = new Map();
   ok(!door.tooFast("a", 0, table) && !door.tooFast("b", 0, table) && !door.tooFast("a", cfg.IP_WINDOW_MS + 1, table));
 
