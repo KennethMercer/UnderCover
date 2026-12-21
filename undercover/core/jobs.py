@@ -292,7 +292,7 @@ class Job:
         self.kind = kind
         self.origin = getattr(ORIGIN, "h", None)   # which request made it (not serialised; only compared)
         self.device = phone_of_request()   # the phone that asked for it (None: the PC)
-        self.afar = afar_of_request()      # who asked from afar (None: the PC or a phone); not serialised
+        self.afar = afar_of_request() or running_afar()   # who asked from afar, also for what such a job starts
         self.created = time.time()
         self.state = "queued"     # (before the count: another phone request's count reads this one from then on)
         if self.device and kind not in UNCAPPED:

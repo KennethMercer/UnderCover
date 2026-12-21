@@ -130,7 +130,7 @@ class Project:
         """For good, at the PC. Asked from afar the project's folder goes to the trash (core/trash.py)."""
         from ..core import trash
         if trash.marked() is not None:
-            trash.take("project", f"the training project {self.name}", [self.dir], {"name": self.name})
+            trash.take("project", self.name, [self.dir], {"name": self.name})
             return
         self._rm()
 

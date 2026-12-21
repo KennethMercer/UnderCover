@@ -514,7 +514,7 @@ def delete(theme_id: str) -> dict:
         find(theme_id)   # LookupError if there's none at all
         raise ThemeError("Themes that come with UnderCover can't be deleted.")
     if trash.marked() is not None:   # asked from afar: its folder goes to the trash
-        trash.take("theme", f"the theme {theme_id}", [d], {"id": theme_id})
+        trash.take("theme", theme_id, [d], {"id": theme_id})
         return {"ok": True, "id": theme_id, "trash": True}
     _drop(d)
     return {"ok": True, "id": theme_id}

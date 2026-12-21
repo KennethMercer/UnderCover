@@ -3820,12 +3820,15 @@ DELETERS = {   # every call that can delete a folder or file (u_no_voice_deletes
     "core/voices.py::install::rmtree::work", "core/voices.py::download_and_install::rmtree::dl if dl.is_dir() else dl.parent",
     "core/voices.py::download_staged::rmtree::dl if dl.is_dir() else dl.parent",
     "core/ytdlp.py::stage::rmtree::d", "core/ytdlp.py::stage::rmtree::dl", "core/ytdlp.py::heal::rmtree::tmp",
-    "doubleagent/cadence.py::train::rmtree::work", "doubleagent/project.py::Project.delete::rmtree::self.dir",
+    "doubleagent/cadence.py::train::rmtree::work", "doubleagent/project.py::Project._rm::rmtree::self.dir",
     "doubleagent/project.py::process_source::rmtree::path('cache_dir') / 'stems' / file_hash(raw)",
     "doubleagent/sources.py::download::rmtree::work", "frontman/remix.py::remix::rmtree::tmp",
-    "frontman/songs.py::download::rmtree::work", "frontman/songs.py::remove_song::rmtree::path('cache_dir') / 'stems' / sid",
+    "frontman/songs.py::download::rmtree::work", "frontman/songs.py::_rm_song::rmtree::path('cache_dir') / 'stems' / sid",
+    "frontman/songs.py::_bin_song::rmtree::stems",   # (from afar: the song goes to the trash; its stems are re-made, named to the mark first),
     "speakeasy/speak.py::make_speech::rmtree::pdir", "speakeasy/speak.py::_make_cadence::rmtree::pdir",
-    "speakeasy/speak.py::delete_speech::rmtree::parts_dir(m['job'])",
+    "speakeasy/speak.py::_rm_speech::rmtree::parts_dir(m['job'])",
+    "speakeasy/speak.py::_bin_speech::rmtree::d",    # (from afar: the speech goes to the trash; its sentences are re-made, named to the mark first)
+    "core/trash.py::_forget::remove_files", "core/trash.py::empty::remove_files",   # the trash: its own item file; emptying, at the PC by hand,
     # core.storage itself (allow-lists, test-mode refusals) and its guarded callers
     "core/storage.py::remove_tree::rmtree::p", "core/storage.py::remove_tree::rmtree::child",
     "core/storage.py::remove_files::rmtree::p", "core/storage.py::move::rmtree::c",
@@ -3836,7 +3839,7 @@ DELETERS = {   # every call that can delete a folder or file (u_no_voice_deletes
     "core/themes.py::_drop::remove_files", "core/vault.py::prune::remove_files", "core/ytdlp.py::_drop::remove_files",
     "doubleagent/improved.py::_drop_samples::remove_files", "frontman/history.py::roll_off::remove_files",
     "frontman/edits.py::_drop::remove_files", "frontman/edits.py::clear_strays::remove_files", "frontman/edits.py::keep::remove_files",
-    "safehouse/api.py::_route::remove_files",
+    "safehouse/api.py::_rm_cover::remove_files",
     "safehouse/smaller.py::keep_voice::remove_files", "safehouse/smaller.py::_drop_readings::remove_files",
     "safehouse/smaller.py::undo_voice::remove_files", "safehouse/smaller.py::keep_project::remove_files",
     "safehouse/smaller.py::undo_project::remove_files", "safehouse/smaller.py::restore_full_index::remove_files",
@@ -9700,10 +9703,10 @@ def u_rolloff_covers():
     # only what Make smaller itself set aside or made, and three more for a new voice's kept full index: put back, and (improved.py) an improved voice's listening copies;
     # expired after its 30 days); a one-shot's candidates that weren't chosen (rc-fix7: only inside voices/.staging); a cover's
     # edit list (three in edits.py: its own snippets, takes and result, what a Keep that failed had copied, and Clean up's
-    # strays, only inside the lists' folder; one with the cover's delete, the list's folder only); a new caller must be added
-    # here on purpose
+    # strays, only inside the lists' folder; one with the cover's delete, the list's folder only); the trash's (two: an
+    # item's own record file, and emptying, by hand at the PC, only inside a .trash); a new caller must be added here on purpose
     assert sorted(c.split(":")[0] for c in calls["remove_files("]) == ["app/firstrun.py", "core/doctor.py", "core/tailnet.py",
-                                                                        "core/tailnet.py", "core/tailnet.py", "core/themes.py",   # (forget: the hidden link's too)
+                                                                        "core/tailnet.py", "core/tailnet.py", "core/themes.py", "core/trash.py", "core/trash.py",   # (forget: the hidden link's too)
                                                                         "core/vault.py", "core/vault.py", "core/voices.py", "core/ytdlp.py", "doubleagent/improved.py",
                                                                         "frontman/edits.py", "frontman/edits.py", "frontman/edits.py",
                                                                         "frontman/history.py", "safehouse/api.py", "safehouse/library.py", *["safehouse/smaller.py"] * 10,
@@ -21270,6 +21273,18 @@ def u_trash():
             assert trash.restore(iid)["whole"] is False and calls == [] and (out / "a.bin").read_bytes() == before["output/a.bin"]
             # ---- emptying: the PC's, by hand; never under the from-afar mark
             a = trash.take("thing", "to go", _trash_thing("b"), {"n": 1})
+            storage.MOVING = True   # while Storage moves the library's folders nothing goes in, comes out or is emptied
+            try:
+                snap = _trash_snap(app)
+                for fn in (lambda: trash.take("thing", "x", parts, {"n": 1}), lambda: trash.restore(a["id"]), lambda: trash.empty(None), lambda: trash.empty([a["id"]])):
+                    try:
+                        fn()
+                        raise AssertionError("the trash worked while the library's folders were being moved")
+                    except ModelError as e:
+                        assert "being moved" in str(e)
+                assert _trash_snap(app) == snap
+            finally:
+                storage.MOVING = False
             trash.mark({"label": "Test Owner", "name": "Test phone"}, "a check")
             try:
                 for ids in (None, [a["id"]], ["stray"]):
@@ -21469,6 +21484,7 @@ def u_trash_afar():
             assert not lost, f"deleted from afar and gone for good: {lost}"
             said = [n["what"] for n in remote_api.NOTICES]
             assert len(said) == 5 and all("trash" in w and "Restore" in w for w in said) and all(n["who"] == "Test Owner" for n in remote_api.NOTICES), said
+            assert any("the cover “Cover 1”" in w for w in said) and any("the training project" in w and ids["project"] in w for w in said), said
             assert len(marks) >= 5, "a delete from afar ran without the mark"
             # ---- the trash from afar: read it, restore one at a time; never empty it, never all at once
             marks.clear()
@@ -21567,6 +21583,7 @@ def u_trash_afar():
                     "os.rename onto a file (songs)": lambda: os.rename(out / "spare.bin", up / f"{ids['song']}.json"),
                     "remove (a voice)": lambda: os.remove(vd / "zz" / "meta.json"), "rmtree (a voice)": lambda: shutil.rmtree(vd / "zz"),
                     "remove (a project's file)": lambda: os.remove(proj.dir / "project.json"),
+                    "os.replace onto a project's file": lambda: os.replace(out / "spare.bin", proj.dir / "project.json"),
                     "remove (the history)": lambda: os.remove(out / "history.jsonl"),
                     "storage.remove_files": lambda: storage.remove_files([a_file], [out]),
                     "storage.remove_files, a folder": lambda: storage.remove_files([], [path("themes_dir")], dirs=[td]),
@@ -21661,6 +21678,11 @@ def u_trash_afar():
             finally:
                 jobs.ORIGIN.h = None
             assert jobs.Job("cover").afar is None
+            jobs.RUNNING.job = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"})   # what such a job starts carries it on
+            try:
+                assert jobs.Job("cover").afar == {"label": "Test Owner", "device": "Test phone"}
+            finally:
+                jobs.RUNNING.job = None
         finally:
             trash.mark = real_mark
             trash.clear()

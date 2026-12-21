@@ -23,9 +23,9 @@ Rules:
 The from-afar mark. A delete asked from afar runs with a mark on its thread (mark / clear, one request, one thread).
 While it is set:
 - each kind's delete takes its trash form, and the old form refuses at its first line (never_afar);
-- an audit hook refuses os.remove, os.rmdir and shutil.rmtree anywhere under the user's folders and the working
-  folder, and a rename onto an existing file under the user's folders, except the working paths that item's own
-  delete named (allow), the record it rewrites (allow_record) and this module's own item files.
+- an audit hook refuses os.remove, os.rmdir, shutil.rmtree and a rename onto something that exists, anywhere under
+  the user's folders and the working folder, except the working paths that item's own delete named (allow), the
+  record it rewrites (allow_record) and this module's own item files.
   The hook is added the first time a mark is set and its first line is the thread's flag, so no other thread pays for
   it and a PC that never uses Remote never has it.
 """
@@ -45,8 +45,8 @@ from .config import path
 from .voices import ModelError
 
 KEYS = ("uploads_dir", "output_dir", "themes_dir", "cache_dir")                     # where an item's parts may live
-LIBRARY = ("uploads_dir", "output_dir", "themes_dir", "voices_dir")                 # the user's own work
-GUARDED = LIBRARY + ("cache_dir",)   # where the mark refuses a delete (the working folder holds the training projects)
+GUARDED = ("uploads_dir", "output_dir", "themes_dir", "voices_dir", "cache_dir")    # where the mark refuses a delete
+# (the working folder is in it: the training projects and one trash live there)
 DIR = ".trash"
 ID = re.compile(r"[0-9a-f]{12}")
 MAX_PARTS = 64
@@ -136,8 +136,8 @@ def _audit(event: str, args):
     p = _norm(target)
     if event == "os.rename" and not os.path.lexists(p):
         return   # a rename to a free place replaces nothing
-    if not any(storage._inside(p, path(k)) for k in (LIBRARY if event == "os.rename" else GUARDED)):
-        return   # (a record swapped in over itself in the working folder, a project's own file, is no delete)
+    if not any(storage._inside(p, path(k)) for k in GUARDED):
+        return
     allowed = getattr(_MARK, "allow", ())
     if any(p == a or p.startswith(a + os.sep) for a in allowed) or _TMP.sub("", p) in allowed:
         return
@@ -155,6 +155,11 @@ class _own:
 
 
 # ---------------------------------------------------------------------------------------------- paths
+def _not_moving():
+    if storage.MOVING:
+        raise ModelError("UnderCover's files are being moved (Storage). Try again when that's done.")
+
+
 def root(key: str) -> Path:
     return path(key) / DIR
 
@@ -242,6 +247,7 @@ def take(kind: str, label: str, parts, record: dict | None = None, who: dict | N
     asked from afar that makes room in a tray)."""
     if kind not in KINDS:
         raise ModelError("That kind of thing has no trash; it's deleted at the PC.")
+    _not_moving()
     who = marked() or who or {"label": "this PC", "device": ""}
     with _LOCK:
         todo, seen = [], set()
@@ -426,6 +432,7 @@ def restore(item_id: str) -> dict:
     agree (KINDS[kind]["free"]); otherwise nothing changes and the error says what is in the way. A take that never
     finished (interrupted) puts back the parts that are in the trash and nothing else: its record was never taken
     out, so there is none to put back."""
+    _not_moving()
     with _LOCK:
         item, keys, why = _find(item_id)
         if item is None:
@@ -457,7 +464,10 @@ def restore(item_id: str) -> dict:
                 except (OSError, ModelError):
                     pass
             raise
-        _forget(item_id, keys)
+        try:
+            _forget(item_id, keys)
+        except (OSError, ModelError):
+            pass   # (everything is back; an item file that wouldn't go is listed with nothing in it, and goes when named)
         return {"id": item_id, "kind": item["kind"], "label": item["label"], "whole": whole}
 
 
@@ -494,6 +504,7 @@ def empty(ids=None) -> dict:
     """Remove items for good -> {removed: [ids], freed}. The PC's own page only; never from afar, never on a timer.
     ids None: every item that is whole and readable. An unreadable or interrupted item goes only when named."""
     never_afar("Emptying the trash")
+    _not_moving()
     removed, freed = [], 0
     with _LOCK:
         folders = _folders()

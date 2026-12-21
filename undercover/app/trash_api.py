@@ -28,9 +28,13 @@ def setup():
         doctor_log(f"The trash: a delete from afar that was cut short ({item_id}) was put back where it could be.")
 
 
+WORDS = {"cover": "the cover", "speech": "the speech", "song": "the song", "theme": "the theme", "project": "the training project"}
+
+
 def _taken(item: dict, who: dict | None):
     if who is not None:
-        remote_api.announce({"label": who["label"], "name": who["device"]}, f"deleted {item['label']}: it is in the trash, Restore brings it back")
+        remote_api.announce({"label": who["label"], "name": who["device"]},
+                            f"deleted {WORDS.get(item['kind'], 'a thing')} “{item['label']}”: it is in the trash, Restore brings it back")
 
 
 def state() -> dict:
