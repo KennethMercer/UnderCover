@@ -5,10 +5,10 @@
 // The sites whose pages may use this relay, in the host's order (the first is where a PC's invite links point). The
 // relay publishes this list signed (GET /relay/sites); raise SITES_V by hand whenever it changes, so a PC that has
 // kept a newer list never takes an older one back.
-export const SITES = ["https://goundercover.app"];
+export const SITES = ["https://undercover.catcave.gg"];
 export const SITES_V = 1;
 export const ORIGIN = SITES[0];
-export const SUPABASE = "https://raydsuowrphalwtaiaog.supabase.co";
+export const SUPABASE = "https://trufuzbpuagdbhcnuqnr.supabase.co";
 export const ISSUER = SUPABASE + "/auth/v1";
 export const JWKS_URL = ISSUER + "/.well-known/jwks.json";
 
