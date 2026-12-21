@@ -978,6 +978,15 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
   and so does choosing another host before anyone has linked.
+- **Guests and invites** (being built, behind `remote.SHARING`, which is off: no invite is made or taken). An
+  invite is a third kind of code, the owner's alone: one use, a day, three an hour, eight people on a PC counting the
+  invites still out. Whoever redeems it becomes a new person under the owner's name for them, with the account's own
+  name kept beside it, the groups the invite gave (only `make` can be given today, and that is asked again when the
+  invite is used), one device, and a **mark**: sixteen random hex characters that will say whose a job, a cover or a
+  song is. The mark is looked up from the session's device and never read from a request; the owner has none; a
+  removed person's mark is retired and never given again, Unlink included. Enrolling changes nothing in the record
+  until every check has passed. `full` is the owner's alone. Until the gate reads the route table's sixth column a
+  guest's device reaches nothing.
 - **The relay's site list.** A relay may be reached from more than one site. It says which in a list it signs with
   the same pinned key (`GET <relay>/sites`: a compact JWS, `typ` `uc-sites`, claims `{sites, v, iat}`: one to eight bare
   https origins, the list's number, when it was signed). The PC asks for it as it connects, at most every six hours

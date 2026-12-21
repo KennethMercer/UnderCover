@@ -13,6 +13,10 @@ is said on the PC about things done from afar. core/remote.py is the record, cor
     POST /api/remote/remove-device   {id, cascade}: cascade also removes every device and person it added
     POST /api/remote/remove-person   {sub}
     POST /api/remote/may-add         {sub, on}: may this person add their own devices
+    POST /api/remote/invite          {label}: a link that makes whoever opens it and signs in a guest here, for a day,
+                                     once (the PC, or the owner from afar with full rights). Refused until sharing
+                                     is part of a release (core/remote.SHARING)
+    POST /api/remote/cancel-invite   {id}: an invite that is still out, or all of them with no id
     POST /api/remote/site            {site}: which of the relay's sites this PC's links lead to (PC only)
     POST /api/remote/name            {name}: what this PC is called on its people's screens (nothing: the machine's
                                      name); the PC, or the owner from afar
@@ -47,6 +51,9 @@ def setup(answer, version: str = ""):
 def _heard(kind: str, info: dict):
     if kind == "enrolled":
         what = "became this PC's owner from afar (Link to Discord)" if info.get("new_owner") else "was added as a device"
+        if info.get("new_guest"):   # (the account's own name beside the owner's name for them: a link that went astray is seen at once)
+            theirs = f"their account's own name is {info['account']}" if info.get("account") else "their account gave no name"
+            what = f"came in as a guest with an invite ({theirs})"
         announce(info, what)
     elif kind == "sites":
         doctor_log(f"Remote: the relay's site list wasn't taken ({info.get('why')}). The one this PC has stays.")
@@ -183,6 +190,23 @@ def _route(h, method: str, p: str):
             announce(afar, f"named this PC {remote.pc_name()}")
         else:
             doctor_log("Remote: this PC was named at the PC.")
+        return h._json(state())
+    if p == "/api/remote/invite":
+        if afar is not None and not afar.get("full"):   # (the gate's rule says so too)
+            raise RemoteError("Inviting people from afar needs the owner's full rights.", 403)
+        groups = b.get("groups") if isinstance(b.get("groups"), list) else ["make"]
+        got = remote.invite_code(b.get("label"), groups, afar["id"] if afar is not None else "pc")
+        if afar is None:
+            doctor_log("Remote: an invite was made at the PC (a day, one use).")
+        return h._json({**state(), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+    if p == "/api/remote/cancel-invite":
+        if afar is not None and not afar.get("owner"):
+            raise RemoteError("Only the owner cancels an invite.", 403)
+        n = remote.cancel_invite(b.get("id") if isinstance(b.get("id"), str) else None)
+        if afar is not None:
+            announce(afar, f"cancelled {n} invite{'s' if n != 1 else ''}")
+        else:
+            doctor_log(f"Remote: {n} invite{'s' if n != 1 else ''} cancelled at the PC.")
         return h._json(state())
     if p == "/api/remote/may-add":
         remote.set_may_add(str(b.get("sub") or ""), bool(b.get("on")))

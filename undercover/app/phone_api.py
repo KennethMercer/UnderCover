@@ -194,6 +194,8 @@ ROUTES = [
     ("POST", r"/api/remote/rights", "pc", "the owner's full rights from afar (off from anywhere, on at the PC)", "remote", None),
     ("POST", r"/api/remote/device-code", "pc", "Add a device", "remote", None),
     ("POST", r"/api/remote/(remove-device|remove-person|may-add)", "pc", "Remove a device or a person; may add own devices", "remote", None),
+    ("POST", r"/api/remote/invite", "pc", "Invite a guest", "owner", None),
+    ("POST", r"/api/remote/cancel-invite", "pc", "Cancel an invite", "remote", None),
 ]
 REMOTE_RULES = ("yes", "owner", "bin", "trash", "remote", "never")
 GUEST_RULES = ("all", "make", None)
