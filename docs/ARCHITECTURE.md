@@ -985,7 +985,7 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   diagnostics file leave it out. A device is known by its static key, proven by the Noise handshake. An unknown device
   may do one thing: enrol, with a single-use code this PC minted (128 bits, ten minutes, used up by any try) and the
   relay's signed word on who is signed in. That assertion must be EdDSA, signed by a key the PC pins for its host
-  (`remote.HOME`, or another host's profile chosen when linking; the default host's relay address and keys are always the app's own, never a stored copy), made for this PC and this device key, at most
+  (`remote.HOME`, or another host's profile chosen when linking; the default host's relay address and keys are always the app's own, never a stored copy: one key, `uc-enrol-goundercover-1`, which signs the relay's tickets, passes, proofs and site list; a new key is a new version of the app), made for this PC and this device key, at most
   five minutes long and in date. A Link code makes the first account to use it the owner, and nobody else after; an
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
