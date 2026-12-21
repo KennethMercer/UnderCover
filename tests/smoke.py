@@ -21172,6 +21172,27 @@ def u_share_marks():
             assert again.by == ROBIN and jobs.Job("cover").by is None
             with jobs.asked_by({"label": "x", "device": "y", "pid": "nonsense"}):
                 assert jobs.Job("cover").by is None
+            # work started again is its first asker's, whoever starts it again and whatever this thread is running
+            kept, own = theirs.resume_spec["afar"], {"label": "Test Owner", "device": "Phone"}
+            for h, running in ((owner_afar, None), (guest(DANA), None), (None, mine), (None, again), (guest(DANA), again)):
+                jobs.ORIGIN.h, outer = h, getattr(jobs.RUNNING, "job", None)
+                jobs.RUNNING.job = running
+                try:
+                    with jobs.asked_by(kept):   # a guest's waiting work: still that guest's, with their name on it
+                        j = jobs.Job("cover")
+                        assert j.by == ROBIN and j.afar == kept, (h, running, j.afar)
+                    with jobs.asked_by(own):   # the owner's, asked from afar: the owner's, and still from afar
+                        j = jobs.Job("cover")
+                        assert j.by is None and j.afar == own, (h, running, j.afar)
+                    with jobs.asked_by(None):   # the PC's own: nobody's mark, from afar only if what set it going was
+                        j = jobs.Job("cover")
+                        assert j.by is None and "pid" not in (j.afar or {}) and (j.afar is None) == (h is None and getattr(running, "afar", None) is None), (h, running, j.afar)
+                    mid = jobs.Job("cover")   # outside it, as before: the request's, else the running job's
+                    assert mid.by == (DANA if h is not None and h.afar.get("pid") else ROBIN if h is None and running is again else None), (h, running, mid.afar)
+                finally:
+                    jobs.RUNNING.job = outer
+            jobs.ORIGIN.h = None
+            assert not getattr(jobs.ASKED, "again", False) and jobs.asked_afar() is None
             # one worker, a guest's job and then the owner's: the second has no mark, and neither has the thread after
             seen = []
             real = jobs.RUNNING.__dict__.get("job")

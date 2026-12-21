@@ -243,16 +243,27 @@ def asked_by(who):
     """Work that is started again (Resume, after a game's pause, after a restart, from tonight's queue) is still its
     asker's: a Job made inside this is from afar when the first one was, so what it makes room for goes to the trash
     too. who: what the waiting work kept ({label, device}), or None."""
-    before = getattr(ASKED, "afar", None)
-    ASKED.afar = _asker(who) or before
+    before, was = getattr(ASKED, "afar", None), getattr(ASKED, "again", False)
+    ASKED.afar, ASKED.again = _asker(who) or before, True
     try:
         yield
     finally:
-        ASKED.afar = before
+        ASKED.afar, ASKED.again = before, was
 
 
 def asked_afar() -> dict | None:
     return getattr(ASKED, "afar", None)
+
+
+def _made_for() -> dict | None:
+    """Who a job made on this thread now is for. Work being started again (asked_by) is its first asker's, whoever
+    started it again and whatever job this thread is running: if nobody asked for it from afar it is the owner's, so
+    it never takes a guest's mark from the request or the job that set it going (it is still "from afar" when they
+    are: what it makes room for goes to the trash)."""
+    now = afar_of_request() or running_afar()
+    if not getattr(ASKED, "again", False):
+        return now
+    return asked_afar() or (now and {k: v for k, v in now.items() if k != "pid"})
 
 
 def running_afar() -> dict | None:
@@ -359,8 +370,7 @@ class Job:
         self.kind = kind
         self.origin = getattr(ORIGIN, "h", None)   # which request made it (not serialised; only compared)
         self.device = phone_of_request()   # the phone that asked for it (None: the PC)
-        self.afar = afar_of_request() or running_afar() or asked_afar()   # who asked from afar: also for what such a job
-        #                                                                   starts, and when its work is started again
+        self.afar = _made_for()   # who asked from afar: also for what such a job starts, and when its work is started again
         self.created = time.time()
         self.state = "queued"     # (before the count: another phone request's count reads this one from then on)
         if self.device and kind not in UNCAPPED:
