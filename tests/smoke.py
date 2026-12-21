@@ -22014,6 +22014,15 @@ def u_guest_views():
             e = guest_api.event({"stage": stage, "waits_for": given, "message": "Waiting for Low profile: this cover needs 9 GB of OWNER-SECRET", "label": "Waiting for: OWNER-SECRET"})
             assert e == {"stage": stage, "waits_for": word, "message": guest_api.WAITS[word], "label": guest_api.WAITS[word]}, (given, e)
         assert guest_api.event({"stage": "queued", "waits_for": None, "label": "Queued"}) == {"stage": "queued", "label": "Queued"}
+        # held at "waiting" with no reason given (the sentence written for the owner names what the PC is busy with and where to answer): ours
+        held_by = "Waiting: OWNER-SECRET program is running. Answer in the tray, on any UnderCover page or on your phone."
+        assert guest_api.event({"stage": "waiting", "message": held_by}) == {"stage": "waiting", "message": guest_api.WAITS["Low profile"]}
+        assert guest_api.event({"stage": "waiting"}) == {"stage": "waiting", "label": guest_api.WAITS["Low profile"]}
+        paused_job = job(ROBIN, title="Robin's held cover")
+        paused_job.push(stage="waiting", message=held_by)
+        snap = next(j for j in guest_api.job_list(ROBIN) if j["id"] == paused_job.id)
+        assert "OWNER-SECRET" in paused_job.snapshot()["message"] and snap["stage"] == "waiting" and snap["message"] == guest_api.WAITS["Low profile"] and "waits_for" not in snap
+        assert "OWNER-SECRET" not in json.dumps([guest_api.event(e) for e in paused_job.events]) + json.dumps(guest_api.job_list(ROBIN)) and "tray" not in json.dumps(guest_api.job_list(ROBIN))
         assert set(guest_api.WAITS) == {"the song", "other work", "Low profile", "YouTube"}
         assert set(guest_api.EVENT_KEYS) & {"log", "engine", "plan", "result", "facts", "voice", "project", "addon", "edits", "notes", "seconds"} == set()
     finally:

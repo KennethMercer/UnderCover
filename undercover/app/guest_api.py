@@ -64,14 +64,18 @@ WAITS = {"the song": "Preparing the song first…", "other work": "Waiting for o
 
 
 def _waiting(d: dict) -> dict:
-    """A job's snapshot or event that says what it waits for, as a guest is told it."""
-    if d.get("waits_for") is None:
-        return {k: v for k, v in d.items() if k != "waits_for"}
-    w = d["waits_for"]
-    word = w if isinstance(w, str) and w in ("Low profile", "YouTube") else "the song" if d.get("stage") == "preparing" else "other work"
-    out = {**d, "waits_for": word}
-    said = [k for k in ("message", "label") if k in out] or ["label"]
-    for k in said:
+    """A job's snapshot or event that says it waits, as a guest is told it. A job held at the stage "waiting" with
+    no reason given (the PC is busy with something of the owner's: the sentence written for the owner names it and
+    says where to answer) gets our sentence too."""
+    w = d.get("waits_for")
+    if w is None:
+        out, word = {k: v for k, v in d.items() if k != "waits_for"}, "Low profile"
+        if d.get("stage") != "waiting":
+            return out
+    else:
+        word = w if isinstance(w, str) and w in ("Low profile", "YouTube") else "the song" if d.get("stage") == "preparing" else "other work"
+        out = {**d, "waits_for": word}
+    for k in [k for k in ("message", "label") if k in out] or ["label"]:
         out[k] = WAITS[word]
     return out
 
