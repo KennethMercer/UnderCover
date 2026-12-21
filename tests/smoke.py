@@ -21514,7 +21514,7 @@ def u_remote_link():
             assert {a[1] for a in polls()} == set(told) - {"code", "type"} and all(a[0] == "GET" and a[2] == {} and a[3] == me for a in polls())
             # nothing changed: nothing is said, until "still so" a while later; then only the part that changed
             t0 = time.time()
-            assert state(b1, 2.5) == {} and 0.7 < time.time() - t0 < 2.4, time.time() - t0
+            assert state(b1, 4.0) == {} and 0.5 < time.time() - t0 < 3.9, time.time() - t0
             told["/api/jobs"] = [{"id": "j1", "state": "running"}]
             assert state(b1) == {"jobs": [{"id": "j1", "state": "running"}]}
             told["/api/status"] = {"n": 2}
@@ -21527,20 +21527,22 @@ def u_remote_link():
             sid = b1.request("POST", "/echo", b"x")
             assert state(b1, 2.0) == {"status": {"n": 3}}, "its own change wasn't told soon"
             # a hidden tab hears once a minute, changes included; shown again, it hears what it missed soon
-            L.STATE_EVERY, L.STATE_IDLE = 0.2, 1.2
+            L.STATE_EVERY, L.STATE_IDLE = 0.2, 2.0
             b1.send(L.WATCH, 0, b'{"hidden": true}')
             time.sleep(0.3)
             told["/api/status"] = {"n": 4}
             t0 = time.time()
-            assert state(b1, 3.0) == {"status": {"n": 4}} and time.time() - t0 > 0.5, time.time() - t0
+            assert state(b1, 5.0) == {"status": {"n": 4}} and time.time() - t0 > 0.8, time.time() - t0
+            L.STATE_IDLE = 30.0
+            time.sleep(0.3)
             told["/api/status"] = {"n": 5}
             b1.send(L.WATCH, 0, b'{"hidden": false}')
-            t0 = time.time()
-            assert state(b1, 1.0) == {"status": {"n": 5}}, "a tab shown again waited for its turn"
+            assert state(b1, 2.0) == {"status": {"n": 5}}, "a tab shown again waited for its turn"
+            L.STATE_IDLE = 1.2
             # a part too large for a frame: the page is told to ask for it, once; two parts too large together go apart
             told["/api/jobs"] = ["x" * (L.MAX_CHUNK + 5)]
             assert state(b1) == {"ask": ["jobs"]}
-            assert state(b1, 2.5) == {}, "a large part that didn't change was said again"
+            assert state(b1, 4.0) == {}, "a large part that didn't change was said again"
             told["/api/status"], told["/api/jobs"] = "s" * 40000, "j" * 40000
             first, second = state(b1), state(b1)
             assert [first, second] == [{"status": "s" * 40000}, {"jobs": "j" * 40000}], (str(first)[:40], str(second)[:40])

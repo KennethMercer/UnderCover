@@ -576,8 +576,12 @@ class Link:
                         self._tell(s, w)
                     except Gone:
                         pass
-                    except Exception:   # (a fault of ours: this session's watching ends, the others' goes on)
-                        w["on"] = False
+                    except Exception:   # (a fault of ours: this session's watching ends and it is told; the others' goes on)
+                        w["on"], w["sent"] = False, {}
+                        try:
+                            s.send(STATE, 0, b'{"off":true}')
+                        except Gone:
+                            pass
                     due = time.monotonic() + (STATE_IDLE if w["hidden"] else STATE_EVERY)
                 if w["on"] and s.state == "open":
                     nxt = due if nxt is None else min(nxt, due)
@@ -615,7 +619,7 @@ class Link:
                 parts.append(b'"' + name.encode() + b'":' + bytes(kept.body))
         if ask:
             parts.append(b'"ask":' + json.dumps(ask).encode())
-        if not parts and w["at"] - w["said"] < STATE_IDLE:
+        if not parts and w["at"] - w["said"] < STATE_IDLE - STATE_EVERY:   # (so the silence never outlasts what HELLO said)
             return
         whole = b"{" + b",".join(parts) + b"}"
         for payload in ([whole] if len(whole) <= MAX_CHUNK else [b"{" + p + b"}" for p in parts]):
