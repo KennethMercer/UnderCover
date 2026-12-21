@@ -10528,7 +10528,9 @@ def u_edits():
             real_heard, real_voice = E.duets.heard_words, E.get_voice
             E.duets.heard_words, E.get_voice = (lambda *a, **k: []), (lambda n: n)
             try:
-                plain = H.record({"output": str(out), "song": str(song), "voice": "mj", "stems": {k: str(v) for k, v in st.items()}, "converted_vocal": str(a),
+                plain_out = out.with_name("a plain cover.flac")   # (its own file: one path is one cover's)
+                shutil.copyfile(out, plain_out)
+                plain = H.record({"output": str(plain_out), "song": str(song), "voice": "mj", "stems": {k: str(v) for k, v in st.items()}, "converted_vocal": str(a),
                                   "converted_backing": str(b), "title": "T", "options": {"voice": "mj", "key": -5, "octave": 0}})
                 E.folder(plain["id"]).mkdir(parents=True)
                 (E.folder(plain["id"]) / "edit.json").write_text("not ours", encoding="utf-8")

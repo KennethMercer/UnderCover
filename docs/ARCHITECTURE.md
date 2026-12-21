@@ -319,6 +319,9 @@ and another guest's alike. A guest never names a path: `/files/` resolves the pa
 that real path is in the index of the guest's own files (`app/guest_api.files`, made when asked from
 `history.files_for`, `speak.files_for` and `songs.files_for`; a path counts only inside UnderCover's folders and
 outside every trash, by `core.trash.place`). So a dressed-up name or a link opens a file of theirs or nothing.
+One path, one thing, in every list: a cover's line or a speech's description whose own file went and whose path a
+later one has since been given is no longer finished (`history.finished`, `speak._finished`): it is in no list, no
+tray and no index, and the file there is the later one's alone.
 
 ### Jobs
 
