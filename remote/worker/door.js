@@ -1,4 +1,4 @@
-// UnderCover Remote's relay (goundercover.app/relay/*) passes sealed bytes between a PC and the browsers
+// UnderCover Remote's relay (undercover.catcave.gg/relay/*) passes sealed bytes between a PC and the browsers
 // allowed to reach it; it can't read them. This file is the door (worker.js hands every request to handle()):
 //
 // No cookies: the relay never sets one and never reads the Cookie header (the tests check both).
