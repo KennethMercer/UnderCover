@@ -21707,6 +21707,94 @@ def _link_parts(url: str) -> dict:
     return {"site": site, "pcid": parts[0], "public": remote.unb64u(parts[1]), "code": parts[2], "secret_hash": parts[3] if len(parts) == 4 else None}
 
 
+@check("sharing, a guest's status and jobs (app/guest_api.py): the status has exactly its own keys and none of the owner's (the restart banner, the "
+       "Storage move, a training's project, the game question, the tour, Low profile, the app folder); the count ahead is a number; a guest's jobs "
+       "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs")
+def u_guest_views():
+    from types import SimpleNamespace
+    from undercover.app import guest_api
+    from undercover.core import jobs, worklist
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (jobs.JOBS, worklist.held, jobs.STATUS.get("models"), getattr(jobs.ORIGIN, "h", None))
+    jobs.JOBS, held = jobs._Jobs(), [False]
+    worklist.held = lambda: held[0]
+
+    def job(who, kind="cover", title=None, at=None):
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "A guest", "name": "Phone", "owner": False, "pid": who}) if who else None
+        try:
+            j = jobs.Job(kind, title=title)
+        finally:
+            jobs.ORIGIN.h = None
+        if at is not None:
+            j.created = at
+        jobs.JOBS[j.id] = j
+        return j
+    try:
+        who = {"label": "Robin", "name": "Robin's phone", "owner": False, "full": False, "pid": ROBIN, "sub": "secret-account", "epk": "key"}
+        jobs.STATUS["models"] = "ready"
+        st = guest_api.status(ROBIN, who, "b1")
+        assert tuple(st) == guest_api.STATUS_KEYS and set(st) == {"build", "client", "guest", "device", "afar", "models", "paused", "ahead", "job"}, list(st)
+        assert st == {"build": "b1", "client": "remote", "guest": True, "device": "Robin's phone", "models": "ready", "paused": False, "ahead": 0, "job": None,
+                      "afar": {"person": "Robin", "device": "Robin's phone", "owner": False, "full": False}}, st
+        for word, said in (("loading", "loading"), ("starting", "starting"), (None, "starting"), ("error: The graphics card isn't available. Check C:\\Users\\someone", "error"), ("odd", "error")):
+            jobs.STATUS["models"] = word
+            assert guest_api.status(ROBIN, who, "b1")["models"] == said, word
+        held[0] = True
+        assert guest_api.status(ROBIN, who, "b1")["paused"] is True
+        held[0] = False
+        # the count ahead: other people's unfinished jobs, in front of their first waiting one
+        o1 = job(None, title="The owner's song · a voice", at=100.0)
+        d1 = job(DANA, title="Dana's", at=110.0)
+        assert guest_api.status(ROBIN, who, "b")["ahead"] == 2 and guest_api.status(ROBIN, who, "b")["job"] is None   # (nothing of theirs waits: what a new job would find)
+        r1 = job(ROBIN, title="Robin's first", at=120.0)
+        o2 = job(None, at=130.0)
+        r2 = job(ROBIN, title="Robin's second", at=140.0)
+        assert guest_api.status(ROBIN, who, "b")["ahead"] == 2 and guest_api.status(DANA, who, "b")["ahead"] == 1
+        r1.state = "running"
+        st = guest_api.status(ROBIN, who, "b")
+        assert st["job"] == r1.id and st["ahead"] == 3, st   # (their second waits behind the owner's later one too)
+        assert guest_api.status(DANA, who, "b")["job"] is None
+        o1.finish("done")
+        d1.finish("error", message="it broke")
+        assert guest_api.status(ROBIN, who, "b")["ahead"] == 1
+        assert isinstance(guest_api.status("not a mark", who, "b")["ahead"], int) and guest_api.status("not a mark", who, "b")["job"] is None
+        text = json.dumps(guest_api.status(ROBIN, who, "b"))
+        assert "owner's song" not in text and "Dana" not in text and "secret-account" not in text and o2.id not in text
+        # their jobs: their own, newest first, a finished one for an hour; each a list of keys, never the log
+        r1._log_add("D:\\Somewhere\\private\\path.flac", keep=True)
+        r1.push(stage="convert", message="Singing", frac=0.5)
+        assert "private" in json.dumps(r1.log_lines())
+        r1.engine = {"f0": "rmvpe", "secret": "setting"}
+        r1.gpu_peak_gb = 7.5
+        r1.target = {"kind": "voice", "name": "a-voice"}
+        mine = guest_api.job_list(ROBIN)
+        assert [j["id"] for j in mine] == [r2.id, r1.id], mine
+        assert all(set(j) <= set(guest_api.JOB_KEYS) for j in mine) and mine[1]["state"] == "running" and mine[1]["progress"] == 0.5 and mine[1]["message"] == "Singing"
+        owners = r1.snapshot(log=True)
+        assert {"engine", "gpu_peak_gb", "target", "project"} <= set(owners) and not {"engine", "log", "gpu_peak_gb", "gpu_alloc_gb", "gpu_start_gb", "gpu_now_gb", "target", "project", "plan"} & set(mine[1])
+        assert "private" not in json.dumps(mine) and "secret" not in json.dumps(mine)
+        assert [j["id"] for j in guest_api.job_list(DANA)] == [d1.id] and guest_api.job_list(DANA)[0]["state"] == "error"
+        d1.ended = time.time() - guest_api.SEEN_S - 5
+        assert guest_api.job_list(DANA) == [] and guest_api.job_list(None) == [] and guest_api.job_list("pc") == [] and guest_api.job_list(ROBIN.upper()) == []
+        # a job by its id: theirs, or not there, the owner's and another guest's and a made-up one alike
+        assert guest_api.job(ROBIN, r1.id) is r1 and guest_api.job(DANA, d1.id) is d1
+        said = set()
+        for mark, jid in ((ROBIN, o2.id), (ROBIN, d1.id), (ROBIN, "nosuchjob"), (ROBIN, None), (ROBIN, ["x"]), (DANA, r1.id), (None, r1.id), ("pc", o2.id), (ROBIN.upper(), r1.id)):
+            try:
+                guest_api.job(mark, jid)
+                raise AssertionError(f"found: {mark!r} {jid!r}")
+            except LookupError as e:
+                said.add(str(e))
+        assert said == {"Not found"}, said
+    finally:
+        jobs.JOBS, worklist.held, jobs.ORIGIN.h = real[0], real[1], real[3]
+        if real[2] is None:
+            jobs.STATUS.pop("models", None)
+        else:
+            jobs.STATUS["models"] = real[2]
+    return "9 status keys; own jobs only, 0 of the owner's keys in them"
+
+
 @check("Remote on the PC, who may come in (core/remote.py): a Link code makes its first user the owner and nobody else after; an assertion is EdDSA with a pinned kid, for this PC and this device key, five minutes at most, in date; a code works once even when the proof fails; Add a device stays in one account, five devices, three codes an hour, and dies with the device that made it; Remove with everything it added; full rights back on only at the PC; Unlink starts over; the file holds no code in the clear and is never saved over when it can't be read; the vault leaves it out")
 def u_remote_store():
     import hashlib
@@ -24241,7 +24329,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
