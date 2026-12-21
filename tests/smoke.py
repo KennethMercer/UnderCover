@@ -15980,7 +15980,7 @@ def u_page_rules():
     assert "x.id === h.edited_from" in app and "{ t: `from ${coverTitle(x)}` }" in app   # a kept version names its cover (facts esc()s t)
     import inspect as _ins
     from undercover.frontman import pipeline as _pl
-    assert 'hstore.ID.fullmatch(h["edited_from"])' in _ins.getsource(_pl.history_items)   # (an id, read from the history as data)
+    assert 'hstore.ID.fullmatch(h["edited_from"])' in _ins.getsource(_pl._page_item)   # (an id, read from the history as data; the item both lists are made of)
     return "tutorial reset, Replay briefing, Compare sets, display names, phone rows"
 
 
