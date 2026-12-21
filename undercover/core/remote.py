@@ -255,6 +255,10 @@ def _clean_state(data: dict) -> dict:
         st["owner"] = owner
         for p in st["people"]:
             p["owner"] = p["sub"] == owner
+    seen = set()   # a device is asked after by its id: one device per id, the owner's first, then as listed
+    for p in sorted(st["people"], key=lambda p: not p["owner"]):
+        keep = [d for d in p["devices"] if not (d["id"] in seen or seen.add(d["id"]))]
+        p["devices"][:] = keep
     for c in data.get("codes") or []:
         if (isinstance(c, dict) and isinstance(c.get("hash"), str) and _HEX64.fullmatch(c["hash"]) and c.get("kind") in ("link", "device")
                 and isinstance(c.get("until"), (int, float))):
@@ -515,9 +519,10 @@ def lookup(public_key: bytes) -> dict | None:
     return None
 
 
-def still_valid(dev_id: str) -> dict | None:
+def still_valid(dev_id: str, key: bytes | None = None) -> dict | None:
     """Asked on every request and every frame of a stream: the device's rights as they are now, or None once it (or
-    its person, or Remote itself) is gone."""
+    its person, or Remote itself) is gone. key: the key the session proved at its handshake; the device under that id
+    must be the one holding it (an id is short, a key is not)."""
     with _LOCK:
         st = _load()
         if not st["on"]:
@@ -526,6 +531,8 @@ def still_valid(dev_id: str) -> dict | None:
         if got is None:
             return None
         p, d = got
+        if key is not None and not hmac.compare_digest(d["key"], key.hex()):
+            return None
         return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], **grant(p, st)}
 
 
@@ -779,6 +786,8 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
             raise refused
         if len(p["devices"]) >= MAX_DEVICES:
             raise RemoteError(f"That's {MAX_DEVICES} devices already. Remove one at the PC first.", 409)
+        if _device(st, device_id(device_key)) is not None:   # (another key under the same short id: one device per id)
+            raise RemoteError("This device can't be added here. Try another browser on it, or another device.", 409)
         d = {"id": device_id(device_key), "key": key, "name": clean_name(name, "a device"), "added": t, "added_by": hit["by"], "used": t}
         p["devices"].append(d)
         _save()

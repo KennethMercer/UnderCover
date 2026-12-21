@@ -932,7 +932,9 @@ the browser's shell; sharing with friends comes next.
 - **The session protocol** (`remote/web/session.js`): after the handshake, every sealed message is one frame
   (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one),
   then HTTP-shaped streams (request, body, end, answer, cancel, credit) with a window each way, so neither end holds
-  more than a window per stream.
+  more than a window per stream. On the PC, an answer's body also waits while 8 MiB are already waiting for the
+  connection, so what is queued can't grow faster than the connection carries it. A device is asked after by a short
+  id: there is one device per id, and every later question names the key the session proved.
   `tests/session_frames.json` holds the frames as bytes for both ends.
 - **Pushed status** (`core/remotelink.py`: `WATCH`, `STATE`, `Link._tell`): the page asks `/api/status` and `/api/jobs`
   every few seconds, and across the relay each of those would cost two messages. So HELLO offers `"watch"` (the longest
