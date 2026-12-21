@@ -41,9 +41,11 @@ from urllib.parse import urlsplit
 from . import config, fsutil
 
 # The default host. keys: the relay's Ed25519 signing keys this app takes for it, by kid (the public x, base64url).
-# None yet: the relay's key is made when it is deployed, and until its public half is pinned here nothing signed for
-# the default host is accepted (no proof of who someone is, no site list), so nobody can be enrolled through it.
-HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay", "keys": {}}
+# Exactly these and no other: a proof of who someone is or a site list signed by anything else is refused for the
+# default host, whatever a stored record or a handed-in profile names. A new key for the relay is a new version of
+# this app (the old one kept beside it while both are in use).
+HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay",
+        "keys": {"uc-enrol-goundercover-1": "y-wmdMgyWkN3FFkzGBAWRTg8GtHId5vVEdENpHVO8pw"}}
 RETIRED = ("https://undercover.catcave.gg",)   # the default host's earlier address, before the site's own domain
 LINK_S = 600            # a Link code
 DEVICE_CODE_S = 600     # an Add a device code

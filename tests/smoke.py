@@ -21317,14 +21317,27 @@ def u_remote_store():
                 assert remote.clean_profile(stored) == remote.HOME, site
                 assert remote.clean_profile({"site": site}) == remote.HOME, "the default host needs nothing else said about it"
             assert remote.clean_profile(host) == host and "uc-old" not in remote.HOME["keys"], "a chosen host lost what was stored for it"
-            # the default host's keys are exactly the ones this version names: none until its relay's key is pinned,
-            # and then nothing is taken for it, whoever signed
-            assert remote.HOME["keys"] == {}, "the default host pins a key: this check names it, in the commit that pins it"
+            # the default host's keys are exactly the ones this version names: its relay's one key, and nothing else
+            # is taken for it, whoever signed and whatever kid they wrote
+            pinned = "uc-enrol-goundercover-1"
+            assert remote.HOME["keys"] == {pinned: "y-wmdMgyWkN3FFkzGBAWRTg8GtHId5vVEdENpHVO8pw"}, "the default host's keys changed: this check names them, in the commit that changes them"
+            assert len(remote.unb64u(remote.HOME["keys"][pinned])) == 32
+            # a site list the relay itself answered with (2026-12-21) is signed by it: the pin is the relay's key, to the letter
+            answered = ("eyJhbGciOiJFZERTQSIsImtpZCI6InVjLWVucm9sLWdvdW5kZXJjb3Zlci0xIiwidHlwIjoidWMtc2l0ZXMifQ."
+                        "eyJzaXRlcyI6WyJodHRwczovL2dvdW5kZXJjb3Zlci5hcHAiXSwidiI6MSwiaWF0IjoxNzk3ODgzMjY3fQ."
+                        "RyQsl6q7qiRxzRL9m4e8_YQAn6GFP0oVHhFi7YPT8RnkfZqTvOVnabuedFKHh6DlVEsJRwDCbyHzTe4A9W84BQ")
+            no = remote.RemoteError("refused", 403)
+            assert remote._signed(answered, "uc-sites", dict(remote.HOME["keys"]), no) == {"sites": ["https://goundercover.app"], "v": 1, "iat": 1797883267}
+            for typ in ("uc-enrol", "uc-ticket", "uc-pc"):   # the list is a list: never a proof, a ticket or a pass
+                assert refused(remote._signed, answered, typ, dict(remote.HOME["keys"]), no, status=403), typ
+            assert refused(remote._signed, answered[:-2] + ("AA" if not answered.endswith("AA") else "BB"), "uc-sites", dict(remote.HOME["keys"]), no, status=403)
             time.sleep(0.02)
             f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"]}}), encoding="utf-8")
-            assert refused(remote.verify_assertion, _remote_proof(sign, ident["pcid"], dev[0], SUB), dev[0], status=403)
-            assert refused(remote.keep_sites, sign({"sites": ["https://goundercover.app"], "v": 1, "iat": int(time.time())}, typ="uc-sites"),
-                           remote.HOME["relay"], status=403)
+            assert remote.profile() == remote.HOME, "the default host took a stored key"
+            for as_kid in (kid, pinned):   # the checks' own key, under its own name and under the relay's
+                assert refused(remote.verify_assertion, _remote_proof(lambda c, **h: sign(c, **{**h, "kid": as_kid}), ident["pcid"], dev[0], SUB), dev[0], status=403), as_kid
+                assert refused(remote.keep_sites, sign({"sites": ["https://goundercover.app"], "v": 1, "iat": int(time.time())}, typ="uc-sites", kid=as_kid),
+                               remote.HOME["relay"], status=403), as_kid
             time.sleep(0.02)   # the default host's stored copy with other keys: the app's own keys and relay win (CI-111)
             f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"], "relay": "https://goundercover.app/old"}}), encoding="utf-8")
             assert remote.profile() == remote.HOME, remote.profile()
