@@ -17334,6 +17334,7 @@ PHONE_SAMPLES = [
     ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
     ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"), ("POST", "/api/remote/name"),
+    ("POST", "/api/remote/invite"), ("POST", "/api/remote/cancel-invite"),
     ("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty"),
     ("GET", "/api/update"), ("POST", "/api/update/check"), ("POST", "/api/update/settings"), ("POST", "/api/update/install"),
     ("POST", "/api/update/cancel"),
@@ -20937,6 +20938,198 @@ class _FakeBrowser:
         return self.frame()
 
 
+@check("Remote on the PC, guests and invites (core/remote.py, app/remote_api.py): nothing is invited while sharing is off; an invite is the owner's, "
+       "for a day, once, three an hour, eight people with the invites still out, and gives only what an invite may give, asked again when it is used; "
+       "its guest is a new person under the owner's name for them, with a mark of their own that no one else ever gets, one device and no rights of the "
+       "owner's; the owner's own account and a guest already here are turned away; a refusal leaves the record as it was; Remove and Unlink retire the mark")
+def u_remote_invite():
+    from undercover.app import remote_api, server
+    from undercover.core import noise, remote
+    SUB, ROBIN, DANA = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555", "77777777-2222-3333-4444-555555555555"
+    kid, x, sign = _remote_signer()
+
+    def refused(fn, *a, status=None, **kw):
+        try:
+            fn(*a, **kw)
+        except remote.RemoteError as e:
+            return status is None or e.status == status
+        return False
+
+    was = remote.SHARING
+    with isolated_data():
+        remote.forget_cache()
+        try:
+            host = {"name": "a host", "site": "https://remote.example", "relay": "https://remote.example/relay", "keys": {kid: x}}
+            dev = [noise.public_bytes(noise.private_key()) for _ in range(8)]
+            link = _link_parts(remote.link_code(host)["url"])
+            pcid = remote.identity()["pcid"]
+            proof = lambda key, sub, name="Test Owner": _remote_proof(sign, pcid, key, sub, name)
+            me = remote.enrol(link["code"], proof(dev[0], SUB), dev[0], "My phone")
+            assert me["owner"] and me["full"] and me["pid"] is None and not me["new_guest"], me
+            remote.set_enabled(True)
+            on_disk = lambda: json.loads(remote.state_file().read_text(encoding="utf-8"))
+            # off: no invite is made, and one that is somehow in the file is not taken
+            remote.SHARING = False
+            assert was is False, "sharing is switched on: it opens with its last slice, on MasterPlan's word"
+            assert refused(remote.invite_code, "Robin", status=409) and not remote.public()["sharing"] and not remote.public()["codes"]
+            r = server._Replay("/api/remote/invite", {"label": "Robin"})
+            assert remote_api.handle(r, "POST", "/api/remote/invite") and r.status == 409 and not remote.public()["codes"], r.status
+            remote.SHARING = True
+            planted = _link_parts(remote.invite_code("Robin")["url"])
+            remote.SHARING = False
+            assert refused(remote.enrol, planted["code"], proof(dev[1], ROBIN, "robin_91"), dev[1], status=403) and len(remote.public()["people"]) == 1
+            remote.SHARING = True
+            remote._MINTED.clear()
+            # who may invite, and what an invite may give
+            assert refused(remote.invite_code, "", status=400) and refused(remote.invite_code, "\u202e\x07 ", status=400)
+            for groups in (["library"], ["make", "voices"], ["tidy"], ["owner"], "make", [["make"]], None):
+                assert refused(remote.invite_code, "Robin", groups, status=400), groups
+            assert refused(remote.invite_code, "Robin", ["make"], "bbbbbbbbbbbb", status=403), "a device that isn't here invited someone"
+            got = remote.invite_code("  Robin\u202e <b>\n", ["make"])
+            inv = _link_parts(got["url"])
+            assert inv["secret_hash"] is None and inv["pcid"] == pcid and 86390 < got["until"] - time.time() <= 86400
+            card = remote.public()["codes"]
+            assert card == [{"kind": "invite", "until": got["until"], "id": got["id"], "label": "Robin <b>", "groups": ["make"]}], card
+            raw = remote.state_file().read_text(encoding="utf-8")
+            assert inv["code"] not in raw and len(on_disk()["codes"][0]["pid"]) == 16 and "pid" not in json.dumps(remote.public())
+            # the owner's own account is turned away, and the invite is spent
+            assert refused(remote.enrol, inv["code"], proof(dev[1], SUB), dev[1], status=409) and not remote.public()["codes"]
+            assert len(remote.public()["people"]) == 1 and remote.lookup(dev[1]) is None
+            # a guest: the owner's name for them, the account's own name beside it, a mark, one device, nothing of the owner's
+            inv = _link_parts(remote.invite_code("Robin", ["make"], me["id"])["url"])
+            pid = on_disk()["codes"][0]["pid"]
+            assert refused(remote.enrol, inv["code"], proof(dev[1], DANA), dev[2], status=403), "a proof for another key enrolled"
+            assert len(remote.public()["people"]) == 1 and not remote.public()["codes"], "a failed proof left a person, or the invite"
+            inv = _link_parts(remote.invite_code("Robin", ["make"], me["id"])["url"])
+            pid = on_disk()["codes"][0]["pid"]
+            robin = remote.enrol(inv["code"], proof(dev[1], ROBIN, "robin\u202e_91<i>"), dev[1], "Robin's phone")
+            assert robin["new_guest"] and not robin["new_owner"] and not robin["owner"] and not robin["full"] and robin["groups"] == ["make"], robin
+            assert robin["pid"] == pid and robin["label"] == "Robin" and robin["account"] == "robin_91<i>" and robin["sub"] == ROBIN, robin
+            seen = remote.still_valid(robin["id"], dev[1])
+            assert seen["pid"] == pid and not seen["owner"] and not seen["full"] and seen["groups"] == ["make"] and remote.lookup(dev[1])["pid"] == pid
+            person = remote.public()["people"][1]
+            assert person["label"] == "Robin" and person["account"] == "robin_91<i>" and not person["owner"] and not person["may_add"], person
+            assert person["devices"][0]["added_by"] == me["id"] and refused(remote.enrol, inv["code"], proof(dev[2], DANA), dev[2], status=403), "an invite worked twice"
+            assert refused(remote.device_code, ROBIN, robin["id"], status=403), "a guest added a device with nobody's say"
+            assert refused(remote.invite_code, "Dana", ["make"], robin["id"], status=403), "a guest invited someone"
+            # full is the owner's alone, whatever the record says of a guest
+            for p in ({"owner": False, "groups": ["make", "library", "owner"], "pid": pid}, {"owner": "yes", "groups": ["make"], "pid": pid},
+                      {"owner": 1, "groups": [], "pid": None}):
+                g = remote.grant(p, {"full_rights": True})
+                assert g["owner"] is False and g["full"] is False and g["groups"] in (["make"], []), g
+            assert remote.grant({"owner": True, "groups": ["make"], "pid": pid}, {"full_rights": True}) == {"owner": True, "full": True, "groups": [], "pid": None}
+            # three an hour
+            assert refused(remote.invite_code, "Dana", status=429)
+            remote._MINTED.clear()
+            # a guest already here is turned away with their account; the record is as it was
+            inv = _link_parts(remote.invite_code("Robin again")["url"])
+            before = on_disk()["people"]
+            assert refused(remote.enrol, inv["code"], proof(dev[2], ROBIN), dev[2], status=409) and on_disk()["people"] == before and remote.lookup(dev[2]) is None
+            # a refusal after the code was taken changes nothing: a person is only made once every check has passed
+            inv = _link_parts(remote.invite_code("Dana")["url"])
+            real_id = remote.device_id
+            try:
+                remote.device_id = lambda key: robin["id"]   # (as if Dana's key had the same twelve characters as Robin's)
+                assert refused(remote.enrol, inv["code"], proof(dev[3], DANA), dev[3], status=409)
+            finally:
+                remote.device_id = real_id
+            remote.forget_cache()
+            assert [p["sub"] for p in remote.public()["people"]] == [SUB, ROBIN] and on_disk()["people"] == before, "a refused guest stayed in the record"
+            # what an invite gives is asked again when it is used; so is its mark
+            inv = _link_parts(remote.invite_code("Dana")["url"])
+            kept = on_disk()
+            for change in ({"groups": ["make", "voices"]}, {"groups": "make"}, {"pid": pid}, {"pid": "short"}, {"label": ""}):
+                time.sleep(0.02)
+                remote.state_file().write_text(json.dumps({**kept, "codes": [{**kept["codes"][0], **change}]}), encoding="utf-8")
+                remote.forget_cache()
+                assert not remote.public()["codes"], f"an invite was read with {change}"
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps(kept), encoding="utf-8")
+            remote.forget_cache()
+            open_groups = remote.OPEN_GROUPS
+            assert len(remote.public()["codes"]) == 1   # (read while "make" is open, so it is enrol's own asking that refuses)
+            try:
+                remote.OPEN_GROUPS = ()   # (as if what an invite may give had been narrowed since it was made)
+                assert refused(remote.enrol, inv["code"], proof(dev[3], DANA), dev[3], status=403) and len(remote.public()["people"]) == 2
+            finally:
+                remote.OPEN_GROUPS = open_groups
+            assert not remote.public()["codes"] and not on_disk()["codes"]
+            # the record: a group that isn't open, a second person under one mark, a retired mark, a mark on the owner
+            kept = on_disk()
+            twin = {"sub": DANA, "label": "Dana", "groups": ["make", "voices", "tidy"], "pid": pid, "devices": [{"key": dev[4].hex(), "name": "Twin"}]}
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps({**kept, "people": [{**kept["people"][0], "pid": "ab" * 8, "groups": ["make"]}, kept["people"][1], twin]}),
+                                           encoding="utf-8")
+            remote.forget_cache()
+            assert remote.lookup(dev[0])["pid"] is None and remote.lookup(dev[0])["groups"] == [] and remote.lookup(dev[1])["pid"] == pid
+            assert remote.lookup(dev[4])["pid"] is None and remote.lookup(dev[4])["groups"] == ["make"], "two people under one mark"
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps({**kept, "retired": [pid, "nonsense", 5]}), encoding="utf-8")
+            remote.forget_cache()
+            assert remote.lookup(dev[1])["pid"] is None and remote.lookup(dev[1])["sub"] == ROBIN, "a retired mark was someone's again"
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps(kept), encoding="utf-8")
+            remote.forget_cache()
+            # eight people with the invites still out; a cancelled invite frees its place and works no more
+            remote._MINTED.clear()
+            ids = []
+            for i in range(remote.MAX_PEOPLE - 2):
+                remote._MINTED.clear()
+                ids.append(remote.invite_code(f"Guest {i}"))
+            assert refused(remote.invite_code, "One too many", status=409) and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 2
+            marks = {c["pid"] for c in on_disk()["codes"]}
+            assert len(marks) == remote.MAX_PEOPLE - 2 and pid not in marks
+            r = server._Replay("/api/remote/cancel-invite", {"id": ids[0]["id"]})
+            assert remote_api.handle(r, "POST", "/api/remote/cancel-invite") and r.status == 200 and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 3
+            assert refused(remote.enrol, _link_parts(ids[0]["url"])["code"], proof(dev[5], DANA), dev[5], status=403), "a cancelled invite worked"
+            assert remote.cancel_invite("nothing-like-it") == 0 and remote.cancel_invite(None) == remote.MAX_PEOPLE - 3 and not remote.public()["codes"]
+            # at the PC, through the route: a link and its QR; the guest's coming is said with both names
+            remote._MINTED.clear()
+            r = server._Replay("/api/remote/invite", {"label": "Dana"})
+            assert remote_api.handle(r, "POST", "/api/remote/invite") and r.status == 200, r.status
+            got = r.out
+            assert got["url"].startswith("https://remote.example/link#") and got["qr"].startswith("<svg") and got["codes"][0]["label"] == "Dana"
+            dana = remote.enrol(_link_parts(got["url"])["code"], proof(dev[5], DANA, "dana.k"), dev[5], "Laptop")
+            remote_api._heard("enrolled", dana)
+            said = remote_api.NOTICES[-1]
+            assert said["who"] == "Dana" and "guest" in said["what"] and "dana.k" in said["what"], said
+            assert dana["pid"] not in (None, pid) and dana["pid"] not in marks
+            # an invite made by a device that was removed since dies with it
+            remote._MINTED.clear()
+            add = _link_parts(remote.device_code(SUB, "pc")["url"])
+            two = remote.enrol(add["code"], proof(dev[6], SUB), dev[6], "Second")
+            inv = _link_parts(remote.invite_code("Eve", ["make"], two["id"])["url"])
+            remote.remove_device(two["id"])
+            assert not remote.public()["codes"] and refused(remote.enrol, inv["code"], proof(dev[7], "55555555-2222-3333-4444-555555555555"), dev[7], status=403)
+            # Remove retires the mark: nobody gets it again, and the same account invited again is a new person
+            add = None
+            remote.set_may_add(ROBIN, True)
+            add = _link_parts(remote.device_code(ROBIN, "pc")["url"])
+            gone = remote.remove_person(ROBIN)
+            assert gone == [robin["id"]] and remote.lookup(dev[1]) is None and pid in on_disk()["retired"]
+            assert refused(remote.enrol, add["code"], proof(dev[2], ROBIN), dev[2], status=403), "a code for a removed person still worked"
+            remote._MINTED.clear()
+            inv = _link_parts(remote.invite_code("Robin")["url"])
+            back = remote.enrol(inv["code"], proof(dev[1], ROBIN, "robin_91"), dev[1], "Robin's phone")
+            assert back["pid"] not in (None, pid, dana["pid"]) and back["new_guest"]
+            # Unlink drops everyone and keeps the marks retired, since what they made is still on the disk
+            remote.unlink()
+            retired = on_disk()["retired"]
+            assert {pid, dana["pid"], back["pid"]} <= set(retired) and not remote.public()["people"] and refused(remote.invite_code, "Robin", status=409)
+            remote.forget_cache()   # (read again from the file, as after a restart, and linked anew: the marks are still retired)
+            link = _link_parts(remote.link_code(host)["url"])
+            assert on_disk()["retired"] == retired, "Unlink and a restart forgot the retired marks"
+            again = remote.enrol(link["code"], _remote_proof(sign, remote.identity()["pcid"], dev[0], SUB), dev[0], "My phone")
+            assert again["new_owner"] and again["pid"] is None and on_disk()["retired"] == retired
+            nameless = {**again, "new_owner": False, "new_guest": True, "label": "Robin", "account": None}
+            remote_api._heard("enrolled", nameless)
+            assert "gave no name" in remote_api.NOTICES[-1]["what"], remote_api.NOTICES[-1]
+        finally:
+            remote.SHARING = was
+            remote.forget_cache()
+    return "off: nothing invited or taken; 7 turned away; a guest's mark is theirs alone, retired on Remove and Unlink"
+
+
 def _link_parts(url: str) -> dict:
     """A Link (or Add a device) address, as the shell reads its fragment."""
     from undercover.core import remote
@@ -23467,7 +23660,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
