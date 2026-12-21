@@ -96,24 +96,25 @@ def game_question(game: dict | None, low_profile: bool = False) -> str | None:
     return f"{who} is running: pause UnderCover while you play?"
 
 
-def afar_notice(seen: int | None, status: dict | None) -> tuple[int | None, str | None]:
-    """Things done from afar (UnderCover Remote), said once each -> (how many are known now, what to say or None).
-    seen: how many were known at the last look (None: this icon's first look, which says nothing old). A count that
-    went down is a restarted server: everything it lists is new."""
+def afar_notice(seen: tuple | None, status: dict | None) -> tuple[tuple | None, str | None]:
+    """Things done from afar (UnderCover Remote), said once each -> (what is known now, what to say or None).
+    seen: (the server's run, how many) at the last look; None: this icon's first look, which says nothing old. Another
+    run of the server (it restarted): everything it lists is new."""
     fa = (status or {}).get("from_afar")
     n = fa.get("n") if isinstance(fa, dict) else None
     if type(n) is not int or n < 0:
         return seen, None
+    now = (fa.get("since"), n)
     if seen is None:
-        return n, None
-    new = n - seen if n >= seen else n
+        return now, None
+    new = n - seen[1] if seen[0] == now[0] and n >= seen[1] else n
     last = fa.get("last")
     if new <= 0 or not isinstance(last, dict):
-        return n, None
+        return now, None
     msg = f"From afar: {last.get('who') or 'someone'} ({last.get('device') or 'a device'}) {last.get('what') or 'did something'}."
     if new > 1:
         msg += f" And {new - 1} more: SafeHouse's Settings lists them."
-    return n, msg
+    return now, msg
 
 
 def menu_model(status: dict | None, jobs: list | None = None, phone_on: bool | None = None,

@@ -635,11 +635,12 @@ function renderRemote() {
 // newest; app/remote_api.said). The first look says nothing old; a real error on screen isn't covered, it waits.
 function afarSaid(fa) {
   if (!fa || typeof fa.n !== "number") return;
-  if (RM.said == null) { RM.said = fa.n; return; }
-  const fresh = fa.n >= RM.said ? fa.n - RM.said : fa.n;   // (a lower count: UnderCover restarted)
-  if (fresh <= 0 || !fa.last) { RM.said = fa.n; return; }
+  const was = RM.said, now = { since: fa.since, n: fa.n };
+  if (!was) { RM.said = now; return; }
+  const fresh = was.since === now.since && now.n >= was.n ? now.n - was.n : now.n;   // (another run: UnderCover restarted)
+  if (fresh <= 0 || !fa.last) { RM.said = now; return; }
   if (!$("#err").hidden && !$("#err").classList.contains("info")) return;
-  RM.said = fa.n;
+  RM.said = now;
   showError(`${fa.last.who} (${fa.last.device}) ${fa.last.what}.${fresh > 1 ? ` And ${fresh - 1} more: Settings lists them.` : ""}`, "From afar", null, true);
   if (R.room === "settings") loadRemote();
 }

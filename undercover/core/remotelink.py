@@ -541,7 +541,7 @@ class Link:
             remote.keep_sites(raw.decode("ascii").strip(), prof["relay"])
             self._sites = (prof["relay"], time.monotonic() + SITES_EVERY)
         except urllib.error.HTTPError as e:
-            if e.code != 404:   # (a relay without a list: its pinned site is the only one)
+            if e.code not in (404, 429, 503):   # (no list: the pinned site is the only one; busy or resting: the ticket says so)
                 self.notify("sites", {"why": f"the relay answered {e.code}"})
         except remote.RemoteError as e:
             self.notify("sites", {"why": str(e)})

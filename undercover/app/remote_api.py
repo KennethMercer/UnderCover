@@ -30,6 +30,7 @@ from ..core.remote import RemoteError
 LINK: list = [None]            # the connector (core/remotelink.Link), once setup() has run
 NOTICES: deque = deque(maxlen=30)   # what was done from afar, newest last: {at, who, device, what}
 SAID = [0]                     # how many there have been since UnderCover started (the tray and the page say new ones)
+SINCE = time.time()            # ... and when that was: a count from another run starts over
 _LOCK = threading.Lock()
 
 
@@ -64,7 +65,7 @@ def said() -> dict:
     """For the PC's own status (the tray icon, the page in any room): how many things were done from afar since
     UnderCover started, and the newest."""
     with _LOCK:
-        return {"n": SAID[0], "last": dict(NOTICES[-1]) if NOTICES else None}
+        return {"n": SAID[0], "since": SINCE, "last": dict(NOTICES[-1]) if NOTICES else None}
 
 
 def state() -> dict:
@@ -175,6 +176,8 @@ def _route(h, method: str, p: str):
         doctor_log(f"Remote: this PC's links lead to {remote.site()}.")
         return h._json(state())
     if p == "/api/remote/name":
+        if afar is not None and not afar.get("owner"):
+            raise RemoteError("Only the owner names this PC.", 403)
         remote.set_name(b.get("name"))
         if afar is not None:
             announce(afar, f"named this PC {remote.pc_name()}")
