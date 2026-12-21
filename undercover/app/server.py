@@ -34,7 +34,7 @@ from ..doubleagent import night  # noqa: F401 - registers the overnight queue's 
 from ..doubleagent import cadence  # noqa: F401 - registers the cadence items (phase 4) and the engines' add-ons
 from ..speakeasy import api as speakeasy_api
 from ..speakeasy import speak  # noqa: F401 - registers SpeakEasy's user-facing errors
-from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, update_api, vault_api
+from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, trash_api, update_api, vault_api
 
 UCFG = CONFIG["ui"]
 PKG = Path(__file__).resolve().parents[1]   # the undercover package
@@ -536,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
             if (train_api.handle(self, "GET", p) or safehouse_api.handle(self, "GET", p)
                     or frontman_api.handle(self, "GET", p) or speakeasy_api.handle(self, "GET", p)
                     or doctor_api.handle(self, "GET", p) or phone_api.handle(self, "GET", p)
-                    or remote_api.handle(self, "GET", p)
+                    or remote_api.handle(self, "GET", p) or trash_api.handle(self, "GET", p)
                     or themes_api.handle(self, "GET", p) or ear_api.handle(self, "GET", p)
                     or vault_api.handle(self, "GET", p) or gamepause_api.handle(self, "GET", p)
                     or update_api.handle(self, "GET", p)):
@@ -580,6 +580,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "device": self.device and self.device["name"],
                                    "afar": self.afar and {"person": self.afar["label"], "device": self.afar["name"],
                                                           "owner": self.afar["owner"], "full": self.afar["full"]},
+                                   # things done from afar, for the PC only: its tray icon and its page say each new one
+                                   "from_afar": None if self.remote or self.afar else remote_api.said(),
                                    "moving": bool(storage.MOVING),   # (a Storage move: an upload refused meanwhile may arrive as a drop)
                                    "move": _move_state() if self.remote and not self.away else None,
                                    # which install answers (phase 25: setup's yt-dlp step waits only for its own server)
@@ -661,7 +663,7 @@ class Handler(BaseHTTPRequestHandler):
         if (train_api.handle(self, "POST", p) or safehouse_api.handle(self, "POST", p)
                 or frontman_api.handle(self, "POST", p) or speakeasy_api.handle(self, "POST", p)
                 or doctor_api.handle(self, "POST", p) or phone_api.handle(self, "POST", p)
-                or remote_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
+                or remote_api.handle(self, "POST", p) or trash_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
                 or ear_api.handle(self, "POST", p) or vault_api.handle(self, "POST", p)
                 or gamepause_api.handle(self, "POST", p) or lowprofile_api.handle(self, "POST", p)
                 or firstrun_api.handle(self, "POST", p) or update_api.handle(self, "POST", p)):
@@ -731,6 +733,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self._gate("DELETE"):
             return
+        from ..core import trash
         from ..core.voices import ModelError, remove_to_aside
         p = urlparse(self.path).path
         try:
@@ -753,6 +756,10 @@ class Handler(BaseHTTPRequestHandler):
             self._error(str(e))
         except LookupError as e:
             self._error(str(e), 404)
+        except trash.AfarRefused as e:   # a delete for good was reached by a request from afar (core/trash.py)
+            from ..core.doctor import log as doctor_log
+            doctor_log(f"The trash: refused, nothing deleted. {e}")
+            self._error("That would delete something for good, which is never done from afar. Nothing was deleted; do it at the PC.", 403)
         except PermissionError:
             # still open after fsutil.retry's ~3 s: usually a player streaming it, here or in another app
             self._error("Windows wouldn't let go of that file: something still has it open (a player on this page, or "
@@ -1299,7 +1306,14 @@ class RemoteHandler(Handler):
         do = {"GET": self.do_GET, "POST": self.do_POST, "DELETE": self.do_DELETE}.get(self.command)
         if do is None:
             return self._error("Not found", 404)
-        do()
+        from ..core import trash
+        rule, _, what = phone_api.remote_policy(self.command, urlparse(self.path).path)
+        try:
+            if rule == "bin":   # a delete with a trash form: from here to the answer this thread deletes nothing for
+                trash.mark(self.afar, what)   # good (core/trash.py). Set before the gate: the mark only ever refuses
+            do()
+        finally:
+            trash.clear()   # one request, this thread, whatever happened in it
         if not self.wfile.answered:   # (a route that returned without a word)
             self.req.stream.respond(500, {})
 
@@ -1324,8 +1338,12 @@ class RemoteHandler(Handler):
             return self._no(f"That needs the PC ({what}): it can't be done from afar.")
         if rule == "trash":
             return self._no(f"That deletes something ({what}). From afar it waits for the trash; until then it's done at the PC.")
-        if rule == "owner" and not who["full"]:
+        if rule in ("owner", "bin") and not who["full"]:
             return self._no(f"Full rights from afar are switched off on this PC ({what}).")
+        if rule == "bin":   # a delete with a trash form runs under the from-afar mark, or not at all (run() sets it)
+            from ..core import trash
+            if trash.marked() is None:
+                return self._no(f"That deletes something ({what}); it's done at the PC.")
         self.remote = not who["full"]
         if self.remote:   # (a phone's rules: audio files only, its own cap on jobs)
             self.device = {"id": "remote-" + who["id"], "name": who["name"], "hash": None}
@@ -1657,6 +1675,10 @@ def main():
         remote_api.setup(lambda req: RemoteHandler(req).run(), about.VERSION)
     except Exception as e:   # noqa: BLE001 - never block startup
         print(f"Remote couldn't start: {e}", flush=True)
+    try:   # the trash: what deletes from afar left; a take that was cut short is settled, nothing is ever emptied here
+        trash_api.setup()
+    except Exception as e:   # noqa: BLE001 - never block startup
+        print(f"The trash couldn't be looked at: {e}", flush=True)
     _start_tray(port)
     url = f"http://{host}:{port}/"
     print(f"UnderCover is running at {url}\nKeep this window open while you use it. Press Ctrl+C to stop.")

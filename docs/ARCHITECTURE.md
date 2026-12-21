@@ -957,11 +957,20 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   diagnostics file leave it out. A device is known by its static key, proven by the Noise handshake. An unknown device
   may do one thing: enrol, with a single-use code this PC minted (128 bits, ten minutes, used up by any try) and the
   relay's signed word on who is signed in. That assertion must be EdDSA, signed by a key the PC pins for its host
-  (`remote.CATCAVE`, or another host's profile chosen when linking), made for this PC and this device key, at most
+  (`remote.HOME`, or another host's profile chosen when linking; the default host's relay address and keys are always the app's own, never a stored copy), made for this PC and this device key, at most
   five minutes long and in date. A Link code makes the first account to use it the owner, and nobody else after; an
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
   and so does choosing another host before anyone has linked.
+- **The relay's site list.** A relay may be reached from more than one site. It says which in a list it signs with
+  the same pinned key (`GET <relay>/sites`: a compact JWS, `typ` `uc-sites`, claims `{sites, v, iat}`: one to eight bare
+  https origins, the list's number, when it was signed). The PC asks for it as it connects, at most every six hours
+  (`remotelink.Link._ask_sites`), and keeps it (`remote.keep_sites`) only if it was signed within the last day, its
+  number isn't lower than the kept list's, and it isn't another list under the same number: a host raises `v` with
+  every change, so a site it took off can't be handed back. A proof of who someone is has `typ` `uc-enrol`; neither
+  passes as the other. Link and Add a device links lead to the list's first site, or to the owner's pick from it
+  (`POST /api/remote/site`, at the PC only; the card shows the pick when there is more than one site). With no list
+  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
   called, or that it must enrol; a known device answers READY, and it is vouched for, listed and marked as used on
@@ -976,8 +985,10 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   request in memory and its gate reads one thing, the fifth column of `app/phone_api.ROUTES`. `yes`: the owner's
   devices, as a paired phone (audio files only, a phone's cap on work) unless full rights are on. `owner`: the owner
   with "full rights from afar" on, answered as the PC's own page would be, written to the Doctor's log and kept as a
-  notice when it changes something. `trash`: a delete, refused from afar until deletes go to a trash they can be
-  recovered from. `remote`: Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
+  notice when it changes something. `bin`: a delete that has a trash form (a cover, a speech, a song, a theme, a
+  training project): the owner's with full rights, moved to the trash instead of deleted (below). `trash`: a delete
+  with no trash form (a set-aside voice, Delete cadence, Clean up, Make smaller), refused from afar. `remote`:
+  Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
   folder or file from outside UnderCover (storage moves, the vault's folder and restore, importing a theme file),
   opening a window on the PC, Doctor fixes, the phone link and pairing, the yt-dlp update, and Link, Unlink, Remote
   on or off, or switching full rights back on. A route that isn't in the table is `never`. Until sharing is built,
@@ -985,16 +996,44 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   Remove ends what it was doing. Host, Origin, cookies and addresses are not read at all, and the checks for the PC's
   own page refuse if a remote request ever reaches one. Only a few response headers pass (never Set-Cookie: Remote
   has no cookies), and a job feed's keep-alive comments are dropped.
+- **The trash** (`core/trash.py`, `app/trash_api.py`, `web/trash.js`): nothing asked from afar is deleted for good.
+  A `bin` delete renames the thing into `<its folder>/.trash/<item id>/<the same relative path>` (uploads, output,
+  themes or the working folder: a rename inside one folder, so it takes no space and moves with the library), with
+  an `item.json` beside it: `{id, kind, label, at, who, state, parts: [{key, rel, dir}], record}`, paths as a folder
+  key and a relative path only. `core/storage.rename_into` is the only mover: `os.rename`, everything checked before
+  anything moves, never onto something that exists, all or nothing. Restore renames everything back where it was
+  (refused, with nothing changed, when something is in the way) and its kind puts its record back (a cover's history
+  line, a song's YouTube links). Each kind's module registers `{check, free, back}` in `trash.KINDS`.
+  **The from-afar mark:** `RemoteHandler.run()` marks its thread for a `bin` request and clears it in a `finally`.
+  Under the mark each kind's delete takes its trash form; the delete for good is a separate function whose first
+  line refuses (`trash.never_afar`); and an audit hook (`sys.addaudithook`, added at the first mark, first line: is
+  this thread marked?) refuses `os.remove`, `os.rmdir`, `shutil.rmtree` and a rename onto something that exists under
+  the library and working folders, except the re-made working files that delete named itself (`trash.allow`: stems,
+  a key, a speech's sentences; never a training project or a trash). `item.json` is read as outside input every
+  time: an item that doesn't check out is listed as unreadable and nothing acts on it. A take that was cut short is
+  settled at the next start without deleting anything. Emptying is by hand, at the PC only; nothing empties on a
+  timer. A tray's roll-off under a job that was asked from afar goes to the trash too (`jobs.running_afar`). The
+  vault neither copies a `.trash` nor restores into one. Routes: `GET /api/trash` (the PC; the owner from afar),
+  `POST /api/trash/restore` (`{id}`; `{all: true}` at the PC only), `POST /api/trash/empty` (the PC only). On the
+  page it is the Trash row of SafeHouse's Storage room.
 - **Routes** (`app/remote_api.py`): `GET /api/remote` (the card: on, linked, the host, people and devices, the
   connection, what was done from afar lately), `POST /api/remote {on}`, `/api/remote/link` (a link and its QR; the
   address's fragment carries the PC's name, public key, the code and the hash of its secret, and a browser never sends
   a fragment to a server), `/api/remote/unlink`, `/api/remote/rights`, `/api/remote/device-code`,
-  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`.
+  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`, `/api/remote/name` (what this PC
+  is called on its people's screens: the owner's own name for it, else the machine's; the PC, or the owner from afar),
+  `/api/remote/site` (PC only).
 - **The card** (`web/index.html` `#set-remote-row` and `#remote-box`, `web/rooms.js` `loadRemote`/`renderRemote`; PC
   only, in Settings under Your phone): Link to Discord shows the link's QR and address once, with its ten minutes;
-  after that the devices with Remove, Add a device, the owner's full rights from afar, the last things done from afar,
+  after that the devices with Remove, Add a device, the owner's full rights from afar, this PC's name, the site its
+  links lead to (only when the relay lists several), the last things done from afar,
   Turn Remote off and Unlink this PC. It is hidden, and Link refused, until `core/remote.OFFERED` is flipped by the
   release that opens Remote (a PC that is linked keeps its card; a test copy always has it).
+- **Said on the PC.** Everything announced from afar (an enrolment, Remote's own routes, every `pc`-class action) is
+  a line in the Doctor's log and a notice (`remote_api.announce`). The PC's own `/api/status` carries `from_afar`
+  (`{n, since, last}`: how many since UnderCover started, when that was, and the newest); a phone's and a visitor's don't. The tray icon
+  (`trayicon.afar_notice`) and the PC's page in any room (`rooms.js` `afarSaid`) say each new one once, the newest
+  with how many more; neither says anything old at its first look, and the page never covers a real error.
 - **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a
   phone, and so are a phone's own (`[data-phone]`).
 

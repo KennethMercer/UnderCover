@@ -96,6 +96,27 @@ def game_question(game: dict | None, low_profile: bool = False) -> str | None:
     return f"{who} is running: pause UnderCover while you play?"
 
 
+def afar_notice(seen: tuple | None, status: dict | None) -> tuple[tuple | None, str | None]:
+    """Things done from afar (UnderCover Remote), said once each -> (what is known now, what to say or None).
+    seen: (the server's run, how many) at the last look; None: this icon's first look, which says nothing old. Another
+    run of the server (it restarted): everything it lists is new."""
+    fa = (status or {}).get("from_afar")
+    n = fa.get("n") if isinstance(fa, dict) else None
+    if type(n) is not int or n < 0:
+        return seen, None
+    now = (fa.get("since"), n)
+    if seen is None:
+        return now, None
+    new = n - seen[1] if seen[0] == now[0] and n >= seen[1] else n
+    last = fa.get("last")
+    if new <= 0 or not isinstance(last, dict):
+        return now, None
+    msg = f"From afar: {last.get('who') or 'someone'} ({last.get('device') or 'a device'}) {last.get('what') or 'did something'}."
+    if new > 1:
+        msg += f" And {new - 1} more: SafeHouse's Settings lists them."
+    return now, msg
+
+
 def menu_model(status: dict | None, jobs: list | None = None, phone_on: bool | None = None,
                startup_on: bool | None = None, game: dict | None = None) -> list[dict]:
     """The menu as data: [{"id", "text", "enabled", "checked", "default"}] (separators: {"id": "-"}). While the game
@@ -230,7 +251,7 @@ def run(port: int):
     from .config import path
     srv = Server(port)
     st = {"status": None, "jobs": [], "phone": None, "phone_at": 0.0, "doctor_bad": False, "doctor_at": 0.0,
-          "down_since": None, "startup": None, "game": None, "asked_at": None}
+          "down_since": None, "startup": None, "game": None, "asked_at": None, "afar": None}
     lock = threading.Lock()   # one icon / menu update at a time (the poll and the actions both update)
     try:
         st["startup"] = platform.startup_entry_state()
@@ -244,6 +265,9 @@ def run(port: int):
             st["down_since"] = st["down_since"] or time.time()
             return
         st["down_since"] = None
+        st["afar"], heard = afar_notice(st["afar"], st["status"])
+        if heard:
+            say(heard)
         st["jobs"] = srv.get("/api/jobs") or []
         game = srv.get("/api/gamepause")
         st["game"] = game if isinstance(game, dict) else None

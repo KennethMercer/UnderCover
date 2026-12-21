@@ -624,6 +624,8 @@
       <div class="fopen" id="smaller" hidden><div class="vt-body" id="sm-body"></div></div>
       <button class="frow" type="button" data-open="aside" aria-expanded="false" data-find="set aside, moved, missing voices, restore, put back"><b>Set aside</b><span class="what" id="as-what">voices UnderCover moved out of the way</span><span class="num" id="as-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
       <div class="fopen" id="aside" hidden><div class="vt-body" id="as-body"></div></div>
+      <button class="frow" id="tr-row" type="button" data-open="trash" aria-expanded="false" data-find="trash, bin, deleted, restore, bring back, undo delete, recover, remote, from afar"><b>Trash</b><span class="what" id="tr-what">what's deleted from afar waits here, never gone for good</span><span class="num" id="tr-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="trash" hidden><div class="vt-body" id="tr-body"></div></div>
     </section>
     <section class="panel grp" id="st-keep"><h3 class="grp-h">Keep it safe</h3>
       <button class="frow" type="button" data-open="vault" aria-expanded="false" data-find="backup, back up, vault, copy, safe, another drive, external drive, restore, files"><b>Vault</b><span class="what">a copy of what can't be downloaded again, on another drive</span><span class="num" id="vt-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
@@ -801,6 +803,10 @@
         <div class="row" id="remote-add-row" hidden><button class="btn" id="remote-add" type="button">Add a device</button></div>
         <div class="setting" id="remote-rights-row" hidden data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
           <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
+        <div class="setting" id="remote-name-row" hidden data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>
+          <input type="text" id="remote-name" maxlength="40" autocomplete="off" aria-label="This PC's name"></div>
+        <div class="setting" id="remote-site-row" hidden data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
+          <select id="remote-site" class="select" aria-label="Where links lead"></select></div>
         <div class="rn-list" id="remote-notices"></div>
         <p class="meta phone-foot"><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
       </div>
@@ -937,6 +943,7 @@
 <script src="/static/vault.js"></script>
 <script src="/static/smaller.js"></script>
 <script src="/static/aside.js"></script>
+<script src="/static/trash.js"></script>
 <script src="/static/themes.js"></script>
 <script src="/static/work.js"></script>
 <script src="/static/jobsheet.js"></script>

@@ -13,6 +13,9 @@ is said on the PC about things done from afar. core/remote.py is the record, cor
     POST /api/remote/remove-device   {id, cascade}: cascade also removes every device and person it added
     POST /api/remote/remove-person   {sub}
     POST /api/remote/may-add         {sub, on}: may this person add their own devices
+    POST /api/remote/site            {site}: which of the relay's sites this PC's links lead to (PC only)
+    POST /api/remote/name            {name}: what this PC is called on its people's screens (nothing: the machine's
+                                     name); the PC, or the owner from afar
 
 Nothing done from afar can take the PC's own control away: at the PC every route here works with no device key.
 """
@@ -26,6 +29,8 @@ from ..core.remote import RemoteError
 
 LINK: list = [None]            # the connector (core/remotelink.Link), once setup() has run
 NOTICES: deque = deque(maxlen=30)   # what was done from afar, newest last: {at, who, device, what}
+SAID = [0]                     # how many there have been since UnderCover started (the tray and the page say new ones)
+SINCE = time.time()            # ... and when that was: a count from another run starts over
 _LOCK = threading.Lock()
 
 
@@ -43,6 +48,8 @@ def _heard(kind: str, info: dict):
     if kind == "enrolled":
         what = "became this PC's owner from afar (Link to Discord)" if info.get("new_owner") else "was added as a device"
         announce(info, what)
+    elif kind == "sites":
+        doctor_log(f"Remote: the relay's site list wasn't taken ({info.get('why')}). The one this PC has stays.")
 
 
 def announce(who: dict, what: str):
@@ -51,6 +58,14 @@ def announce(who: dict, what: str):
     doctor_log(f"From afar: {label}'s {device}: {what}.")
     with _LOCK:
         NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what})
+        SAID[0] += 1
+
+
+def said() -> dict:
+    """For the PC's own status (the tray icon, the page in any room): how many things were done from afar since
+    UnderCover started, and the newest."""
+    with _LOCK:
+        return {"n": SAID[0], "since": SINCE, "last": dict(NOTICES[-1]) if NOTICES else None}
 
 
 def state() -> dict:
@@ -154,6 +169,21 @@ def _route(h, method: str, p: str):
         else:
             doctor_log("Remote: a person was removed at the PC.")
         return h._json({**state(), "removed": gone})
+    if p == "/api/remote/site":
+        if afar is not None:
+            raise RemoteError("The site is chosen at the PC.", 403)
+        remote.set_site(b.get("site") if isinstance(b.get("site"), str) and b.get("site") else None)
+        doctor_log(f"Remote: this PC's links lead to {remote.site()}.")
+        return h._json(state())
+    if p == "/api/remote/name":
+        if afar is not None and not afar.get("owner"):
+            raise RemoteError("Only the owner names this PC.", 403)
+        remote.set_name(b.get("name"))
+        if afar is not None:
+            announce(afar, f"named this PC {remote.pc_name()}")
+        else:
+            doctor_log("Remote: this PC was named at the PC.")
+        return h._json(state())
     if p == "/api/remote/may-add":
         remote.set_may_add(str(b.get("sub") or ""), bool(b.get("on")))
         if afar is not None:
