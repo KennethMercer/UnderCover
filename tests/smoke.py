@@ -21133,6 +21133,180 @@ def u_remote_invite():
     return "off: nothing invited or taken; 7 turned away; a guest's mark is theirs alone, retired on Remove and Unlink"
 
 
+@check("sharing, whose a thing is (core/jobs.mark, frontman/history.record, frontman/songs.register_song): a guest's mark comes from the request being "
+       "answered or the job being run and from nothing else, so the owner's job right after a guest's on one worker has none; work that waits keeps it; "
+       "a cover's line gets it in the same write and never from the record handed in; a song is held by everyone who brought it, and a guest who brings "
+       "one that is here changes nothing of it but that")
+def u_share_marks():
+    import shutil
+    import numpy as np
+    import threading
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.core import jobs
+    from undercover.core.config import path
+    from undercover.frontman import history as H, songs
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    guest = lambda pid: SimpleNamespace(remote=False, device=None, afar={"label": "Robin", "name": "Phone", "owner": False, "pid": pid})
+    owner_afar = SimpleNamespace(remote=False, device=None, afar={"label": "Test Owner", "name": "Phone", "owner": True, "full": True, "pid": None})
+    before = getattr(jobs.ORIGIN, "h", None)
+    with isolated_data():
+        try:
+            # where a mark comes from
+            jobs.ORIGIN.h = None
+            assert jobs.mark() is None and jobs.Job("cover").by is None
+            for bad in ("AB" * 8, "ab" * 7, "ab" * 9, 5, None, ["ab" * 8], "../" + "a" * 13, "ab" * 8 + "\n"):
+                jobs.ORIGIN.h = guest(bad)
+                assert jobs.mark() is None and jobs.Job("cover").by is None and "pid" not in jobs.afar_of_request(), bad
+            jobs.ORIGIN.h = owner_afar
+            assert jobs.mark() is None and jobs.Job("cover").by is None
+            jobs.ORIGIN.h = SimpleNamespace(remote=True, device={"id": "d1", "name": "p"})   # (a paired phone: the owner's)
+            assert jobs.mark() is None
+            jobs.ORIGIN.h = guest(ROBIN)
+            theirs = jobs.Job("cover")
+            assert jobs.mark() == ROBIN and theirs.by == ROBIN and jobs.afar_of_request() == {"label": "Robin", "device": "Phone", "pid": ROBIN}
+            theirs.resume_spec = {"kind": "cover"}
+            assert theirs.resume_spec["afar"]["pid"] == ROBIN, "work that waits lost whose it is"
+            jobs.ORIGIN.h = None
+            mine = jobs.Job("cover")
+            assert mine.by is None and jobs.mark() is None, "a mark outlived its request"
+            with jobs.asked_by(theirs.resume_spec["afar"]):   # started again (Resume, a restart, tonight's queue)
+                again = jobs.Job("cover")
+                assert jobs.mark() is None, "a mark was read from work being started again, before any job runs"
+            assert again.by == ROBIN and jobs.Job("cover").by is None
+            with jobs.asked_by({"label": "x", "device": "y", "pid": "nonsense"}):
+                assert jobs.Job("cover").by is None
+            # work started again is its first asker's, whoever starts it again and whatever this thread is running
+            kept, own = theirs.resume_spec["afar"], {"label": "Test Owner", "device": "Phone"}
+            for h, running in ((owner_afar, None), (guest(DANA), None), (None, mine), (None, again), (guest(DANA), again)):
+                jobs.ORIGIN.h, outer = h, getattr(jobs.RUNNING, "job", None)
+                jobs.RUNNING.job = running
+                try:
+                    with jobs.asked_by(kept):   # a guest's waiting work: still that guest's, with their name on it
+                        j = jobs.Job("cover")
+                        assert j.by == ROBIN and j.afar == kept, (h, running, j.afar)
+                    with jobs.asked_by(own):   # the owner's, asked from afar: the owner's, and still from afar
+                        j = jobs.Job("cover")
+                        assert j.by is None and j.afar == own, (h, running, j.afar)
+                    with jobs.asked_by(None):   # the PC's own: nobody's mark, from afar only if what set it going was
+                        j = jobs.Job("cover")
+                        assert j.by is None and "pid" not in (j.afar or {}) and (j.afar is None) == (h is None and getattr(running, "afar", None) is None), (h, running, j.afar)
+                    mid = jobs.Job("cover")   # outside it, as before: the request's, else the running job's
+                    assert mid.by == (DANA if h is not None and h.afar.get("pid") else ROBIN if h is None and running is again else None), (h, running, mid.afar)
+                finally:
+                    jobs.RUNNING.job = outer
+            jobs.ORIGIN.h = None
+            assert not getattr(jobs.ASKED, "again", False) and jobs.asked_afar() is None
+            # one worker, a guest's job and then the owner's: the second has no mark, and neither has the thread after
+            seen = []
+            real = jobs.RUNNING.__dict__.get("job")
+            for job in (theirs, mine, again, mine):
+                outer, jobs.RUNNING.job = getattr(jobs.RUNNING, "job", None), job   # (as run_job sets and clears it)
+                try:
+                    seen.append(jobs.mark())
+                    rec = H.record({**_fake_cover(len(seen), "m"), "by": DANA})   # (a mark handed in is never taken)
+                    seen.append(rec.get("by"))
+                finally:
+                    jobs.RUNNING.job = outer
+                assert jobs.mark() is None, "the worker kept a mark after its job"
+            assert seen == [ROBIN, ROBIN, None, None, ROBIN, ROBIN, None, None] and real is None, seen
+            lines = {i["id"]: i.get("by") for i in H._load()}
+            assert sorted(lines.values(), key=str) == [None, None, ROBIN, ROBIN] and all("by" not in i for i in H._load() if i.get("by") is None)
+            jobs.ORIGIN.h = guest(ROBIN)   # a request wins over nothing: a cover recorded while answering a guest is theirs
+            assert H.record(_fake_cover(9, "m"))["by"] == ROBIN
+            # a speech clip's record carries it too, written with the record
+            from undercover.speakeasy import speak
+            clip = _fake_speech(1, speak, "m")
+            on_disk = lambda c: json.loads((speak.speech_dir() / f"{c['id']}.json").read_text(encoding="utf-8"))
+            assert on_disk(clip)["by"] == ROBIN and "by" not in clip   # (what a page is shown of a clip says nothing of marks)
+            jobs.ORIGIN.h = None
+            assert "by" not in on_disk(_fake_speech(2, speak, "m"))
+            # a song is held by whoever brought it
+            jobs.ORIGIN.h = None
+            src = path("cache_dir") / "tone.flac"
+            src.parent.mkdir(parents=True, exist_ok=True)
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.05)).astype("float32"), 44100)
+
+            def bring(name, who=None, drop="drop.flac"):
+                jobs.ORIGIN.h = guest(who) if who else None
+                tmp = path("cache_dir") / drop
+                shutil.copyfile(src, tmp)
+                try:
+                    return songs.register_song(tmp, name)
+                finally:
+                    jobs.ORIGIN.h = None
+
+            first = bring("Mine.flac")
+            sid = first["id"]
+            assert "holders" not in first and songs.holders(first) == {songs.OWNER} and songs.holders({"holders": []}) == {songs.OWNER}
+            got = bring("<b>Robin's name\n.flac", ROBIN)
+            assert got["id"] == sid and got["name"] == "Mine.flac" and got["title"] == "Mine", "a guest renamed the owner's song by bringing it again"
+            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["names"] == {ROBIN: "<b>Robin's name.flac"} and songs.song_meta(sid) == got   # (a name is one line of what prints)
+            files = lambda i: sorted(f.name for f in path("uploads_dir").glob(f"{i}.*") if f.suffix != ".json")
+            got = bring("Dana's.wav", DANA)   # one song per content, whatever ending its bringer gives the file
+            assert got["id"] == sid and got["file"] == f"{sid}.flac" and files(sid) == [f"{sid}.flac"], (got["file"], files(sid))
+            assert songs.holders(got) == {songs.OWNER, ROBIN, DANA} and got["name"] == "Mine.flac" and set(got["names"]) == {ROBIN, DANA}
+            assert not (path("cache_dir") / "drop.flac").exists(), "the file brought for a song that is here was left behind"
+            # in a holders list only the owner and a mark count; a list with neither is nobody's, never the owner's alone
+            assert songs.holders({"holders": ["", "x", 5, None, "AB" * 8]}) == set() and songs.holders({"holders": [5]}) == set()
+            assert songs.holders({"holders": [songs.OWNER, ROBIN, "robin", ROBIN + "0"]}) == {songs.OWNER, ROBIN} and songs.holders({"holders": "pc"}) == {songs.OWNER}
+            got = bring("Mine again.flac")   # the owner's own name for it is the owner's to change, and nobody stops holding it
+            assert got["name"] == "Mine again.flac" and songs.holders(got) == {songs.OWNER, ROBIN, DANA} and set(got["names"]) == {ROBIN, DANA}
+            # a guest's song that the owner brings later: both hold it, and each keeps their name for it
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.07)).astype("float32"), 44100)
+            got = bring("Robin's own.flac", ROBIN)
+            assert got["id"] != sid and songs.holders(got) == {ROBIN} and got["name"] == "Robin's own.flac" and "names" not in got
+            got = bring("Found it.ogg")   # under another ending too: the guest still holds it, and it is still one file
+            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["name"] == "Found it.ogg" and got["names"] == {ROBIN: "Robin's own.flac"}, got.get("names")
+            assert got["file"] == f"{got['id']}.flac" and files(got["id"]) == [got["file"]], files(got["id"])
+            # a video fetched before is answered without its file: a guest who asks comes to hold its song, the owner changes nothing
+            theirs_id, was = got["id"], got
+            assert songs.hold(theirs_id, "ignored") == was
+            jobs.ORIGIN.h = guest(DANA)
+            got = songs.hold(theirs_id, "Dana's\tfind")
+            jobs.ORIGIN.h = None
+            assert songs.holders(got) == {songs.OWNER, ROBIN, DANA} and got["names"] == {ROBIN: "Robin's own.flac", DANA: "Dana'sfind"} and songs.song_meta(theirs_id) == got
+            assert {k: v for k, v in got.items() if k not in ("holders", "names")} == {k: v for k, v in was.items() if k not in ("holders", "names")}
+            # two guests bring one new song at the same moment, under two endings: both hold the one song
+            for n in range(4):
+                sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * (0.09 + n * 0.01))).astype("float32"), 44100)
+                out, go = {}, threading.Barrier(2)
+
+                def at_once(who, name, drop):
+                    tmp = path("cache_dir") / drop
+                    shutil.copyfile(src, tmp)
+                    jobs.ORIGIN.h = guest(who)
+                    try:
+                        go.wait(10)
+                        out[who] = songs.register_song(tmp, name)
+                    except Exception as e:   # noqa: BLE001 (said by the assert below)
+                        out[who] = e
+                    finally:
+                        jobs.ORIGIN.h = None
+                ts = [threading.Thread(target=at_once, args=a) for a in ((ROBIN, "ours.flac", "a.flac"), (DANA, "ours.wav", "b.wav"))]
+                [t.start() for t in ts]
+                [t.join(60) for t in ts]
+                assert all(isinstance(out.get(w), dict) for w in (ROBIN, DANA)), out
+                both = songs.song_meta(out[ROBIN]["id"])
+                assert out[DANA]["id"] == both["id"] and songs.holders(both) == {ROBIN, DANA} and files(both["id"]) == [both["file"]], (n, both.get("holders"), files(both["id"]))
+            assert not songs._BRINGING, "a song's lock was kept after it was brought"
+            # a song whose description is lost was here before the guest: the owner still holds it, under any ending
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.05)).astype("float32"), 44100)
+            for lost in ("{half", json.dumps({**first, "file": "../" + first["file"]}), json.dumps({**first, "file": f"{sid}.json"}), json.dumps([1])):
+                (path("uploads_dir") / f"{sid}.json").write_text(lost, encoding="utf-8")
+                got = bring("Mine, they say.wav", DANA)
+                assert got["id"] == sid and songs.holders(got) == {songs.OWNER, DANA}, "a guest took a song whose description was lost"
+                assert got["file"] == f"{sid}.flac" and files(sid) == [f"{sid}.flac"], (lost[:20], files(sid))
+            (path("uploads_dir") / f"{sid}.flac").unlink()   # its file gone and its description left: still not a guest's alone
+            got = bring("Mine, they say.wav", ROBIN)
+            assert got["id"] == sid and songs.holders(got) == {songs.OWNER, ROBIN} and got["file"] == f"{sid}.wav" and files(sid) == [f"{sid}.wav"], (got.get("holders"), files(sid))
+            assert not songs._own_file(sid, f"{sid}.json") and not songs._own_file(sid, f"{sid}.json.ab12cd34.tmp") and not songs._own_file(sid, f"../{sid}.flac") and songs._own_file(sid, sid)
+        finally:
+            jobs.ORIGIN.h = before
+    return "8 forms that are no mark; guest, owner, guest, owner on one worker; a song with three holders keeps its first name; one song per content under two endings and two bringers at once"
+
+
 def _link_parts(url: str) -> dict:
     """A Link (or Add a device) address, as the shell reads its fragment."""
     from undercover.core import remote
@@ -23676,7 +23850,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

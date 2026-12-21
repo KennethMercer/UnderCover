@@ -207,11 +207,28 @@ def phone_of_request() -> str | None:
     return dev.get("id") if isinstance(dev, dict) else None
 
 
+_MARK = re.compile(r"[0-9a-f]{16}")
+
+
+def _pid(who) -> str | None:
+    """A guest's mark in what is known of an asker, or None (the owner, the PC, or nothing that is a mark)."""
+    pid = who.get("pid") if isinstance(who, dict) else None
+    return pid if is_mark(pid) else None
+
+
+def is_mark(v) -> bool:
+    """A guest's mark as it is written: sixteen hex. Nothing else is one (and nothing else is read as none)."""
+    return isinstance(v, str) and _MARK.fullmatch(v) is not None
+
+
 def afar_of_request() -> dict | None:
-    """Who asked from afar (UnderCover Remote) for what this thread is answering: {label, device}; None at the PC or
-    for a phone."""
+    """Who asked from afar (UnderCover Remote) for what this thread is answering: {label, device}, and for a guest
+    {pid} (their mark: core/remote.py); None at the PC or for a phone."""
     who = getattr(getattr(ORIGIN, "h", None), "afar", None)
-    return {"label": str(who.get("label") or "someone"), "device": str(who.get("name") or "")} if isinstance(who, dict) else None
+    if not isinstance(who, dict):
+        return None
+    pid = _pid(who)
+    return {"label": str(who.get("label") or "someone"), "device": str(who.get("name") or ""), **({"pid": pid} if pid else {})}
 
 
 RUNNING = threading.local()   # .job = the job this thread is running now (run_job)
@@ -222,7 +239,8 @@ def _asker(who) -> dict | None:
     """Who asked, as kept with work that waits (a resume entry, a queue item): two short strings or nothing."""
     if not isinstance(who, dict):
         return None
-    return {"label": str(who.get("label") or "someone")[:80], "device": str(who.get("device") or "")[:80]}
+    pid = _pid(who)   # (a guest's work that waits is still theirs when it starts again)
+    return {"label": str(who.get("label") or "someone")[:80], "device": str(who.get("device") or "")[:80], **({"pid": pid} if pid else {})}
 
 
 @contextlib.contextmanager
@@ -230,22 +248,44 @@ def asked_by(who):
     """Work that is started again (Resume, after a game's pause, after a restart, from tonight's queue) is still its
     asker's: a Job made inside this is from afar when the first one was, so what it makes room for goes to the trash
     too. who: what the waiting work kept ({label, device}), or None."""
-    before = getattr(ASKED, "afar", None)
-    ASKED.afar = _asker(who) or before
+    before, was = getattr(ASKED, "afar", None), getattr(ASKED, "again", False)
+    ASKED.afar, ASKED.again = _asker(who) or before, True
     try:
         yield
     finally:
-        ASKED.afar = before
+        ASKED.afar, ASKED.again = before, was
 
 
 def asked_afar() -> dict | None:
     return getattr(ASKED, "afar", None)
 
 
+def _made_for() -> dict | None:
+    """Who a job made on this thread now is for. Work being started again (asked_by) is its first asker's, whoever
+    started it again and whatever job this thread is running: if nobody asked for it from afar it is the owner's, so
+    it never takes a guest's mark from the request or the job that set it going (it is still "from afar" when they
+    are: what it makes room for goes to the trash)."""
+    now = afar_of_request() or running_afar()
+    if not getattr(ASKED, "again", False):
+        return now
+    return asked_afar() or (now and {k: v for k, v in now.items() if k != "pid"})
+
+
 def running_afar() -> dict | None:
     """Who asked from afar for the job this thread is running, or None. What such a job makes room for by removing
     goes to the trash instead (core/trash.py): nothing asked from afar deletes for good."""
     return getattr(getattr(RUNNING, "job", None), "afar", None)
+
+
+def mark() -> str | None:
+    """Whose the thing this thread is making is: a guest's mark, or None for the owner's and the PC's own. It is read
+    from the request this thread is answering, else from the job this thread is running, and from nothing else: no
+    thread carries a mark of its own from one job or request to the next. A thing and its mark are written together;
+    a thing with no mark is the owner's, so a mark that is lost costs a guest the thing and never hands them one."""
+    who = getattr(getattr(ORIGIN, "h", None), "afar", None)
+    if isinstance(who, dict):
+        return _pid(who)
+    return _pid(running_afar())
 
 
 _CAP_LOCK = threading.Lock()
@@ -314,6 +354,11 @@ def _secs(v) -> float | None:
 
 class Job:
     @property
+    def by(self) -> str | None:
+        """The mark of the guest it was made for, or None (the owner's)."""
+        return _pid(getattr(self, "afar", None))
+
+    @property
     def resume_spec(self):
         return getattr(self, "_resume_spec", None)
 
@@ -330,8 +375,7 @@ class Job:
         self.kind = kind
         self.origin = getattr(ORIGIN, "h", None)   # which request made it (not serialised; only compared)
         self.device = phone_of_request()   # the phone that asked for it (None: the PC)
-        self.afar = afar_of_request() or running_afar() or asked_afar()   # who asked from afar: also for what such a job
-        #                                                                   starts, and when its work is started again
+        self.afar = _made_for()   # who asked from afar: also for what such a job starts, and when its work is started again
         self.created = time.time()
         self.state = "queued"     # (before the count: another phone request's count reads this one from then on)
         if self.device and kind not in UNCAPPED:

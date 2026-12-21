@@ -277,7 +277,8 @@ def record(rec: dict, spare: tuple = ()) -> dict:
     spare: ids that don't roll off this time. Returns the stored item (with its new id)."""
     with LOCK:
         items = _load()
-        rec = {**rec, "id": new_id({i.get("id") for i in items})}
+        by = jobs.mark()   # whose it is: a guest's mark, written with the line (never taken from the record handed in)
+        rec = {**{k: v for k, v in rec.items() if k != "by"}, "id": new_id({i.get("id") for i in items}), **({"by": by} if by else {})}
         _write(items + [rec])   # not an append: after a power cut the last line may be half written and would swallow this one
         try:
             roll_off(rec["id"], spare)
