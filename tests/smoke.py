@@ -3820,12 +3820,15 @@ DELETERS = {   # every call that can delete a folder or file (u_no_voice_deletes
     "core/voices.py::install::rmtree::work", "core/voices.py::download_and_install::rmtree::dl if dl.is_dir() else dl.parent",
     "core/voices.py::download_staged::rmtree::dl if dl.is_dir() else dl.parent",
     "core/ytdlp.py::stage::rmtree::d", "core/ytdlp.py::stage::rmtree::dl", "core/ytdlp.py::heal::rmtree::tmp",
-    "doubleagent/cadence.py::train::rmtree::work", "doubleagent/project.py::Project.delete::rmtree::self.dir",
+    "doubleagent/cadence.py::train::rmtree::work", "doubleagent/project.py::Project._rm::rmtree::self.dir",
     "doubleagent/project.py::process_source::rmtree::path('cache_dir') / 'stems' / file_hash(raw)",
     "doubleagent/sources.py::download::rmtree::work", "frontman/remix.py::remix::rmtree::tmp",
-    "frontman/songs.py::download::rmtree::work", "frontman/songs.py::remove_song::rmtree::path('cache_dir') / 'stems' / sid",
+    "frontman/songs.py::download::rmtree::work", "frontman/songs.py::_rm_song::rmtree::path('cache_dir') / 'stems' / sid",
+    "frontman/songs.py::_bin_song::rmtree::stems",   # (from afar: the song goes to the trash; its stems are re-made, named to the mark first),
     "speakeasy/speak.py::make_speech::rmtree::pdir", "speakeasy/speak.py::_make_cadence::rmtree::pdir",
-    "speakeasy/speak.py::delete_speech::rmtree::parts_dir(m['job'])",
+    "speakeasy/speak.py::_rm_speech::rmtree::parts_dir(m['job'])",
+    "speakeasy/speak.py::_bin_speech::rmtree::d",    # (from afar: the speech goes to the trash; its sentences are re-made, named to the mark first)
+    "core/trash.py::_forget::remove_files", "core/trash.py::empty::remove_files",   # the trash: its own item file; emptying, at the PC by hand,
     # core.storage itself (allow-lists, test-mode refusals) and its guarded callers
     "core/storage.py::remove_tree::rmtree::p", "core/storage.py::remove_tree::rmtree::child",
     "core/storage.py::remove_files::rmtree::p", "core/storage.py::move::rmtree::c",
@@ -3836,7 +3839,7 @@ DELETERS = {   # every call that can delete a folder or file (u_no_voice_deletes
     "core/themes.py::_drop::remove_files", "core/vault.py::prune::remove_files", "core/ytdlp.py::_drop::remove_files",
     "doubleagent/improved.py::_drop_samples::remove_files", "frontman/history.py::roll_off::remove_files",
     "frontman/edits.py::_drop::remove_files", "frontman/edits.py::clear_strays::remove_files", "frontman/edits.py::keep::remove_files",
-    "safehouse/api.py::_route::remove_files",
+    "safehouse/api.py::_rm_cover::remove_files",
     "safehouse/smaller.py::keep_voice::remove_files", "safehouse/smaller.py::_drop_readings::remove_files",
     "safehouse/smaller.py::undo_voice::remove_files", "safehouse/smaller.py::keep_project::remove_files",
     "safehouse/smaller.py::undo_project::remove_files", "safehouse/smaller.py::restore_full_index::remove_files",
@@ -9700,10 +9703,10 @@ def u_rolloff_covers():
     # only what Make smaller itself set aside or made, and three more for a new voice's kept full index: put back, and (improved.py) an improved voice's listening copies;
     # expired after its 30 days); a one-shot's candidates that weren't chosen (rc-fix7: only inside voices/.staging); a cover's
     # edit list (three in edits.py: its own snippets, takes and result, what a Keep that failed had copied, and Clean up's
-    # strays, only inside the lists' folder; one with the cover's delete, the list's folder only); a new caller must be added
-    # here on purpose
+    # strays, only inside the lists' folder; one with the cover's delete, the list's folder only); the trash's (two: an
+    # item's own record file, and emptying, by hand at the PC, only inside a .trash); a new caller must be added here on purpose
     assert sorted(c.split(":")[0] for c in calls["remove_files("]) == ["app/firstrun.py", "core/doctor.py", "core/tailnet.py",
-                                                                        "core/tailnet.py", "core/tailnet.py", "core/themes.py",   # (forget: the hidden link's too)
+                                                                        "core/tailnet.py", "core/tailnet.py", "core/themes.py", "core/trash.py", "core/trash.py",   # (forget: the hidden link's too)
                                                                         "core/vault.py", "core/vault.py", "core/voices.py", "core/ytdlp.py", "doubleagent/improved.py",
                                                                         "frontman/edits.py", "frontman/edits.py", "frontman/edits.py",
                                                                         "frontman/history.py", "safehouse/api.py", "safehouse/library.py", *["safehouse/smaller.py"] * 10,
@@ -17259,6 +17262,7 @@ PHONE_SAMPLES = [
     ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
     ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"), ("POST", "/api/remote/name"),
+    ("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty"),
 ]
 
 
@@ -21166,6 +21170,758 @@ class _RemoteAsk:
         return json.loads(bytes(self.out))
 
 
+def _trash_snap(base: Path) -> dict:
+    """Every file under a folder: {relative path: bytes}."""
+    return {f.relative_to(base).as_posix(): f.read_bytes() for f in sorted(base.rglob("*")) if f.is_file()}
+
+
+def _trash_thing(tag: str = "a"):
+    """A made-up thing in the isolated folders: a file and a folder in the covers folder, a folder in the working one."""
+    from undercover.core.config import path
+    _isolated_only()
+    out, cache = path("output_dir"), path("cache_dir")
+    (out / f"{tag}-dir" / "deep").mkdir(parents=True, exist_ok=True)
+    (cache / f"{tag}-work").mkdir(parents=True, exist_ok=True)
+    (out / f"{tag}.bin").write_bytes(b"one" * 40)
+    (out / f"{tag}-dir" / "deep" / "x.bin").write_bytes(b"two" * 50)
+    (out / f"{tag}-dir" / "y.txt").write_text("why", encoding="utf-8")
+    (cache / f"{tag}-work" / "z.bin").write_bytes(b"three" * 60)
+    return [out / f"{tag}.bin", out / f"{tag}-dir", cache / f"{tag}-work"]
+
+
+@check("the trash (core/trash.py, storage.rename_into): a thing is renamed into its folder's .trash and comes back byte for byte; nothing is "
+       "copied, replaced or removed on the way; a place that is taken refuses; a planted or damaged record is never acted on; a take that "
+       "was cut short is settled without deleting; only the PC empties, and never by itself")
+def u_trash():
+    import inspect
+    import os
+    import threading
+    from undercover.core import storage, trash
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    src = inspect.getsource(trash)
+    # renames only. The module removes through the storage guard alone, and moves through rename_into alone
+    for banned in ("import shutil", "shutil.move", "os.replace(", ".unlink(", "rmtree(", "os.remove(", "os.rmdir(", "copy", "os.rename("):
+        assert banned not in src, f"core/trash.py uses {banned}"
+    ri = inspect.getsource(storage.rename_into)
+    assert "os.rename(" in ri and "os.replace(" not in ri and "shutil.move(" not in ri and "copy(" not in ri and "copyfile" not in ri and "copytree" not in ri and "lexists(d)" in ri
+    # nothing empties on a timer
+    assert "Timer" not in src and "Thread(" not in src and "time.sleep" not in src, "the trash grew a timer"
+    calls = []
+    kind = {"check": lambda rec, parts: ({"n": rec["n"]} if isinstance(rec.get("n"), int) else (_ for _ in ()).throw(ValueError("it has no number"))),
+            "free": lambda rec: calls.append(("free", rec)), "back": lambda rec, places: calls.append(("back", rec, len(places)))}
+    with isolated_data() as t:
+        app = t / "app"
+        trash.KINDS["thing"] = kind
+        try:
+            assert trash.items() == [] and trash.marked() is None
+            # ---- there and back
+            parts = _trash_thing("a")
+            before = _trash_snap(app)
+            item = trash.take("thing", "A\u202e thing\x07", parts, {"n": 7, "extra": "dropped"})
+            assert item["kind"] == "thing" and item["label"] == "A thing" and item["state"] == "held" and item["files"] == 3, item
+            assert item["who"] == {"label": "this PC", "device": ""} and item["size"] == 120 + 150 + 3 + 300, item
+            assert not any(os.path.lexists(x) for x in parts), "a part stayed behind"
+            iid = item["id"]
+            held = _trash_snap(app)
+            assert held[f"output/.trash/{iid}/a.bin"] == before["output/a.bin"] and held[f"cache/.trash/{iid}/a-work/z.bin"] == before["cache/a-work/z.bin"]
+            assert held[f"output/.trash/{iid}/a-dir/deep/x.bin"] == before["output/a-dir/deep/x.bin"]
+            raw = (app / "output" / ".trash" / iid / "item.json").read_text(encoding="utf-8")
+            rec = json.loads(raw)
+            assert str(t) not in raw and str(t).replace("\\", "\\\\") not in raw and ":" not in "".join(x["rel"] for x in rec["parts"]), "an absolute path in an item"
+            assert rec["record"] == {"n": 7} and [(x["key"], x["rel"], x["dir"]) for x in rec["parts"]] == [
+                ("output_dir", "a.bin", False), ("output_dir", "a-dir", True), ("cache_dir", "a-work", True)], rec
+            assert [i["id"] for i in trash.items()] == [iid]
+            # a place that is taken: nothing changes (a rename never lands on something)
+            (app / "output" / "a.bin").write_bytes(b"newer")
+            snap = _trash_snap(app)
+            try:
+                trash.restore(iid)
+                raise AssertionError("restored over a file that was in the way")
+            except ModelError as e:
+                assert "a.bin" in str(e), e
+            assert _trash_snap(app) == snap and calls == []
+            (app / "output" / "a.bin").unlink()
+            got = trash.restore(iid)
+            assert got == {"id": iid, "kind": "thing", "label": "A thing", "whole": True} and _trash_snap(app) == before, "not back byte for byte"
+            assert calls == [("free", {"n": 7}), ("back", {"n": 7}, 3)] and trash.items() == []
+            assert not (app / "output" / ".trash" / iid).exists() and not (app / "cache" / ".trash" / iid).exists()
+            try:
+                trash.restore(iid)
+                raise AssertionError("restored twice")
+            except LookupError:
+                pass
+            # ---- rename_into: all or nothing, inside one folder, never onto anything
+            out = app / "output"
+            for bad in ([(out / "a.bin", app / "logs" / "a.bin")], [(out / "a.bin", out / "a-dir" / "y.txt")], [(out / "nothing", out / "n2")],
+                        [(out, out / "x")], [(out / "a-dir", out / "a-dir" / "deep" / "in-itself")], [(out / "a.bin", out / "q"), (out / "a.bin", out / "r")]):
+                try:
+                    storage.rename_into(bad, out)
+                    raise AssertionError(f"rename_into took {bad}")
+                except ModelError:
+                    pass
+            assert _trash_snap(app) == before
+            (out / "blocker").write_bytes(b"file, not a folder")
+            try:   # the second can't be made (its folder is a file): the first goes back
+                storage.rename_into([(out / "a.bin", out / "moved" / "a.bin"), (out / "a-dir" / "y.txt", out / "blocker" / "y.txt")], out)
+                raise AssertionError("renamed into a file")
+            except (OSError, ModelError):
+                pass
+            assert (out / "a.bin").read_bytes() == before["output/a.bin"] and (out / "a-dir" / "y.txt").exists() and not (out / "moved" / "a.bin").exists()
+            (out / "blocker").unlink()
+            if (out / "moved").exists():
+                (out / "moved").rmdir()
+            # ---- what can't be taken: outside the four folders, a folder itself, a trash, a link, nothing at all, an unknown kind
+            (app / "logs").mkdir(exist_ok=True)
+            (app / "logs" / "l.txt").write_text("log", encoding="utf-8")
+            vd = path("voices_dir") / "zz"
+            vd.mkdir(parents=True, exist_ok=True)
+            (vd / "meta.json").write_text("{}", encoding="utf-8")
+            (out / ".trash" / "stray").mkdir(parents=True, exist_ok=True)
+            (out / ".trash" / "stray" / "s.bin").write_bytes(b"s")
+            refused = [[app / "logs" / "l.txt"], [vd], [out], [path("cache_dir")], [out / ".trash" / "stray" / "s.bin"], [out / ".trash"], [out / "not-there"], []]
+            try:
+                os.symlink(out / "a.bin", out / "link.bin")
+                refused.append([out / "link.bin"])
+            except (OSError, NotImplementedError):
+                pass   # (no right to make links here: the rule is read above)
+            snap = _trash_snap(app)
+            for bad in refused:
+                try:
+                    trash.take("thing", "x", bad, {"n": 1})
+                    raise AssertionError(f"took {bad}")
+                except ModelError:
+                    pass
+            for bad_kind, bad_rec in (("nothing-known", {"n": 1}), ("thing", {"n": "x"})):
+                try:
+                    trash.take(bad_kind, "x", parts, bad_rec)
+                    raise AssertionError("took an unknown kind or a record its kind refuses")
+                except ModelError:
+                    pass
+            assert _trash_snap(app) == snap
+            if (out / "link.bin").is_symlink():
+                (out / "link.bin").unlink()
+            assert [(i["id"], i["state"]) for i in trash.items()] == [("stray", "unreadable")], trash.items()   # a folder that is no item: listed, left alone
+            # ---- the record is outside input every time it is read
+            item = trash.take("thing", "planted", parts, {"n": 3})
+            iid = item["id"]
+            f = out / ".trash" / iid / "item.json"
+            good = json.loads(f.read_text(encoding="utf-8"))
+            snap = _trash_snap(app)
+
+            def planted(change, why):
+                bad = json.loads(json.dumps(good))
+                change(bad)
+                f.write_text(json.dumps(bad) if not isinstance(bad.get("_raw"), str) else bad["_raw"], encoding="utf-8")
+                now = {i["id"]: i for i in trash.items()}
+                assert now[iid]["state"] == "unreadable" and now[iid]["why"], f"{why}: read as {now[iid]['state']}"
+                try:
+                    trash.restore(iid)
+                    raise AssertionError(f"{why}: restored")
+                except ModelError:
+                    pass
+                assert trash.empty(None)["removed"] == [], f"{why}: emptied without being named"
+                assert {k: v for k, v in _trash_snap(app).items() if not k.endswith("item.json")} == {k: v for k, v in snap.items() if not k.endswith("item.json")}, f"{why}: files moved"
+
+            def rel(v, n=0):
+                return lambda d: d["parts"][n].__setitem__("rel", v)
+
+            planted(lambda d: d.__setitem__("id", "0" * 12), "another item's id")
+            planted(lambda d: d.__setitem__("kind", "song-of-the-future"), "an unknown kind")
+            planted(lambda d: d.__setitem__("state", "gone"), "no state")
+            planted(lambda d: d.__setitem__("record", {"n": "seven"}), "a record its kind refuses")
+            planted(lambda d: d.__setitem__("parts", []), "no parts")
+            planted(lambda d: d.__setitem__("parts", d["parts"] * 30), "too many parts")
+            planted(lambda d: d.__setitem__("parts", d["parts"] + [dict(d["parts"][0])]), "a part twice")
+            planted(lambda d: d.__setitem__("parts", d["parts"] + [{**d["parts"][0], "rel": "A.BIN"}]), "a part twice by another spelling")
+            planted(lambda d: d["parts"][0].__setitem__("dir", "no"), "dir that isn't yes or no")
+            for key in ("voices_dir", "models_dir", "logs_dir", "nowhere", None, 3):
+                planted(lambda d, key=key: d["parts"][0].__setitem__("key", key), f"the key {key!r}")
+            for r in ("../a.bin", "a-dir/../../../x", "..", ".", "", "/abs/a.bin", "C:/Windows/x", "c:x", "a\\b", "a-dir/./y", "a-dir//y", ".trash/x/y", ".TRASH/x",
+                      "a-dir/.Trash/y", "a.bin.", " a.bin", "a.bin ", "a.bin::$DATA", "a\x00b", "a\u202eb", "x" * 401, 7, None, ["a.bin"]):
+                planted(rel(r), f"the path {r!r}")
+            planted(lambda d: d.__setitem__("_raw", "{not json"), "not JSON")
+            planted(lambda d: d.__setitem__("_raw", "[1, 2]"), "not an object")
+            planted(lambda d: d.__setitem__("_raw", json.dumps({**good, "pad": "x" * trash.MAX_ITEM})), "a huge record")
+            planted(lambda d: d.__setitem__("_raw", "[" * 100000), "a record that is all brackets")
+            # a second record for the same id, in another folder: neither is believed
+            f.write_text(json.dumps(good), encoding="utf-8")
+            (app / "cache" / ".trash" / iid / "item.json").write_text(json.dumps(good), encoding="utf-8")
+            assert {i["id"]: i["state"] for i in trash.items()}[iid] == "unreadable"
+            (app / "cache" / ".trash" / iid / "item.json").unlink()
+            # label and who are only ever text
+            f.write_text(json.dumps({**good, "label": "<b>x</b>\u202e\x00" + "y" * 500, "who": {"label": ["a"], "device": "d\x1b[0m"}, "at": "soon"}), encoding="utf-8")
+            now = {i["id"]: i for i in trash.items()}[iid]
+            assert now["state"] == "held" and len(now["label"]) <= 120 and "\u202e" not in now["label"] and now["who"] == {"label": "someone", "device": "d[0m"} and now["at"] == 0.0, now
+            # the true record again: it comes back whole
+            f.write_text(json.dumps(good), encoding="utf-8")
+            assert trash.restore(iid)["whole"] is True and _trash_snap(app) == {**before, "logs/l.txt": b"log", "models/voices/zz/meta.json": b"{}", "output/.trash/stray/s.bin": b"s"}
+            # ---- a take that was cut short is settled at the next start, deleting nothing
+            calls.clear()
+            item = trash.take("thing", "cut short", parts, {"n": 5})
+            iid = item["id"]
+            f = out / ".trash" / iid / "item.json"
+            cut = {**json.loads(f.read_text(encoding="utf-8")), "state": "taking"}
+            f.write_text(json.dumps(cut), encoding="utf-8")
+            os.rename(app / "cache" / ".trash" / iid / "a-work", app / "cache" / "a-work")   # (as if the take stopped after the first folder)
+            assert {i["id"]: i["state"] for i in trash.items()}[iid] == "interrupted"
+            assert trash.settle() == [iid] and _trash_snap(app) == {**before, "logs/l.txt": b"log", "models/voices/zz/meta.json": b"{}", "output/.trash/stray/s.bin": b"s"}
+            assert calls == [], "settling a take that never finished ran its kind's restore (its record was never taken out)"
+            # ... and when a place was taken meanwhile: what can goes back, the rest stays, listed, never emptied unless named
+            item = trash.take("thing", "cut short twice", parts, {"n": 6})
+            iid = item["id"]
+            f = out / ".trash" / iid / "item.json"
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "state": "taking"}), encoding="utf-8")
+            (out / "a.bin").write_bytes(b"someone made a new one")
+            assert trash.settle() == [iid]
+            left = {i["id"]: i for i in trash.items()}[iid]
+            assert left["state"] == "interrupted" and (out / "a-dir" / "y.txt").exists() and (app / "cache" / "a-work" / "z.bin").exists()
+            assert (out / ".trash" / iid / "a.bin").read_bytes() == before["output/a.bin"] and (out / "a.bin").read_bytes() == b"someone made a new one"
+            assert trash.empty(None) == {"removed": [], "freed": 0} and trash.settle() == [], "an interrupted item was emptied, or settled twice"
+            (out / "a.bin").unlink()
+            assert trash.restore(iid)["whole"] is False and calls == [] and (out / "a.bin").read_bytes() == before["output/a.bin"]
+            # ---- emptying: the PC's, by hand; never under the from-afar mark
+            a = trash.take("thing", "to go", _trash_thing("b"), {"n": 1})
+            storage.MOVING = True   # while Storage moves the library's folders nothing goes in, comes out or is emptied
+            try:
+                snap = _trash_snap(app)
+                for fn in (lambda: trash.take("thing", "x", parts, {"n": 1}), lambda: trash.restore(a["id"]), lambda: trash.empty(None), lambda: trash.empty([a["id"]])):
+                    try:
+                        fn()
+                        raise AssertionError("the trash worked while the library's folders were being moved")
+                    except ModelError as e:
+                        assert "being moved" in str(e)
+                assert _trash_snap(app) == snap
+            finally:
+                storage.MOVING = False
+            trash.mark({"label": "Test Owner", "name": "Test phone"}, "a check")
+            try:
+                for ids in (None, [a["id"]], ["stray"]):
+                    try:
+                        trash.empty(ids)
+                        raise AssertionError("the trash was emptied from afar")
+                    except trash.AfarRefused:
+                        pass
+            finally:
+                trash.clear()
+            assert trash.marked() is None and len(trash.items()) == 2
+            assert trash.empty(["../output", "..", ".", "", "b.bin", "nothing", 7, None]) == {"removed": [], "freed": 0} and len(trash.items()) == 2
+            got = trash.empty(None)
+            assert got["removed"] == [a["id"]] and got["freed"] > 600 and [i["id"] for i in trash.items()] == ["stray"], (got, trash.items())
+            assert trash.empty(["stray"])["removed"] == ["stray"] and trash.items() == [] and not (out / ".trash" / "stray").exists()
+            assert (out / "a.bin").exists() and (out / ".trash").is_dir(), "emptying reached outside an item"
+            # ---- a long path: it goes and comes back, or is refused with nothing moved
+            deep = out / ("d" * 40) / ("e" * 40) / ("f" * 40)
+            room = 255 - len(str(deep)) - 1
+            if room > 12:
+                deep.mkdir(parents=True)
+                lf = deep / ("g" * (room - 4) + ".bin")
+                lf.write_bytes(b"long")
+                snap = _trash_snap(app)
+                try:
+                    li = trash.take("thing", "long", [out / ("d" * 40)], {"n": 9})
+                except (OSError, ModelError):
+                    assert _trash_snap(app) == snap and trash.items() == [], "a refused long path left something moved"
+                else:
+                    trash.restore(li["id"])
+                    assert _trash_snap(app) == snap and trash.items() == []
+            # ---- two threads: a take and a restore of different things don't cross
+            x, y = trash.take("thing", "x", _trash_thing("x"), {"n": 1}), None
+            errs = []
+
+            def other():
+                try:
+                    trash.take("thing", "y", _trash_thing("y"), {"n": 2})
+                except Exception as e:   # noqa: BLE001
+                    errs.append(e)
+            th = threading.Thread(target=other)
+            th.start()
+            trash.restore(x["id"])
+            th.join(30)
+            assert not errs and [i["label"] for i in trash.items()] == ["y"] and (out / "x.bin").exists() and not (out / "y.bin").exists(), (errs, trash.items())
+        finally:
+            trash.KINDS.pop("thing", None)
+            trash.clear()
+
+
+def _trash_plant(tag: str = "1") -> dict:
+    """One of each kind the trash knows, real files in the isolated folders -> their ids."""
+    from undercover.core.config import path
+    from undercover.doubleagent import project as P
+    from undercover.frontman import edits, history as H
+    from undercover.speakeasy import speak
+    _isolated_only()
+    n = int(tag)
+    cover = H.record(_fake_cover(n, "t"))
+    ed = edits.folder(cover["id"])
+    ed.mkdir(parents=True, exist_ok=True)
+    (ed / "list.json").write_text('{"edits": []}', encoding="utf-8")
+    sp = _fake_speech(n, speak, "t")
+    sid = f"{n:02d}" + "ab" * 7
+    up, cache = path("uploads_dir"), path("cache_dir")
+    (up / f"{sid}.wav").write_bytes(b"RIFF" + bytes(200))
+    (up / f"{sid}.json").write_text(json.dumps({"id": sid, "title": f"A test song {tag}", "file": f"{sid}.wav"}), encoding="utf-8")
+    (cache / "stems" / sid).mkdir(parents=True, exist_ok=True)
+    (cache / "stems" / sid / "vocals.flac").write_bytes(b"v" * 70)
+    (cache / "keys").mkdir(exist_ok=True)
+    (cache / "keys" / f"{sid}.json").write_text('{"name": "C"}', encoding="utf-8")
+    yt = cache / "youtube_songs.json"
+    links = json.loads(yt.read_text(encoding="utf-8")) if yt.exists() else {"someone-elses": "cd" * 8}
+    yt.write_text(json.dumps({**links, f"vid{tag}": sid}, indent=1), encoding="utf-8")
+    tid = f"smoke-noir-{tag}"
+    td = path("themes_dir") / tid
+    (td / "fonts").mkdir(parents=True, exist_ok=True)
+    (td / "theme.json").write_text(json.dumps({"id": tid, "name": "Smoke noir"}), encoding="utf-8")
+    (td / "theme.css").write_text(":root{}", encoding="utf-8")
+    (td / "fonts" / "a.woff2").write_bytes(b"wOF2" + bytes(30))
+    proj = P.Project.create(f"Agent Smoke {tag}", "speaking")
+    (proj.dir / "clips").mkdir(exist_ok=True)
+    (proj.dir / "clips" / "c.wav").write_bytes(b"clip" * 25)
+    return {"cover": cover["id"], "speech": sp["id"], "song": sid, "theme": tid, "project": proj.name, "job": f"tjob{n:02d}"}
+
+
+_TRASH_OWNER = {"id": "aaaaaaaaaaaa", "name": "Test phone", "sub": "11111111-2222-3333-4444-555555555555", "label": "Test Owner", "owner": True, "full": True, "groups": []}
+_TRASH_REMADE = ("cache/stems/", "cache/keys/", "cache/previews/")   # working files: made again when needed
+_TRASH_RECORDS = ("output/history.jsonl", "cache/youtube_songs.json")
+
+
+@check("the trash from afar (app/trash_api.py, the gate's \"bin\" rule): a cover, a speech, a song, a theme and a training project deleted "
+       "through Remote are moved to the trash and each comes back byte for byte; friends, full rights off and work in use refuse first; under "
+       "the from-afar mark every delete for good refuses, by its own first line and by the audit hook; the mark never outlives its request; "
+       "emptying and Restore all are the PC's; a tray's roll-off under work asked from afar goes to the trash too")
+def u_trash_afar():
+    import inspect
+    import os
+    import shutil
+    import threading
+    from types import SimpleNamespace
+    from undercover.app import phone_api, remote_api, server, trash_api
+    from undercover.core import jobs, storage, themes, trash
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    from undercover.doubleagent import api as da_api, project as P
+    from undercover.frontman import history as H, songs
+    from undercover.safehouse import api as sh_api, library
+    from undercover.speakeasy import speak
+    owner = dict(_TRASH_OWNER)
+    plain = {**owner, "full": False}
+    friend = {**owner, "id": "bbbbbbbbbbbb", "label": "A friend", "owner": False, "full": False, "groups": ["make"]}
+    pc_headers = {"Host": "127.0.0.1:7860", "Origin": "http://127.0.0.1:7860"}
+    assert {k for k in trash.KINDS} >= {"cover", "speech", "song", "theme", "project"}
+    for m, pth in (("DELETE", "/api/library/covers/0123456789"), ("DELETE", "/api/library/speech/0123456789"), ("DELETE", "/api/speak/0123456789"),
+                   ("DELETE", "/api/library/songs/0123456789abcdef"), ("DELETE", "/api/themes/smoke-noir"), ("DELETE", "/api/train/projects/agent-smoke")):
+        assert phone_api.remote_policy(m, pth)[0] == "bin", (m, pth)
+    for m, pth in (("DELETE", "/api/library/aside/some-voice"), ("DELETE", "/api/library/voices/zz/cadence"), ("POST", "/api/library/cleanup"),
+                   ("POST", "/api/library/smaller/start"), ("POST", "/api/library/smaller/keep")):
+        assert phone_api.remote_policy(m, pth)[0] == "trash", f"{m} {pth}: for good, and open from afar"
+    assert phone_api.remote_policy("POST", "/api/trash/empty")[0] == "never" and phone_api.remote_policy("GET", "/api/trash")[0] == "owner"
+    assert phone_api.policy("GET", "/api/trash")[0] == "pc" and phone_api.policy("POST", "/api/trash/restore")[0] == "pc", "a paired phone reaches the trash"
+
+    def run(who, m, pth, body=None):
+        raw = b"" if body is None else json.dumps(body).encode()
+        ask = _RemoteAsk(who, m, pth, raw, {**pc_headers, "Content-Type": "application/json"})
+        server.RemoteHandler(ask).run()
+        assert trash.marked() is None, f"the from-afar mark outlived {m} {pth}"
+        return ask.status, (ask.json() if ask.out else None)
+
+    def first_line(fn) -> str:
+        """A function's first statement after its docstring and local imports."""
+        lines = [l.strip() for l in inspect.getsource(fn).split('"""')[-1].splitlines() if l.strip()]
+        return next(l for l in lines if not l.startswith(("from ", "import ", "def ", "#")))
+
+    with isolated_data() as t:
+        app = t / "app"
+        _snap, _trash_snap = globals()["_trash_snap"], lambda base: {k: v for k, v in _snap(base).items() if not k.startswith(("logs/", "app/logs/"))}   # (the Doctor's log grows as things are said)
+        trash_api.setup()   # (as at startup: a trip to the trash is said on the PC)
+        remote_api.NOTICES.clear()
+        marks = []
+        real_mark = trash.mark
+        trash.mark = lambda who, what="": (marks.append(what), real_mark(who, what))[1]
+        try:
+            H.record(_fake_cover(0, "n"))   # (neighbours: the cover comes back between them)
+            ids = _trash_plant("1")
+            H.record(_fake_cover(40, "n"))
+            order = [i["id"] for i in H.finished()]
+            before = _trash_snap(app)
+            routes = {"cover": f"/api/library/covers/{ids['cover']}", "speech": f"/api/library/speech/{ids['speech']}", "song": f"/api/library/songs/{ids['song']}",
+                      "theme": f"/api/themes/{ids['theme']}", "project": f"/api/train/projects/{ids['project']}"}
+            # ---- who may: not a friend, not with full rights off; and each kind's own "in use" comes first
+            for who, word in ((friend, "owner"), (plain, "Full rights")):
+                for kind, pth in routes.items():
+                    status, got = run(who, "DELETE", pth)
+                    assert status == 403 and word in got["error"], (kind, status, got)
+                for m, pth in (("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty")):
+                    assert run(who, m, pth, None if m == "GET" else {})[0] == 403, (who["label"], m, pth)
+            storage.MOVING = True
+            try:
+                for kind in ("cover", "speech", "song"):
+                    status, got = run(owner, "DELETE", routes[kind])
+                    assert status == 400 and "being moved" in got["error"], (kind, status, got)
+            finally:
+                storage.MOVING = False
+            da_api.ACTIVE[ids["project"]] = {"job": SimpleNamespace(finished=False)}
+            try:
+                status, got = run(owner, "DELETE", routes["project"])
+                assert status == 400 and "busy" in got["error"], (status, got)
+            finally:
+                da_api.ACTIVE.pop(ids["project"], None)
+            assert _trash_snap(app) == before and trash.items() == [] and not remote_api.NOTICES, "a refused delete changed something"
+            assert run(owner, "DELETE", "/api/library/covers/ffffffffff")[0] == 404 and run(owner, "DELETE", "/api/themes/no-such-theme")[0] == 404
+            # ---- the five kinds, deleted from afar
+            for kind, pth in routes.items():
+                status, got = run(owner, "DELETE", pth)
+                assert status == 200 and got.get("ok"), (kind, status, got)
+            held = trash.items()
+            assert sorted(i["kind"] for i in held) == ["cover", "project", "song", "speech", "theme"] and all(i["state"] == "held" for i in held), held
+            assert all(i["who"] == {"label": "Test Owner", "device": "Test phone"} for i in held)
+            assert {i["kind"]: i["label"] for i in held}["song"] == "A test song 1" and {i["kind"]: i["label"] for i in held}["cover"] == "Cover 1"
+            assert ids["cover"] not in [i["id"] for i in H.finished()] and ids["cover"] not in (path("output_dir") / "history.jsonl").read_text(encoding="utf-8")
+            assert ids["speech"] not in [x["id"] for x in speak._finished()] and ids["song"] not in library._song_metas()
+            assert sorted(c["id"] for c in library.covers()) == sorted(i for i in order if i != ids["cover"])
+            for gone in (lambda: themes.find(ids["theme"]), lambda: P.Project.load(ids["project"])):
+                try:
+                    gone()
+                    raise AssertionError("still listed after its delete")
+                except (LookupError, ModelError):
+                    pass
+            now = _trash_snap(app)
+            links = json.loads(now["cache/youtube_songs.json"])
+            assert links == {"someone-elses": "cd" * 8}, links
+            assert not [k for k in now if k.startswith(_TRASH_REMADE)], "working files of a deleted thing were kept"
+            everything = list(now.values())
+            lost = [k for k, v in before.items() if not k.startswith(_TRASH_REMADE) and k not in _TRASH_RECORDS and v not in everything]
+            assert not lost, f"deleted from afar and gone for good: {lost}"
+            said = [n["what"] for n in remote_api.NOTICES]
+            assert len(said) == 5 and all("trash" in w and "Restore" in w for w in said) and all(n["who"] == "Test Owner" for n in remote_api.NOTICES), said
+            assert any("the cover “Cover 1”" in w for w in said) and any("the training project" in w and ids["project"] in w for w in said), said
+            assert len(marks) >= 5, "a delete from afar ran without the mark"
+            # ---- the trash from afar: read it, restore one at a time; never empty it, never all at once
+            marks.clear()
+            status, got = run(owner, "GET", "/api/trash")
+            dump = json.dumps(got)
+            assert status == 200 and len(got["items"]) == 5 and got["size"] > 0 and str(t) not in dump and str(t).replace("\\", "\\\\") not in dump, got
+            assert all(set(i) == {"id", "kind", "label", "at", "who", "state", "files", "size"} for i in got["items"]), got["items"][0]
+            status, err = run(owner, "POST", "/api/trash/empty", {})
+            assert status == 403 and "the PC" in err["error"] and len(trash.items()) == 5
+            status, err = run(owner, "POST", "/api/trash/restore", {"all": True})
+            assert status == 403 and "at the PC" in err["error"] and len(trash.items()) == 5, (status, err)
+            for bad in ({}, {"id": "../x"}, {"id": 7}, {"id": "0" * 12}):
+                assert run(owner, "POST", "/api/trash/restore", bad)[0] == 404 and len(trash.items()) == 5, bad
+            in_the_way = path("themes_dir") / ids["theme"]   # a place that was taken meanwhile: said plainly, nothing changed
+            in_the_way.mkdir()
+            status, err = run(owner, "POST", "/api/trash/restore", {"id": {i["kind"]: i["id"] for i in held}["theme"]})
+            assert status == 409 and ids["theme"] in err["error"] and len(trash.items()) == 5, (status, err)
+            in_the_way.rmdir()
+            # a second song's stems alone: working files, removed as at the PC; the song stays and nothing goes to the trash
+            two = _trash_plant("2")
+            status, got = run(owner, "DELETE", f"/api/library/songs/{two['song']}?stems_only=1")
+            assert status == 200 and not (path("cache_dir") / "stems" / two["song"]).exists() and (path("uploads_dir") / f"{two['song']}.wav").exists()
+            assert len(trash.items()) == 5 and (path("cache_dir") / "keys" / f"{two['song']}.json").exists()
+            remote_api.NOTICES.clear()
+            marks.clear()
+            by_kind = {i["kind"]: i["id"] for i in held}
+            for kind in ("project", "theme", "song", "speech", "cover"):
+                status, got = run(owner, "POST", "/api/trash/restore", {"id": by_kind[kind]})
+                assert status == 200 and len(got["restored"]) == 1, (kind, status, got)
+            assert trash.items() == [] and marks == [], f"restoring ran under the delete mark: {marks}"
+            assert len(remote_api.NOTICES) == 5 and all("Restore" in n["what"] for n in remote_api.NOTICES), list(remote_api.NOTICES)
+            after = _trash_snap(app)
+            keep = lambda snap: {k: v for k, v in snap.items() if not k.startswith(_TRASH_REMADE) and k not in _TRASH_RECORDS
+                                 and not k.startswith(("uploads/02", "output/t02", "output/speech/", "cache/converted/t02", "cache/converted/edits/", "themes/smoke-noir-2", "cache/training/agent-smoke-2"))}
+            assert keep(after) == keep(before), sorted(set(keep(after)) ^ set(keep(before)))
+            mine = {k: v for k, v in before.items() if k.startswith(("output/speech/", "cache/converted/edits/"))}
+            assert len(mine) >= 3 and all(after.get(k) == v for k, v in mine.items()), "the speech's files or the cover's edit list didn't come back as they were"
+            assert [i["id"] for i in H.finished() if i["id"] in order] == order, "the cover's line came back out of place"
+            line = next(i for i in H.finished() if i["id"] == ids["cover"])
+            assert Path(line["output"]).is_file() and Path(line["converted_vocal"]).is_file() and line["title"] == "Cover 1"
+            assert json.loads(after["cache/youtube_songs.json"])["vid1"] == ids["song"] and ids["song"] in library._song_metas()
+            assert ids["speech"] in [x["id"] for x in speak._finished()] and themes.find(ids["theme"])[0].is_dir() and P.Project.load(ids["project"]).name == ids["project"]
+            # ---- at the PC: Restore all and emptying
+            trash.mark(owner, "a check")
+            try:
+                H.bin_cover(two["cover"])
+                speak.delete_speech(two["speech"])
+                themes.delete(two["theme"])
+            finally:
+                trash.clear()
+            r = server._Replay("/api/trash/restore", {"all": True})
+            assert trash_api.handle(r, "POST", "/api/trash/restore") and r.status == 200 and len(r.out["restored"]) == 3 and r.out["failed"] == [] and r.out["items"] == [], r.out
+            trash.mark(owner, "a check")
+            try:
+                themes.delete(two["theme"])
+            finally:
+                trash.clear()
+            r = server._Replay("/api/trash/empty", {})
+            assert trash_api.handle(r, "POST", "/api/trash/empty") and r.status == 200 and len(r.out["removed"]) == 1 and r.out["freed"] > 0 and trash.items() == []
+            assert not (path("themes_dir") / two["theme"]).exists()
+            r = server._Replay("/api/trash", {})
+            assert trash_api.handle(r, "GET", "/api/trash") and r.out == {"items": [], "size": 0}
+            # ---- under the mark, a delete for good refuses at its own first line ...
+            item = next(i for i in H.finished() if i["id"] == ids["cover"])
+            proj = P.Project.load(ids["project"])
+            td = path("themes_dir") / ids["theme"]
+            for_good = {"cover": (sh_api._rm_cover, (item,)), "speech": (speak._rm_speech, (ids["speech"],)), "song": (songs._rm_song, (ids["song"],)),
+                        "stems": (songs._rm_song, (ids["song"], True)), "theme": (themes._drop, (td,)), "project": (proj._rm, ()), "emptying": (trash.empty, ())}
+            for name, (fn, _) in for_good.items():
+                assert first_line(fn).startswith(("trash.never_afar(", "never_afar(")), f"{name}: its delete for good doesn't start with the from-afar refusal ({first_line(fn)})"
+            snap = _trash_snap(app)
+            trash.mark(owner, "a check")
+            try:
+                for name, (fn, args) in for_good.items():
+                    try:
+                        fn(*args)
+                        raise AssertionError(f"{name}: deleted for good under the from-afar mark")
+                    except trash.AfarRefused:
+                        pass
+                assert _trash_snap(app) == snap
+                # ---- ... and the audit hook refuses what slips past: remove, rmdir, rmtree, a rename onto a file, in every library folder
+                out, up, cache, vd = path("output_dir"), path("uploads_dir"), path("cache_dir"), path("voices_dir")
+                (vd / "zz").mkdir(parents=True, exist_ok=True)
+                (vd / "zz" / "meta.json").write_text("{}", encoding="utf-8")
+                (up / "empty-dir").mkdir()
+                (out / "spare.bin").write_bytes(b"spare")
+                (t / "elsewhere").mkdir()
+                (t / "elsewhere" / "e.bin").write_bytes(b"e")
+                snap = _trash_snap(t)
+                a_file = out / f"t01.mp3"
+                tries = {
+                    "os.remove (covers)": lambda: os.remove(a_file), "Path.unlink (songs)": lambda: (up / f"{ids['song']}.wav").unlink(),
+                    "os.rmdir (songs)": lambda: os.rmdir(up / "empty-dir"), "shutil.rmtree (themes)": lambda: shutil.rmtree(td),
+                    "shutil.rmtree, errors ignored (a project)": lambda: shutil.rmtree(proj.dir, ignore_errors=True),
+                    "os.replace onto a file (covers)": lambda: os.replace(out / "spare.bin", a_file),
+                    "os.rename onto a file (songs)": lambda: os.rename(out / "spare.bin", up / f"{ids['song']}.json"),
+                    "remove (a voice)": lambda: os.remove(vd / "zz" / "meta.json"), "rmtree (a voice)": lambda: shutil.rmtree(vd / "zz"),
+                    "remove (a project's file)": lambda: os.remove(proj.dir / "project.json"),
+                    "os.replace onto a project's file": lambda: os.replace(out / "spare.bin", proj.dir / "project.json"),
+                    "a rename out of the library": lambda: os.rename(a_file, t / "elsewhere" / "gone.mp3"),
+                    "a folder renamed out of the library": lambda: os.rename(td, t / "elsewhere" / "theme"),
+                    "remove (the history)": lambda: os.remove(out / "history.jsonl"),
+                    "storage.remove_files": lambda: storage.remove_files([a_file], [out]),
+                    "storage.remove_files, a folder": lambda: storage.remove_files([], [path("themes_dir")], dirs=[td]),
+                    "a bytes path": lambda: os.remove(os.fsencode(a_file)),
+                    "another spelling": lambda: os.remove(str(a_file).upper() if os.name == "nt" else a_file),
+                }
+                for name, fn in tries.items():
+                    try:
+                        fn()
+                        raise AssertionError(f"{name}: went through under the from-afar mark")
+                    except trash.AfarRefused:
+                        pass
+                assert _trash_snap(t) == snap, "something changed under the mark"
+                # what the mark leaves alone: a rename to a free place, files outside the library, another thread
+                os.rename(out / "spare.bin", out / "spare2.bin")
+                os.remove(t / "elsewhere" / "e.bin")
+                done = []
+                th = threading.Thread(target=lambda: (os.remove(out / "spare2.bin"), done.append(trash.marked())))
+                th.start()
+                th.join(30)
+                assert done == [None] and not (out / "spare2.bin").exists(), "the mark reached another thread"
+                # working files a delete names itself, and nothing wider
+                st = cache / "stems" / "feedfacefeedface"
+                st.mkdir(parents=True)
+                (st / "v.flac").write_bytes(b"v")
+                (cache / "stems" / "other").mkdir()
+                for bad in (cache, cache / "training" / ids["project"], cache / "training", cache / ".trash" / "x", cache / "stems" / ".." / "training",
+                            cache / "stems" / ".TRASH" / "y", out / "t01.mp3", up, t / "elsewhere"):
+                    try:
+                        trash.allow(bad)
+                        raise AssertionError(f"allowed {bad}")
+                    except trash.AfarRefused:
+                        pass
+                trash.allow(st)
+                shutil.rmtree(st)
+                try:
+                    os.rmdir(cache / "stems" / "other")
+                    raise AssertionError("a neighbour of an allowed path went")
+                except trash.AfarRefused:
+                    pass
+            finally:
+                trash.clear()
+            # without the mark every one of them works, here and on any thread (the hook's first line)
+            os.rmdir(up / "empty-dir")
+            os.rmdir(cache / "stems" / "other")
+            (out / "spare.bin").write_bytes(b"1")
+            (out / "spare3.bin").write_bytes(b"2")
+            os.replace(out / "spare.bin", out / "spare3.bin")
+            os.remove(out / "spare3.bin")
+            shutil.rmtree(vd / "zz")
+            # ---- the mark is one request on one thread, whatever happens in it
+            real = server.Handler.do_DELETE
+            seen = []
+
+            def boom(self):
+                seen.append(trash.marked())
+                raise RuntimeError("a route that blew up")
+            server.Handler.do_DELETE = boom
+            try:
+                ask = _RemoteAsk(owner, "DELETE", routes["cover"], b"", pc_headers)
+                try:
+                    server.RemoteHandler(ask).run()
+                    raise AssertionError("the route's error was swallowed")
+                except RuntimeError:
+                    pass
+                assert seen and seen[0] and seen[0]["label"] == "Test Owner" and trash.marked() is None, "the mark stayed after a request that raised"
+                seen.clear()
+            finally:
+                server.Handler.do_DELETE = real
+            h = server.RemoteHandler(_RemoteAsk(owner, "DELETE", routes["cover"], b"", pc_headers))
+            assert h._gate("DELETE") is False and trash.marked() is None, "the gate alone let a delete in without the mark"
+            # ---- a tray's roll-off under work asked from afar: to the trash (at the PC it is for good, as before)
+            from undercover.core import tray
+            trash.empty(None)
+            for i in range(tray.TRAY_SIZE + 2):
+                jobs.RUNNING.job = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"})
+                try:
+                    H.record(_fake_cover(100 + i, "r"))
+                    _fake_speech(50 + i, speak, "r")
+                finally:
+                    jobs.RUNNING.job = None
+            rolled = trash.items()
+            assert rolled and {i["kind"] for i in rolled} == {"cover", "speech"} and all(i["state"] == "held" and i["who"]["label"] == "Test Owner" for i in rolled), rolled
+            n_c, n_s = len(H.finished()), len(speak._finished())
+            for i in rolled:
+                trash.restore(i["id"])
+            assert len(H.finished()) == n_c + sum(i["kind"] == "cover" for i in rolled) and len(speak._finished()) == n_s + sum(i["kind"] == "speech" for i in rolled)
+            assert jobs.running_afar() is None and jobs.afar_of_request() is None
+            jobs.ORIGIN.h = SimpleNamespace(afar=dict(owner), remote=False, device=None)
+            try:
+                assert jobs.afar_of_request() == {"label": "Test Owner", "device": "Test phone"} and jobs.Job("cover").afar == {"label": "Test Owner", "device": "Test phone"}
+            finally:
+                jobs.ORIGIN.h = None
+            assert jobs.Job("cover").afar is None
+            # a job run inside another's thread (a training's steps) hands the thread back as it found it
+            outer, seen_in = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"}, kind="train"), []
+            inner = jobs.Job("smoke-inner")
+            jobs.RUNNING.job = outer
+            try:
+                jobs.run_job(inner, lambda j: seen_in.append(jobs.RUNNING.job))
+                assert seen_in == [inner] and jobs.RUNNING.job is outer, "a nested job wiped the outer job's place"
+            finally:
+                jobs.RUNNING.job = None
+            # restore takes its kind's lock before the trash's, as that kind's delete does: no two threads can hold one each
+            assert trash.KINDS["cover"]["lock"] is H.LOCK and trash.KINDS["speech"]["lock"] is speak.LOCK
+            trash.mark(owner, "a check")
+            try:
+                H.bin_cover(ids["cover"])
+            finally:
+                trash.clear()
+            cid, got_lock, done = trash.items()[0]["id"], threading.Event(), []
+            with H.LOCK:   # (as a cover finishing would hold it)
+                th = threading.Thread(target=lambda: (got_lock.set(), done.append(trash.restore(cid)["whole"])))
+                th.start()
+                got_lock.wait(10)
+                th.join(0.5)
+                assert th.is_alive() and not done and len(trash.items()) == 1, "restore went ahead without the cover's own lock"
+                assert trash._LOCK.acquire(timeout=5), "restore waits for the cover's lock while holding the trash's: a cover finishing now would never get it"
+                trash._LOCK.release()
+            th.join(30)
+            assert done == [True] and trash.items() == []
+            jobs.RUNNING.job = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"})   # what such a job starts carries it on
+            try:
+                assert jobs.Job("cover").afar == {"label": "Test Owner", "device": "Test phone"}
+            finally:
+                jobs.RUNNING.job = None
+        finally:
+            trash.mark = real_mark
+            trash.clear()
+            jobs.RUNNING.job = None
+            storage.MOVING = False
+
+
+@check("the trash is left alone by everything that cleans or walks the library: Clean up, Make smaller's list, both trays' roll-off, the "
+       "startup's look at the trash and at moved folders, the listings; the vault neither copies it nor restores into it. Its files are the "
+       "same bytes after all of them, and every kind then comes back")
+def u_trash_walkers():
+    from undercover.app import trash_api
+    from undercover.core import relocate, themes, trash, tray, vault
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    from undercover.doubleagent import project as P
+    from undercover.frontman import history as H, songs
+    from undercover.safehouse import library, smaller
+    from undercover.speakeasy import speak
+    with isolated_data() as t:
+        app = t / "app"
+        try:
+            ids = _trash_plant("1")
+            trash.mark(_TRASH_OWNER, "a check")
+            try:
+                H.bin_cover(ids["cover"])
+                speak.delete_speech(ids["speech"])
+                songs.remove_song(ids["song"])
+                themes.delete(ids["theme"])
+                P.Project.load(ids["project"]).delete()
+            finally:
+                trash.clear()
+            in_trash = lambda: {k: v for k, v in _trash_snap(app).items() if "/.trash/" in k}
+            held = in_trash()
+            assert len(trash.items()) == 5 and len(held) >= 5 + 11, sorted(held)
+            assert {k.split("/")[0] for k in held} == {"output", "uploads", "themes", "cache"}
+            # the listings don't show what is in the trash
+            assert not library.covers() and not library.songs() and not [x for x in speak.list_speech() if x["id"] == ids["speech"]]
+            assert not [p for p in P.list_projects() if p.get("name") == ids["project"]] and ids["theme"] not in json.dumps(themes.listing())
+            # Clean up: every group, ticked
+            _trash_plant("2")
+            groups = library._cleanup_groups()
+            named = json.dumps({k: [str(x) for x in v.get("paths", [])] for k, v in groups.items()})
+            assert ".trash" not in named, "Clean up lists the trash"
+            library.clean_up(set(groups))
+            assert in_trash() == held, "Clean up changed the trash"
+            # Make smaller's list
+            rows = smaller.overview()
+            assert ".trash" not in json.dumps(rows, default=str) and in_trash() == held
+            # both trays roll off, at the PC
+            for i in range(tray.TRAY_SIZE + 3):
+                H.record(_fake_cover(200 + i, "w"))
+                _fake_speech(60 + i, speak, "w")
+            assert in_trash() == held and len(trash.items()) == 5, "a roll-off at the PC reached the trash"
+            # the startup: the trash's own look, and the moved-folder rewrite (a dry run of the real move, then another folder's for real)
+            trash_api.setup()
+            assert in_trash() == held and len(trash.items()) == 5
+            relocate.rewrite(str(app), str(t / "moved"), dry_run=True)
+            relocate.rewrite(str(t / "was-here-once"), str(t / "is-here-now"))
+            assert in_trash() == held
+            # the vault: nothing of the trash goes in, nothing comes out into it
+            keys = [k for _, k, _ in vault.items("everything")]
+            assert keys and not [k for k in keys if ".trash" in k.lower()], [k for k in keys if ".trash" in k.lower()][:3]
+            for key in ("covers/.trash/0123456789ab/x.mp3", "songs/.TRASH/a/b.wav", "settings/themes/.trash/a/theme.css", "training/.trash/x/project.json",
+                        "covers/.trash./x.mp3", "covers/speech/.trash /x.wav", "voices/zz/.Trash/model.pth"):
+                try:
+                    vault.target_of(key)
+                    raise AssertionError(f"the vault would restore to {key}")
+                except ModelError:
+                    pass
+            assert vault.target_of("covers/trash/x.mp3") == path("output_dir") / "trash" / "x.mp3"   # (a folder of the user's called trash is theirs)
+            assert in_trash() == held, "something walked into the trash"
+            # and all of it comes back
+            for i in trash.items():
+                trash.restore(i["id"])
+            assert trash.items() == [] and not in_trash()
+            assert ids["cover"] in [c["id"] for c in library.covers()] and ids["song"] in library._song_metas() and themes.find(ids["theme"])[0].is_dir()
+            assert ids["speech"] in [x["id"] for x in speak.list_speech()] and P.Project.load(ids["project"]).name == ids["project"]
+        finally:
+            trash.clear()
+
+
+@check("the trash on the page (web/trash.js, Storage's Trash row): Restore is offered from afar; deleting for good, emptying and Restore all "
+       "are the PC's and ask twice; the server's words are escaped; Storage loads it")
+def u_trash_page():
+    web = ROOT / "undercover" / "web"
+    page, js, rooms = ((web / n).read_text(encoding="utf-8") for n in ("index.html", "trash.js", "rooms.js"))
+    assert 'id="tr-row"' in page and 'data-open="trash"' in page and 'id="tr-body"' in page and '<script src="/static/trash.js"></script>' in page
+    row = page[page.index('id="tr-row"') - 30:page.index('id="tr-body"')]
+    assert "data-pc" not in row, "the Trash row is hidden from afar: Restore is offered there"
+    assert "trashLoad()" in rooms and "const TRASH = {" in js
+    back = js[js.index("data-trash-back="):js.index("data-trash-rm=")]
+    assert "data-pc" not in back, "Restore is hidden from afar"
+    rm = js[js.index("data-trash-rm="):js.index("trash-all")]
+    assert "data-pc" in rm and 'class="row trash-all" data-pc' in js, "deleting for good or emptying is offered from afar"
+    assert "CONFIRM_MS" in js and js.count("TRASH.ask !== id") == 1 and "4000" in js, "emptying lost its second click"
+    assert "esc(x.label)" in js and "esc(x.why" in js and "esc(x.id)" in js and "${x.label}" not in js and "${x.why}" not in js
+    assert 'dataset.client === "phone"' in js, "a paired phone is offered a trash it can't read"
+    assert "setInterval" not in js, "the page empties or polls the trash by itself"
+
+
 @check("Remote on the PC, the gate (app/server.RemoteHandler, app/phone_api.ROUTES' fifth column): every route has a rule; what the PC keeps for itself is refused for the owner too (a folder or file from outside, a window on the PC, a program, a listener, phone pairing, the yt-dlp update, Link, Unlink, Remote on or off); deletes wait for the trash; with full rights off the owner has a phone's routes and Remote's own; anyone but the owner, a removed device and an unlisted route get nothing; the PC's address, Host, Origin or a cookie on a request change nothing, and the PC's own checks refuse if one is ever reached; no answer carries a cookie; the diagnostics file holds no Remote secret")
 def u_remote_gate():
     import re
@@ -21190,9 +21946,9 @@ def u_remote_gate():
                  ("GET", "/api/nothing-here"), ("PUT", "/api/status"), ("POST", "/api/status"), ("GET", "/api/remote/link")):
         assert rule_of(m, p) == "never", f"{m} {p} can be asked from afar ({rule_of(m, p)})"
     assert rule_of("POST", "/api/vault/run") == "owner" and rule_of("GET", "/api/vault") == "yes"
-    for m, p in samples:   # every delete the PC keeps from phones waits for the trash
+    for m, p in samples:   # every delete the PC keeps from phones goes to the trash (its own check), or stays the PC's
         if m == "DELETE" and phone_api.policy(m, p)[0] == "pc":
-            assert rule_of(m, p) == "trash", f"{m} {p}: a delete from afar with no trash ({rule_of(m, p)})"
+            assert rule_of(m, p) in ("bin", "trash"), f"{m} {p}: a delete from afar with no trash ({rule_of(m, p)})"
     owner = {"id": "aaaaaaaaaaaa", "name": "Test phone", "sub": "11111111-2222-3333-4444-555555555555", "label": "Test Owner", "owner": True, "full": True, "groups": []}
     plain = {**owner, "full": False}
     friend = {**owner, "id": "bbbbbbbbbbbb", "sub": "99999999-2222-3333-4444-555555555555", "label": "A friend", "owner": False, "full": False, "groups": ["make"]}
@@ -21208,7 +21964,7 @@ def u_remote_gate():
         remote.forget_cache()
         remote_api.NOTICES.clear()
         try:
-            counts = {"in": 0, "never": 0, "trash": 0, "rights": 0}
+            counts = {"in": 0, "never": 0, "trash": 0, "bin": 0, "rights": 0}   # ("bin": let in by run() alone, under its mark; never by the gate alone)
             for m, p in samples:
                 rule = rule_of(m, p)
                 # anyone but the owner: nothing, whatever their groups (sharing arrives later)
@@ -21381,7 +22137,13 @@ def a_remote():
             status, _, body = b.answer(b.request(m, p, b"{}" if m == "POST" else b""))
             assert status == 403 and "error" in json.loads(body), (m, p, status)
         status, _, body = b.answer(b.request("DELETE", "/api/library/covers/0123456789"))
-        assert status == 403 and "trash" in json.loads(body)["error"]
+        assert status == 404, (status, body)   # (a delete with a trash form is let in; there is no such cover)
+        status, _, body = b.answer(b.request("POST", "/api/library/cleanup", b"{}"))
+        assert status == 403 and "trash" in json.loads(body)["error"]   # (for good, with no trash form: the PC's)
+        status, _, body = b.get("/api/trash")
+        assert status == 200 and json.loads(body)["items"] == [], (status, body)
+        status, _, body = b.answer(b.request("POST", "/api/trash/empty", b"{}"))
+        assert status == 403 and api("/api/trash") == {"items": [], "size": 0}
         # said on the PC
         st = api("/api/remote")
         assert st["linked"] and st["people"][0]["label"] == "The Owner" and st["link"]["state"] == "connected" and len(st["link"]["sessions"]) == 1, st
@@ -21741,7 +22503,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2, u_drill_in,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_sites, u_remote_link, u_remote_gate, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

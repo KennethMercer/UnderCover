@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from ..core import fsutil, jobs, manifest, platform, tray
+from ..core import fsutil, jobs, manifest, platform, trash, tray
 from ..core.config import CONFIG, path
 from ..core.files import file_url
 from ..core.jobs import Cancelled
@@ -734,6 +734,12 @@ def roll_off(new_id: str) -> str | None:
         if lv is None:
             return None
         assert lv["id"] != new_id and not lv.get("kept"), "roll-off picked the new or a kept speech"
+        who = jobs.running_afar()
+        if who is not None:   # made room for by work asked from afar: to the trash, never for good (core/trash.py)
+            _bin_speech(lv["id"], who)
+            tray.log(f"roll-off (speech): {lv['id']} \"{lv.get('title')}\" went to the trash (the speech that took its "
+                     f"place was asked from afar); the tray holds the latest {tray.TRAY_SIZE}")
+            return lv["id"]
         d = speech_dir()
         files = [d / n for n in (lv.get("file"), lv.get("mp3"), f"{lv['id']}.json") if n]   # its JSON goes last
         dirs = [parts_dir(lv["job"])] if re.fullmatch(r"\w+", lv.get("job") or "") else []
@@ -748,6 +754,13 @@ def get_speech(sid: str) -> dict:
 
 
 def delete_speech(sid: str):
+    """Asked from afar it goes to the trash (core/trash.py); at the PC it is for good."""
+    return _bin_speech(sid) if trash.marked() is not None else _rm_speech(sid)
+
+
+def _rm_speech(sid: str):
+    """For good (the PC's)."""
+    trash.never_afar("Deleting a speech")
     with LOCK:
         f, m = _meta(sid)
         for name in (m.get("file"), m.get("mp3")):
@@ -756,6 +769,32 @@ def delete_speech(sid: str):
         f.unlink(missing_ok=True)
         if re.fullmatch(r"\w+", m.get("job") or ""):
             shutil.rmtree(parts_dir(m["job"]), ignore_errors=True)   # its sentences, kept for the page's player
+
+
+def _bin_speech(sid: str, who: dict | None = None):
+    """A speech deleted from afar: its audio and its description are moved to the trash. Its sentences in the working
+    folder are re-made when needed, so they are removed. who: for the tray's roll-off under a job asked from afar."""
+    with LOCK:
+        f, m = _meta(sid)
+        names = [n for n in (m.get("file"), m.get("mp3")) if isinstance(n, str) and n and Path(n).name == n]
+        trash.take("speech", m.get("title") or "a speech", [speech_dir() / n for n in names] + [f], {"id": sid}, who=who)
+        if re.fullmatch(r"\w+", m.get("job") or ""):
+            d = parts_dir(m["job"])
+            trash.allow(d)
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    sid = record.get("id")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{10}", sid):
+        raise ValueError("it has no speech id")
+    if (any(p["key"] != "output_dir" or p["dir"] or not re.fullmatch(r"speech/[^/]+", p["rel"]) for p in parts)
+            or f"speech/{sid}.json" not in [p["rel"] for p in parts]):
+        raise ValueError("its files aren't a speech's")
+    return {"id": sid}
+
+
+trash.KINDS["speech"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None, "lock": LOCK}
 
 
 def rename_speech(sid: str, name: str) -> dict:

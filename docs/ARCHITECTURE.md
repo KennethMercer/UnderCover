@@ -985,8 +985,10 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   request in memory and its gate reads one thing, the fifth column of `app/phone_api.ROUTES`. `yes`: the owner's
   devices, as a paired phone (audio files only, a phone's cap on work) unless full rights are on. `owner`: the owner
   with "full rights from afar" on, answered as the PC's own page would be, written to the Doctor's log and kept as a
-  notice when it changes something. `trash`: a delete, refused from afar until deletes go to a trash they can be
-  recovered from. `remote`: Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
+  notice when it changes something. `bin`: a delete that has a trash form (a cover, a speech, a song, a theme, a
+  training project): the owner's with full rights, moved to the trash instead of deleted (below). `trash`: a delete
+  with no trash form (a set-aside voice, Delete cadence, Clean up, Make smaller), refused from afar. `remote`:
+  Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
   folder or file from outside UnderCover (storage moves, the vault's folder and restore, importing a theme file),
   opening a window on the PC, Doctor fixes, the phone link and pairing, the yt-dlp update, and Link, Unlink, Remote
   on or off, or switching full rights back on. A route that isn't in the table is `never`. Until sharing is built,
@@ -994,6 +996,26 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   Remove ends what it was doing. Host, Origin, cookies and addresses are not read at all, and the checks for the PC's
   own page refuse if a remote request ever reaches one. Only a few response headers pass (never Set-Cookie: Remote
   has no cookies), and a job feed's keep-alive comments are dropped.
+- **The trash** (`core/trash.py`, `app/trash_api.py`, `web/trash.js`): nothing asked from afar is deleted for good.
+  A `bin` delete renames the thing into `<its folder>/.trash/<item id>/<the same relative path>` (uploads, output,
+  themes or the working folder: a rename inside one folder, so it takes no space and moves with the library), with
+  an `item.json` beside it: `{id, kind, label, at, who, state, parts: [{key, rel, dir}], record}`, paths as a folder
+  key and a relative path only. `core/storage.rename_into` is the only mover: `os.rename`, everything checked before
+  anything moves, never onto something that exists, all or nothing. Restore renames everything back where it was
+  (refused, with nothing changed, when something is in the way) and its kind puts its record back (a cover's history
+  line, a song's YouTube links). Each kind's module registers `{check, free, back}` in `trash.KINDS`.
+  **The from-afar mark:** `RemoteHandler.run()` marks its thread for a `bin` request and clears it in a `finally`.
+  Under the mark each kind's delete takes its trash form; the delete for good is a separate function whose first
+  line refuses (`trash.never_afar`); and an audit hook (`sys.addaudithook`, added at the first mark, first line: is
+  this thread marked?) refuses `os.remove`, `os.rmdir`, `shutil.rmtree` and a rename onto something that exists under
+  the library and working folders, except the re-made working files that delete named itself (`trash.allow`: stems,
+  a key, a speech's sentences; never a training project or a trash). `item.json` is read as outside input every
+  time: an item that doesn't check out is listed as unreadable and nothing acts on it. A take that was cut short is
+  settled at the next start without deleting anything. Emptying is by hand, at the PC only; nothing empties on a
+  timer. A tray's roll-off under a job that was asked from afar goes to the trash too (`jobs.running_afar`). The
+  vault neither copies a `.trash` nor restores into one. Routes: `GET /api/trash` (the PC; the owner from afar),
+  `POST /api/trash/restore` (`{id}`; `{all: true}` at the PC only), `POST /api/trash/empty` (the PC only). On the
+  page it is the Trash row of SafeHouse's Storage room.
 - **Routes** (`app/remote_api.py`): `GET /api/remote` (the card: on, linked, the host, people and devices, the
   connection, what was done from afar lately), `POST /api/remote {on}`, `/api/remote/link` (a link and its QR; the
   address's fragment carries the PC's name, public key, the code and the hash of its secret, and a browser never sends

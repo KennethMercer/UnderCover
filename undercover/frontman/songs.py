@@ -19,7 +19,7 @@ from pathlib import Path
 
 import soundfile as sf
 
-from ..core import fsutil, manifest, platform
+from ..core import fsutil, manifest, platform, trash
 from ..core.config import path
 from ..core.files import MAX_AUDIO_S
 from ..core.fsutil import retry
@@ -316,8 +316,73 @@ def song_meta(song_id: str) -> dict:
     return json.loads(meta.read_text(encoding="utf-8"))
 
 
+def _links() -> tuple[Path, dict]:
+    yt = path("cache_dir") / "youtube_songs.json"
+    try:
+        d = json.loads(yt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    return yt, d if isinstance(d, dict) else {}
+
+
+def _bin_song(sid: str, stems_only: bool):
+    """A song deleted from afar: the song file and its description are moved to the trash, with the YouTube links
+    that led to it. Its stems and its key are working files, re-made when needed, so they are removed."""
+    if not re.fullmatch(r"[0-9a-f]{16}", sid or ""):
+        raise LookupError("That song isn't there any more.")
+    stems, key = path("cache_dir") / "stems" / sid, path("cache_dir") / "keys" / f"{sid}.json"
+    yt, links = _links()
+    if not stems_only:
+        files = sorted(f for f in path("uploads_dir").glob(f"{sid}.*") if f.is_file())
+        if not files:
+            raise LookupError("That song isn't there any more.")
+        try:
+            meta = json.loads((path("uploads_dir") / f"{sid}.json").read_text(encoding="utf-8"))
+            title = meta.get("title") or meta.get("name")
+        except (OSError, ValueError, AttributeError):
+            title = None
+        trash.take("song", title if isinstance(title, str) and title else "a song", files,
+                   {"id": sid, "links": [k for k, v in links.items() if v == sid][:64]})
+    trash.allow(stems, key)
+    if stems.exists():
+        retry(lambda: shutil.rmtree(stems))
+    if stems_only:
+        return
+    key.unlink(missing_ok=True)
+    if sid in links.values():
+        yt.write_text(json.dumps({k: v for k, v in links.items() if v != sid}, indent=1), encoding="utf-8")
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    sid, links = record.get("id"), record.get("links")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{16}", sid):
+        raise ValueError("it has no song id")
+    if any(p["key"] != "uploads_dir" or p["dir"] or "/" in p["rel"] or not p["rel"].startswith(sid + ".") for p in parts):
+        raise ValueError("its files aren't a song's")
+    links = links if isinstance(links, list) else []
+    return {"id": sid, "links": [k for k in links if isinstance(k, str) and 0 < len(k) <= 600][:64]}
+
+
+def _trash_back(record: dict, places: list):
+    yt, links = _links()
+    new = {k: record["id"] for k in record["links"] if k not in links}   # (a link that leads to another song now stays its)
+    if new:
+        yt.parent.mkdir(parents=True, exist_ok=True)
+        yt.write_text(json.dumps({**links, **new}, indent=1), encoding="utf-8")
+
+
+trash.KINDS["song"] = {"check": _trash_check, "free": lambda record: None, "back": _trash_back}
+
+
 def remove_song(sid: str, stems_only: bool = False):
-    """Delete a song's stems (and unless stems_only, the song file, its key and its YouTube link)."""
+    """Delete a song's stems (and unless stems_only, the song file, its key and its YouTube link). Asked from afar
+    the song goes to the trash (core/trash.py); at the PC it is for good."""
+    return _bin_song(sid, stems_only) if trash.marked() is not None else _rm_song(sid, stems_only)
+
+
+def _rm_song(sid: str, stems_only: bool = False):
+    """For good (the PC's)."""
+    trash.never_afar("Deleting a song or its stems")
     retry(lambda: shutil.rmtree(path("cache_dir") / "stems" / sid) if (path("cache_dir") / "stems" / sid).exists() else None)
     if stems_only:
         return

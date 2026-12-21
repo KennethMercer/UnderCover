@@ -67,6 +67,8 @@ def items(size: str = "matters") -> list[tuple[str, str, Path]]:
     out = []
 
     def add(kind, root: Path, key: str, f: Path):
+        if ".trash" in (x.lower() for x in f.relative_to(root).parts):
+            return   # the trash (core/trash.py) is no part of the library: never copied, never restored into
         if f.is_file() and f.name not in SECRETS and not f.name.endswith((".part", ".tmp")):
             out.append((kind, f"{key}/{f.relative_to(root).as_posix()}", f))
 
@@ -112,6 +114,8 @@ def target_of(key: str) -> Path:
     parts = key.split("/")
     if any(x in ("", ".", "..") or ":" in x or "\\" in x for x in parts) or len(parts) < 2:
         raise ModelError(f"The vault holds a name UnderCover won't restore ({key[:80]}).")
+    if any(x.strip(" .").lower() == "trash" and x.lstrip().startswith(".") for x in parts):   # (".trash", however spelt)
+        raise ModelError(f"The vault holds a name UnderCover won't restore ({key[:80]}): the trash is never restored into.")
     top, _, rest = key.partition("/")
     roots = {"voices": path("voices_dir"), "songs": path("uploads_dir"), "covers": path("output_dir"),
              "training": path("cache_dir") / "training"}
