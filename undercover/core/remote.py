@@ -40,8 +40,10 @@ from urllib.parse import urlsplit
 
 from . import config, fsutil
 
-HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay",
-           "keys": {"uc-enrol-2026-12-20": "NcneXesYaUv-2FkFD8jNdr1pRBr_inhjHCi7imMpYcs"}}
+# The default host. keys: the relay's Ed25519 signing keys this app takes for it, by kid (the public x, base64url).
+# None yet: the relay's key is made when it is deployed, and until its public half is pinned here nothing signed for
+# the default host is accepted (no proof of who someone is, no site list), so nobody can be enrolled through it.
+HOME = {"name": "goundercover", "site": "https://goundercover.app", "relay": "https://goundercover.app/relay", "keys": {}}
 RETIRED = ("https://undercover.catcave.gg",)   # the default host's earlier address, before the site's own domain
 LINK_S = 600            # a Link code
 DEVICE_CODE_S = 600     # an Add a device code
@@ -194,6 +196,11 @@ def clean_profile(p) -> dict:
                 raise RemoteError("That host's site must be an address with nothing after the host.")
             raise RemoteError(f"That host's {field} address must be an https address.")
         out[field] = v
+        if field == "site" and (v == HOME["site"] or v in RETIRED):
+            # the default host, wherever the profile came from (the record, or a host handed in at Link): its relay
+            # address and its keys are the app's own, so a pin an update changes reaches every PC, and a stored copy
+            # can't keep an old key or name another relay for it. Only a host the owner chose keeps what was stored.
+            return json.loads(json.dumps(HOME))
     keys = p.get("keys")
     if not isinstance(keys, dict) or not 1 <= len(keys) <= 4:
         raise RemoteError("That host's profile has no signing keys.")
@@ -202,11 +209,6 @@ def clean_profile(p) -> dict:
         if not isinstance(kid, str) or not _KID.fullmatch(kid) or not isinstance(x, str) or len(x) != 43 or len(unb64u(x)) != 32:
             raise RemoteError("That host's profile has a signing key that can't be read.")
         out["keys"][kid] = x
-    if out["site"] == HOME["site"] or out["site"] in RETIRED:
-        # the default host, wherever the profile came from (the record, or a host handed in at Link): its relay
-        # address and its keys are the app's own, so a pin an update changes reaches every PC, and a stored copy can't
-        # keep an old key or name another relay for it. Only a host the owner chose keeps what was stored.
-        return json.loads(json.dumps(HOME))
     return out
 
 

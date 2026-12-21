@@ -20579,7 +20579,16 @@ def u_remote_store():
                 f.write_text(json.dumps({**data, "profile": stored}), encoding="utf-8")
                 assert remote.profile() == remote.HOME and remote.identity()["pcid"] == ident["pcid"], (site, remote.profile())
                 assert remote.clean_profile(stored) == remote.HOME, site
+                assert remote.clean_profile({"site": site}) == remote.HOME, "the default host needs nothing else said about it"
             assert remote.clean_profile(host) == host and "uc-old" not in remote.HOME["keys"], "a chosen host lost what was stored for it"
+            # the default host's keys are exactly the ones this version names: none until its relay's key is pinned,
+            # and then nothing is taken for it, whoever signed
+            assert remote.HOME["keys"] == {}, "the default host pins a key: this check names it, in the commit that pins it"
+            time.sleep(0.02)
+            f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"]}}), encoding="utf-8")
+            assert refused(remote.verify_assertion, _remote_proof(sign, ident["pcid"], dev[0], SUB), dev[0], status=403)
+            assert refused(remote.keep_sites, sign({"sites": ["https://goundercover.app"], "v": 1, "iat": int(time.time())}, typ="uc-sites"),
+                           remote.HOME["relay"], status=403)
             time.sleep(0.02)   # the default host's stored copy with other keys: the app's own keys and relay win (CI-111)
             f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"], "relay": "https://goundercover.app/old"}}), encoding="utf-8")
             assert remote.profile() == remote.HOME, remote.profile()
