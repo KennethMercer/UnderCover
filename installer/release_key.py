@@ -82,7 +82,8 @@ def new(folder: Path):
     f = folder / f"release-{d['id']}.uckey"
     with open(f, "x", encoding="utf-8") as out:   # (never over another key)
         json.dump(d, out, indent=1)
-    print(f"Wrote {f}. Keep a copy somewhere else.")
+    print(f"Wrote {f}. Keep a copy somewhere else. Make the spare the same way, with its own passphrase, and keep it "
+          "offline; pin both.")
     print(f'Pin it in undercover/core/update.py RELEASE_KEYS:  "{d["id"]}": "{d["public"]}",')
 
 

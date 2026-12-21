@@ -19371,6 +19371,14 @@ def u_updater():
         return False
     assert U.verify(data, sig, keys)["version"] == "9.9.9"
     assert refused(U.verify, data, sig, {"other": b64(other)}), "another key"
+    # two keys pinned (the main one and the spare, kept apart): a release signed by either verifies, whichever is
+    # listed first; a release signed by a key that a later release dropped doesn't
+    both = {"main": b64(other), "spare": b64(k)}
+    assert U.verify(data, sig, both)["version"] == "9.9.9"
+    assert U.verify(data, SR.sign(other, data), both)["version"] == "9.9.9"
+    assert U.verify(data, SR.sign(other, data), dict(reversed(both.items())))["version"] == "9.9.9"
+    assert refused(U.verify, data, SR.sign(other, data), {"spare": b64(k)}), "a dropped key"
+    assert refused(U.verify, data, SR.sign(Ed25519PrivateKey.generate(), data), both), "a third key"
     assert refused(U.verify, data, sig, {}), "no key pinned"
     assert refused(U.verify, data.replace(b"9.9.9", b"9.9.8", 1), sig, keys), "a changed byte"
     assert refused(U.verify, data, base64.b64encode(k.sign(data)), keys), "signed without the context line"
