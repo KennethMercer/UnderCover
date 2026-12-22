@@ -14571,6 +14571,8 @@ def u_landing_page():
     assert "loc.origin === SITE" in shell["store.js"] and 'import { SITE } from "./config.js"' in shell["store.js"], "the shell's origin check (CI-97)"
     other = [n for n, s in shell.items() if n != "config.js" and re.search(r"raydsuowrphalwtaiaog|trufuzbpuagdbhcnuqnr|sb_publishable_", s)]
     assert not other, f"the sign-in project is named outside config.js: {other}"
+    key = re.search(r'export const SUPABASE_KEY = "([^"]*)";', shell["config.js"])
+    assert key and re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]{20,64}", key.group(1)), "the sign-in key must be a publishable key, never a secret one"
     assert (web / "_redirects").read_text(encoding="utf-8").split() == ["/link", "/", "200"], "/link serves the shell"
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and "<style" not in html and not re.search(r"\sstyle=", html) and not re.search(r"\son[a-z]+=", html), \
         "inline script, style or handler"
