@@ -101,6 +101,9 @@ POLL_LINKING = (15.0, 10.0, 120.0, 30.0)  # while a Link code is out and nobody 
 #                                           counts at the relay, per address: about 27 for a code's ten minutes.
 HEADERS_IN = {"content-type": "Content-Type", "range": "Range", "if-none-match": "If-None-Match", "x-filename": "X-Filename", "x-name": "X-Name"}
 METHODS = ("GET", "POST", "DELETE")
+AGENT = "UnderCover"   # what this PC calls itself in every request to a relay (User-Agent). A relay's host may turn away
+#                        a client that gives a library's name or none, before the relay hears of it. No version: a relay
+#                        needs none.
 
 
 def frame(kind: int, stream: int, payload: bytes = b"") -> bytes:
@@ -115,7 +118,7 @@ def unregister(old: dict):
             return
         req = urllib.request.Request(old["profile"]["relay"] + "/unregister",
                                      data=json.dumps({"pcid": old["pcid"], "secret": old["secret"]}).encode("ascii"),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers={"Content-Type": "application/json", "User-Agent": AGENT}, method="POST")
         with tls.urlopen_direct(req, timeout=20) as r:
             r.read(1024)
     except (OSError, ValueError, KeyError, TypeError):
@@ -896,7 +899,7 @@ class Link:
             return
         self._sites = (prof["relay"], time.monotonic() + 3600.0)
         try:
-            req = urllib.request.Request(prof["relay"] + "/sites", headers={"Accept": "application/jose"})
+            req = urllib.request.Request(prof["relay"] + "/sites", headers={"Accept": "application/jose", "User-Agent": AGENT})
             with tls.urlopen_direct(req, timeout=10) as r:
                 raw = r.read(remote.MAX_JWS + 1)
             remote.keep_sites(raw.decode("ascii").strip(), prof["relay"])
@@ -915,7 +918,7 @@ class Link:
         for attempt in ("pass", "secret") if held else ("secret",):
             body = {"pcid": ident["pcid"], **({"pass": held} if attempt == "pass" else {"secret": ident["secret"]})}
             req = urllib.request.Request(prof["relay"] + "/ticket", data=json.dumps(body).encode("ascii"),
-                                         headers={"Content-Type": "application/json"}, method="POST")
+                                         headers={"Content-Type": "application/json", "User-Agent": AGENT}, method="POST")
             try:
                 with tls.urlopen_direct(req, timeout=20) as r:   # (never redirected: the body holds this PC's secret or pass)
                     got = json.loads(r.read(8192))
@@ -925,6 +928,10 @@ class Link:
                 except (ValueError, OSError):
                     why = {}
                 why = why if isinstance(why, dict) else {}
+                if e.code == 403 and not isinstance(why.get("error"), str):
+                    # not the relay's own no (it answers in JSON, with its word for it): something between this PC and
+                    # the relay turned the request away. The pass stays, and nobody is told this PC is unknown
+                    raise OSError("the request was turned away before the relay") from None
                 if e.code == 403 and attempt == "pass":   # the pass is out of date, or this PC was unlinked: ask with the secret
                     remote.set_relay_pass(None)
                     continue
@@ -960,7 +967,7 @@ class Link:
         self._ask_sites(prof)
         ticket = self._ticket(ident, prof)
         url = ("wss:" if prof["relay"].startswith("https://") else "ws:") + prof["relay"].split(":", 1)[1] + "/pc/" + ident["pcid"]
-        ws = wsclient.connect(url, protocols=["undercover.v1", "ticket." + ticket], context=tls.context())
+        ws = wsclient.connect(url, protocols=["undercover.v1", "ticket." + ticket], headers={"User-Agent": AGENT}, context=tls.context())
         self._ws = ws
         sender = threading.Thread(target=self._sender, args=(ws,), daemon=True, name="remote-out")
         try:
