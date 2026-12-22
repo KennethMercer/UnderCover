@@ -247,7 +247,7 @@ def _cover_again(h, item_id: str, body: dict, it=None, find=None, before=None):
     if "octave" in change and old.get("backing_octave") == old.get("octave"):
         opts["backing_octave"] = change["octave"]
     _start_cover(h, {"song": Path(it.get("song") or "").stem, "voice": opts.pop("voice", None) or it.get("voice"),
-                     "options": opts}, find, before)
+                     "options": opts}, **{k: v for k, v in (("find", find), ("before", before)) if v is not None})
 
 
 def _signed(v) -> str:

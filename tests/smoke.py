@@ -2235,7 +2235,8 @@ def u_decode_bound():
     # every other decode of a file it was given is bounded too: the waveform, the loudness, a dropped recording
     for fn in (remix.lufs, P.add_file):
         assert '"-t", str(MAX_AUDIO_S)' in inspect.getsource(fn), fn.__name__
-    assert '"-t", str(MAX_AUDIO_S + 1)' in inspect.getsource(songs._peaks) and files.MAX_AUDIO_S == 3 * 3600
+    src = inspect.getsource(songs._peaks)   # (its bound is MAX_AUDIO_S unless a caller asks for less: a guest's song)
+    assert '"-t", str(upto + 1)' in src and "upto: float = MAX_AUDIO_S" in src and files.MAX_AUDIO_S == 3 * 3600
     # a dropped or uploaded song whose header lies is judged by what's decoded (the bound made 30 s for the test), and
     # a file already taken before is never removed by a refusal
     import hashlib
