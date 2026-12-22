@@ -393,7 +393,8 @@ is counted by the hour before anything goes out, one of each at a time for a per
 ever fetched. A song is asked for by a YouTube video's id (a search result's, or read out of a YouTube link by
 `_video_id`); its name and length are asked of YouTube (`songs.video`), never taken from the request; a video longer
 than a guest's song, or with no length, is refused before the download, and the download and its decode are bounded to
-the same length (`songs.download(upto=)`); the Doctor's log has a line with who asked and which video. A check lists
+the same length (`songs.download(upto=)`); what was fetched is then read once more as a song a guest brings is
+(`songs.remade`), and only that is kept; the Doctor's log has a line with who asked and which video. A check lists
 the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).

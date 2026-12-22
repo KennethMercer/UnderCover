@@ -22642,6 +22642,8 @@ def u_guest_fetch():
 def _guest_fetch():
     import numpy as np
     import soundfile as sf
+    import hashlib
+    import inspect
     from urllib.parse import quote
     from undercover.app import guest_api, server
     from undercover.core import doctor, guest, jobs, remote, storage, youtube
@@ -22653,10 +22655,24 @@ def _guest_fetch():
     robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
     sam = {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
     real = (remote.SHARING, remote.current_marks, remote.touch, getattr(jobs.ORIGIN, "h", None), doctor.log, guest_api.disk, songs.search, songs._ydl,
-            songs._bounded, storage.start_writing)
+            songs._bounded, storage.start_writing, songs.remade)
     real_bounds, real_spent = dict(guest.BOUNDS), dict(guest._SPENT)
     remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
-    logged, room, searched, asked, fetched = [], [0], [], [], []
+    logged, room, searched, asked, fetched, remade = [], [0], [], [], [], []
+
+    def by_soundfile(src, dst, seconds):   # where there's no ffmpeg: its own writing of what was fetched, to the bound
+        data, sr = sf.read(str(src), always_2d=True)
+        data = data[: int(seconds * sr), :2]
+        if not len(data):
+            raise ValueError("nothing in it decodes")
+        sf.write(str(dst), data, sr, format="FLAC", subtype="PCM_24")
+        return len(data) / sr
+    read_once = real[10] if shutil.which("ffmpeg") else by_soundfile
+    def once(src, dst, seconds):   # (what the one read was given, and what it wrote)
+        got = read_once(src, dst, seconds)
+        remade.append((Path(src).name, seconds, Path(dst).read_bytes()))
+        return got
+    songs.remade = once
     doctor.log, guest_api.disk = logged.append, (lambda mark: room[0])
     guest._SPENT.clear()
     VID, LONG, LIVE, LIAR = "dQw4w9WgXcQ", "LLLLLLLLLLL", "VVVVVVVVVVV", "RRRRRRRRRRR"
@@ -22765,6 +22781,13 @@ def _guest_fetch():
         assert len(logged) == 1 and "Robin (a guest)" in logged[0] and f"video {VID}" in logged[0] and "evil" not in logged[0] and "<img" not in str(here()), logged
         stored = json.loads((up / f"{sng['id']}.json").read_text(encoding="utf-8"))
         assert stored["source_url"] == address and "evil" not in json.dumps(stored) and "elsewhere" not in json.dumps(stored), stored
+        # what was fetched is read once more as a brought song is (to a guest's song and a second), and only that is kept
+        kept_bytes = (up / f"{sng['id']}.flac").read_bytes()
+        assert len(remade) == 1 and remade[0][:2] == ("bounded.flac", 7) and kept_bytes == remade[0][2] and kept_bytes[:4] == b"fLaC", [r[:2] for r in remade]
+        assert sng["id"] == hashlib.sha256(kept_bytes).hexdigest()[:16] and not [p.name for p in path("cache_dir").rglob("kept.flac")]
+        src = inspect.getsource(guest_api._fetch)
+        assert src.index("songs.remade(") < src.index("songs.register_song(made") and "songs.download(r, kept," in src, "a fetched song is kept as it came"
+        assert "if not 0 < got <= seconds + 1:" in inspect.getsource(real[10]), "a length past what was asked for is taken for a song's"
         # a video that is here: held by the next person who asks, not fetched again (its name and length still asked of YouTube)
         got = fetch(dana, {"id": VID})
         assert got.status == 200 and got.json()["id"] == sng["id"] and len(fetched) == 1 and len(asked) == 2, (got.status, fetched)
@@ -22805,7 +22828,7 @@ def _guest_fetch():
         assert songs.download.__defaults__ == (None, None) and 'upto = MAX_SONG_S if upto is None else min(upto, MAX_SONG_S)' in Path(songs.__file__).read_text(encoding="utf-8") and 'under = "20 minutes" if upto == MAX_SONG_S' in Path(songs.__file__).read_text(encoding="utf-8")
     finally:
         (remote.SHARING, remote.current_marks, remote.touch, jobs.ORIGIN.h, doctor.log, guest_api.disk, songs.search, songs._ydl, songs._bounded,
-         storage.start_writing) = real
+         storage.start_writing, songs.remade) = real
         guest.BOUNDS.clear()
         guest.BOUNDS.update(real_bounds)
         guest._SPENT.clear()
@@ -23012,6 +23035,7 @@ def _guest_make():
         assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == [] and here() == files, (ask.status, decoded)
         src = inspect.getsource(real[13])
         assert src.index('"-format_whitelist", STRANGER_FORMATS') < src.index('"-i", str(src)') and "timeout=REMAKE_S" in src and '"-map_metadata", "-1"' in src
+        assert "if not 0 < got <= seconds + 1:" in src, "a length past what was asked for is taken for a song's"
         assert songs.STRANGER_FORMATS == "mp3,aac,wav,flac,ogg,mov,aiff,matroska,asf"   # (plain audio containers: no list, no manifest, no description of a stream)
         live = "no ffmpeg here: the list read from the source"
         if has_ff:
@@ -23029,6 +23053,20 @@ def _guest_make():
                 except ValueError:
                     assert not (work / "out.flac").exists()
             live = "this ffmpeg reads the list file as a list" if plain else "this ffmpeg doesn't read the list file at all"
+            # a written file whose header says more than was asked for holds no sound behind it (an empty FLAC reads as
+            # an absurd length): that is "not a song", never "too long"
+            from types import SimpleNamespace
+            real_info, songs.sf.info = songs.sf.info, (lambda p: SimpleNamespace(duration=2.09e14))
+            try:
+                real[13](work / "t.flac", work / "out.flac", 10)
+                raise AssertionError("a length past what was asked for was taken for a song's")
+            except ValueError as e:
+                assert str(e) == "nothing in it decodes", e
+            finally:
+                songs.sf.info = real_info
+                (work / "out.flac").unlink(missing_ok=True)
+            assert real[13](work / "t.flac", work / "out.flac", 10) > 0   # (and the same file, read honestly, is a song)
+            (work / "out.flac").unlink()
             # six channels at 96 kHz come out as stereo at an ordinary rate
             buf = io.BytesIO()
             sf.write(buf, (0.05 * np.sin(np.arange(96000)[:, None] * 0.01 * np.arange(1, 7))).astype("float32"), 96000, format="WAV", subtype="PCM_24")

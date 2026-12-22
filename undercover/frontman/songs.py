@@ -306,7 +306,7 @@ def remade(src: Path, dst: Path, seconds: float) -> float:
         got = float(sf.info(str(dst)).duration)
     except Exception:   # noqa: BLE001 - (whatever soundfile says of it: it isn't a song)
         got = 0.0
-    if not got > 0:
+    if not 0 < got <= seconds + 1:   # (nothing, or a length past what was asked for: a header with no sound behind it)
         raise ValueError("nothing in it decodes")
     return got
 

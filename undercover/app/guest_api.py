@@ -672,8 +672,17 @@ def _fetch(h, mark):
         guest.check("song_s", r.duration or None)   # (no length: a video that is live, or one YouTube won't measure)
         if storage.start_writing():   # (the owner is moving UnderCover's folders: nothing is written meanwhile)
             return h._error(BUSY, 409)
+        def kept(f, name, sha, extra):   # what was fetched is read once more as a song a guest brings is, and only that is kept
+            made = Path(f).with_name("kept.flac")
+            try:
+                songs.remade(Path(f), made, guest.bound("song_s") + 1)
+                return songs.register_song(made, name, None, extra)
+            except ValueError:
+                raise ModelError("Downloaded the song but couldn't read it as audio.") from None
+            finally:
+                made.unlink(missing_ok=True)
         try:
-            meta = songs.download(r, songs.register_song, upto=guest.bound("song_s"))
+            meta = songs.download(r, kept, upto=guest.bound("song_s"))
         finally:
             storage.done_writing()
         return h._json(songs.for_guest(meta, mark))
