@@ -32,7 +32,8 @@ function findScore(e, qs) {
 // thumb, the phone's box while it's closed), or the other device's half (data-pc on a phone, data-phone on the PC)
 function findHidden(el, room) {
   for (let n = el; n && n !== room; n = n.parentElement) if (n.hidden) return true;
-  return !!el.closest(document.body.dataset.client === "phone" ? "[data-pc]" : "[data-phone]");
+  const c = document.body.dataset.client;   // (from afar: neither the PC's controls nor a paired phone's)
+  return !!el.closest(c === "phone" ? "[data-pc]" : c === "remote" ? "[data-pc], [data-phone]" : "[data-phone]");
 }
 const findText = (el, sel) => [...el.querySelectorAll(sel)].map(s => s.textContent.trim()).filter(Boolean).join(" ");
 // the index, from the page as it is now (rows come and go), the add-ons from the room's own list, and the top bar's two
@@ -185,6 +186,7 @@ function findPlace() {
   // the phone's state says whether this version offers the link (an entry above); it's loaded when Settings opens, so from the other
   // two rooms it's asked for once here
   if (typeof PH === "object" && !PH.st && !FIND.askedPhone && typeof loadPhone === "function") { FIND.askedPhone = true; loadPhone().then(() => findRun()); }
+  if (typeof RM === "object" && !RM.st && !FIND.askedRemote && typeof loadRemote === "function") { FIND.askedRemote = true; loadRemote().then(() => findRun()); }
 }
 
 (function () {

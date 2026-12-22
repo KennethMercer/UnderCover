@@ -69,7 +69,7 @@
   <div class="workbar" id="workbar" hidden role="status" aria-live="polite">
     <span class="who" id="wb-who"></span>
     <div class="wb-main" id="wb-main" tabindex="0" role="link" aria-label="Open DoubleAgent"><span id="wb-text"></span><div class="bar" id="wb-bar" hidden><i></i></div></div>
-    <div class="wb-btns"><button class="linkbtn" id="wb-more" type="button" hidden></button><button class="btn" id="wb-pause" type="button">Pause</button><button class="btn primary" id="wb-resume" type="button" hidden>Resume</button><button class="linkbtn" id="wb-forget" type="button" hidden title="Forget the paused work instead of resuming it">Dismiss</button><button class="linkbtn" id="wb-open" type="button" title="Open SafeHouse's Running room">Running</button></div>
+    <div class="wb-btns"><button class="linkbtn" id="wb-up-notes" type="button" hidden>What's new</button><button class="btn primary" id="wb-up-go" type="button" hidden>Update</button><button class="linkbtn" id="wb-more" type="button" hidden></button><button class="btn" id="wb-pause" type="button">Pause</button><button class="btn primary" id="wb-resume" type="button" hidden>Resume</button><button class="linkbtn" id="wb-forget" type="button" hidden title="Forget the paused work instead of resuming it">Dismiss</button><button class="linkbtn" id="wb-open" type="button" title="Open SafeHouse's Running room">Running</button></div>
   </div>
 </div>
 
@@ -155,7 +155,7 @@
     <div id="os-running" hidden>
       <div class="plan">
         <div class="pstep" data-s="song"><span class="k">1 · Song</span><b></b><small></small><div class="bar"><i></i></div></div>
-        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><div class="bar"><i></i></div></div>
+        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><button class="linkbtn os-steps" type="button" hidden>Steps ›</button><div class="bar"><i></i></div></div>
         <div class="pstep" data-s="cover"><span class="k">3 · Cover</span><b></b><small></small><div class="bar"><i></i></div></div>
       </div>
       <p class="meta" id="os-foot"></p>
@@ -209,7 +209,7 @@
             <div class="seg" id="fm-duet-way" role="group" aria-labelledby="fm-duet-way-l">
               <button type="button" data-v="turns">Take turns</button>
               <button type="button" data-v="lines" hidden>Line by line</button>
-              <!-- "I'll choose" (Deep Cover: draw the split on the song) comes back with its editor, after 1.2 -->
+              <!-- "I'll choose" lives on a made cover: Shape it's bands (Deep Cover, shape.js shBands) -->
             </div>
             <p class="meta" id="fm-duet-note"></p>
             <div class="strip" id="fm-duet-strip" aria-hidden="true" hidden></div>
@@ -617,6 +617,8 @@
       <div class="fopen" id="smaller" hidden><div class="vt-body" id="sm-body"></div></div>
       <button class="frow" type="button" data-open="aside" aria-expanded="false" data-find="set aside, moved, missing voices, restore, put back"><b>Set aside</b><span class="what" id="as-what">voices UnderCover moved out of the way</span><span class="num" id="as-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
       <div class="fopen" id="aside" hidden><div class="vt-body" id="as-body"></div></div>
+      <button class="frow" id="tr-row" type="button" data-open="trash" aria-expanded="false" data-find="trash, bin, deleted, restore, bring back, undo delete, recover, remote, from afar"><b>Trash</b><span class="what" id="tr-what">what's deleted from afar waits here, never gone for good</span><span class="num" id="tr-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="trash" hidden><div class="vt-body" id="tr-body"></div></div>
     </section>
     <section class="panel grp" id="st-keep"><h3 class="grp-h">Keep it safe</h3>
       <button class="frow" type="button" data-open="vault" aria-expanded="false" data-find="backup, back up, vault, copy, safe, another drive, external drive, restore, files"><b>Vault</b><span class="what">a copy of what can't be downloaded again, on another drive</span><span class="num" id="vt-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
@@ -690,7 +692,10 @@
         <small id="lib-ytdlp-st"></small><span class="kv2" id="lib-ytdlp" data-deep></span>
         <label class="check" data-deep data-pc><input type="checkbox" id="lib-ytdlp-auto"><span>Update by itself when YouTube starts refusing videos</span></label></span>
         <button class="btn" id="lib-ytdlp-go" type="button" data-pc>Check for a fix</button></div>
-      <div class="sys" id="sys-about" data-find="version, about, update, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span></span>
+      <div class="sys" id="sys-about" data-find="version, about, update, updates, check for updates, new version, upgrade, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span>
+        <small id="sys-update" aria-live="polite" hidden></small>
+        <span class="row sys-up" id="sys-update-acts" data-pc></span>
+        <label class="check" data-pc><input type="checkbox" id="sys-update-auto"><span>Check for updates once a day. One small request to UnderCover's site or GitHub, with nothing about you in it; nothing installs until you press Update.</span></label></span>
         <button class="linkbtn" id="sys-logs" type="button" data-deep data-pc>Open logs</button></div>
     </div>
     <section class="rn-sec" id="sys-news" data-find="changes, changelog, release notes, updates, new">
@@ -773,6 +778,30 @@
         <div class="setting" data-deep id="set-away-private-row" data-find="tailscale, vpn, private, serve, tailnet"><span><b>Private: my phone runs Tailscale</b><small>Only devices signed in to your Tailscale reach UnderCover, and nothing is on the public internet. The phone needs the Tailscale app, signed in to the same account. Off: a public link that only your connected phones can use, with nothing to install.</small></span>
           <button class="switch" id="set-away-private" type="button" role="switch" aria-checked="false" aria-label="Private: my phone runs Tailscale"></button></div>
         <p class="meta phone-foot"><button class="linkbtn" id="phone-off" type="button">Turn off the phone link</button><span id="phone-all-wrap" hidden> · <button class="linkbtn" id="phone-all" type="button">Remove all phones</button></span><span data-deep> · <button class="linkbtn" id="away-forget" type="button">Forget this PC's Tailscale sign-in</button></span></p>
+      </div>
+      <!-- UnderCover Remote (app/remote_api.state): this PC from any browser, through the host's relay, sealed end to
+           end. Hidden until a release offers it (core/remote.OFFERED) -->
+      <div class="setting" id="set-remote-row" hidden data-pc data-find="remote, discord, anywhere, browser, away, outside, friends, share, relay, link"><span><b>UnderCover Remote</b><small id="set-remote-say">Use this PC from any browser, anywhere: log in with Discord. Sealed end to end, so the site in the middle carries it and can't read it.</small></span>
+        <button class="btn" id="remote-link" type="button">Link to Discord</button><button class="btn" id="remote-on" type="button" hidden>Turn on</button></div>
+      <div class="phone-box" id="remote-box" hidden data-pc data-find-with="set-remote-row">
+        <p class="meta" id="remote-status" hidden></p>
+        <div class="phone-pairing" id="remote-linking" hidden>
+          <div class="phone-qr" id="remote-qr"></div>
+          <p id="remote-how"></p>
+          <div class="row"><a class="btn" id="remote-open" target="_blank" rel="noopener noreferrer">Open it in this browser</a></div>
+          <p class="meta" id="remote-left"></p>
+        </div>
+        <p class="meta" id="remote-out" hidden><span id="remote-out-left"></span> · <button class="linkbtn" id="remote-again" type="button">Make a new one</button></p>
+        <div class="rn-list" id="remote-people"></div>
+        <div class="row" id="remote-add-row" hidden><button class="btn" id="remote-add" type="button">Add a device</button></div>
+        <div class="setting" id="remote-rights-row" hidden data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
+          <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
+        <div class="setting" id="remote-name-row" hidden data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>
+          <input type="text" id="remote-name" maxlength="40" autocomplete="off" aria-label="This PC's name"></div>
+        <div class="setting" id="remote-site-row" hidden data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
+          <select id="remote-site" class="select" aria-label="Where links lead"></select></div>
+        <div class="rn-list" id="remote-notices"></div>
+        <p class="meta phone-foot"><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
       </div>
       <div class="setting" data-phone data-find="away from home, away, remote, outside, mobile, android, iphone, tailscale, phone link, qr, pair, connect, link"><span><b>Your phone</b><small id="set-phone-me">This phone is connected. Phones are added and removed on the PC.</small></span></div>
     </div>
@@ -878,6 +907,22 @@
   <div class="glance" id="qd-glance"></div>
   <button class="btn" type="button" id="qd-open">Open in SafeHouse</button>
 </aside>
+<!-- drill into a running job (jobsheet.js): its steps, what the time is made of; Deep Cover: the engine and the log -->
+<div class="scrim" id="jd-scrim" hidden></div>
+<aside class="drawer jd" id="jd" hidden role="dialog" aria-modal="true" aria-labelledby="jd-h">
+  <span class="grab" aria-hidden="true"></span>
+  <div class="jd-head"><div data-jd id="jd-head"></div><button class="linkbtn" id="jd-close" type="button">Close</button></div>
+  <div class="jmix" data-jd id="jd-mix" aria-label="What the time left is made of"></div>
+  <ol class="jparts" data-jd id="jd-steps"></ol>
+  <div data-jd id="jd-acts"></div>
+  <section class="jd-deep" data-deep>
+    <h3><svg class="ico" aria-hidden="true"><use href="#g-deep"/></svg>Engine</h3>
+    <div data-jd id="jd-engine"></div>
+    <h3>Log</h3>
+    <pre class="jtail" data-jd id="jd-log" tabindex="0" aria-label="The job's log, newest first"></pre>
+    <div class="jd-acts"><button class="linkbtn" type="button" id="jd-copy">Copy the log</button></div>
+  </section>
+</aside>
 
 <script src="app.js"></script>
 <script src="jobs.js"></script>
@@ -886,12 +931,15 @@
 <script src="oneshot.js"></script>
 <script src="library.js"></script>
 <script src="rooms.js"></script>
+<script src="update.js"></script>
 <script src="findset.js"></script>
 <script src="vault.js"></script>
 <script src="smaller.js"></script>
 <script src="aside.js"></script>
+<script src="trash.js"></script>
 <script src="themes.js"></script>
 <script src="work.js"></script>
+<script src="jobsheet.js"></script>
 <script src="lowprofile.js"></script>
 <script src="firstrun.js"></script>
 <script src="doubleagent.js"></script>

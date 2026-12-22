@@ -5,7 +5,7 @@
 import * as noise from "../web/noise.js";
 import * as wire from "../web/wire.js";
 import * as S from "../web/session.js";
-import { cleanSaved } from "../web/store.js";
+import { cleanSaved, cleanPc } from "../web/store.js";
 import { staticPath } from "../web/host.js";
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -326,6 +326,15 @@ function savedSettings() {
   return "byte counts match the shim's";
 }
 
+// a PC's own name for itself: kept apart from the person's name for it, with no invisible format characters (CI-106)
+function pcNames() {
+  const base = { pcid: "a".repeat(32), key: new Uint8Array(32) };
+  const p = cleanPc({ ...base, pcName: "DESK\u202Egnp.exe\u200B\u2066x" + "y".repeat(60), label: "" });
+  eq([p.pcName, p.label], ["DESKgnp.exex" + "y".repeat(28), ""], "format characters dropped, 40 at most, no label from it");
+  eq(cleanPc({ ...base, pcName: 7 }).pcName, "", "not a string");
+  return "kept apart, cleaned";
+}
+
 // the frame's static files: its own version folder only, judged after the browser's own resolving (CI-104)
 function staticPaths() {
   const dir = "/v/0123456789abcdef/";
@@ -341,6 +350,7 @@ function staticPaths() {
 export const SHELL_CHECKS = [
   ["the frame's static files (web/host.js): its own version folder only, after resolving", staticPaths],
   ["a PC's saved settings (web/store.js): the shim's count, one too big left out alone", savedSettings],
+  ["a PC's own name for itself (web/store.js): apart from the person's, no format characters", pcNames],
   ["the session's frames, byte for byte (tests/session_frames.json)", sessionFrames],
   ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],
   ["the session: windows both ways", sessionWindows],

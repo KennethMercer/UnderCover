@@ -11,9 +11,9 @@ import * as door from "./door.js";
 import { Session } from "./session.js";
 import { SealedFrame, FrameError, pickFolder } from "./host.js";
 
-// Until the live test passes, the sign-in isn't offered on the public page; /link addresses (which only a PC with
-// Remote can make) and a browser that already knows a PC still work.
-const LIVE = false;
+// The sign-in is offered on the public page (false: only /link addresses, which only a PC with Remote can make, and a
+// browser that already knows a PC get past the landing page).
+const LIVE = true;
 const LINK_KEY = "uc-remote-link";
 const LINK_WAIT_MS = 30000;   // a just-linked PC that isn't on the relay yet is asked again after 30 s, then 60, then 90
 // the link the person chose Continue for, before a sign-in: only that carries a link out afterwards, never a plain
@@ -106,10 +106,11 @@ async function renderList() {
     const li = document.createElement("li");
     li.className = "pc";
     const name = document.createElement("b");
-    name.textContent = p.label || "UnderCover PC";
+    name.textContent = pcTitle(p);
     const meta = document.createElement("span");
     meta.className = "pc-meta";
-    meta.textContent = [p.owner ? "Yours" : p.person ? `Shared with you as ${p.person}` : "", p.seen ? `opened ${ago(p.seen)}` : ""].filter(Boolean).join(" · ");
+    meta.textContent = [p.owner ? "Yours" : p.person ? `Shared with you as ${p.person}` : "", !p.label && p.pcName ? "named by the PC" : "",
+                        p.seen ? `opened ${ago(p.seen)}` : ""].filter(Boolean).join(" · ");
     const open = document.createElement("button");
     open.className = "btn primary";
     open.textContent = "Open";
@@ -122,7 +123,7 @@ async function renderList() {
     rename.className = "btn";
     rename.textContent = "Rename here";
     rename.addEventListener("click", async () => {
-      const n = prompt("A name for this PC, on this browser only:", p.label || "");
+      const n = prompt("A name for this PC, on this browser only:", p.label || "");   // (never the PC's own words as a default)
       if (n !== null) { await store.savePc({ ...p, label: n.trim().slice(0, 60) }); renderList(); }
     });
     const forget = document.createElement("button");
@@ -155,6 +156,12 @@ function status(text, state = "busy") {
   say($("pc-state"), text);
   $("pc-bar").dataset.state = state;
   if (state === "ended") say($("pc-gone-why"), text);   // the panel under the bar says it in full
+}
+
+// A PC's name as the shell shows it: the person's own name for it, or the PC's name for itself, quoted as its words
+function pcTitle(p) {
+  const own = typeof p.pcName === "string" ? p.pcName.replace(/\p{Cf}/gu, "").slice(0, 40) : "";
+  return p.label || (own ? `“${own}”` : "UnderCover PC");
 }
 
 // Try again, in the bar and in the ended panel: offered together or not at all
@@ -201,7 +208,7 @@ async function connect(pcid, pcKey, { wait = false } = {}) {
 }
 
 async function openPc(p, ready = null) {
-  enterPc(p.label);
+  enterPc(pcTitle(p));
   ui.current = p;
   // A dark PC isn't asked again at once (CI-98): within its wait, Open and Try again say so instead of connecting.
   const w = ui.wait[p.pcid];
@@ -219,8 +226,8 @@ async function openPc(p, ready = null) {
     if (hello.enrol) {
       throw Object.assign(new Error("This PC doesn't know this browser any more. Ask the PC for a new link."), { kind: "refused" });
     }
-    await store.savePc({ ...p, label: p.label || hello.pc, person: hello.person, owner: hello.owner, seen: Date.now() });
-    say($("pc-name"), p.label || hello.pc || "UnderCover PC");
+    await store.savePc({ ...p, pcName: hello.pc, person: hello.person, owner: hello.owner, seen: Date.now() });
+    say($("pc-name"), pcTitle({ ...p, pcName: hello.pc }));
     status("Loading the page…");
     const vr = await fetch("/versions.json", { cache: "no-store", credentials: "omit" });
     const hash = pickFolder(vr.ok ? await vr.json() : null, hello.app);
@@ -281,7 +288,7 @@ async function finishLink(link) {
     sessionStorage.removeItem(LINK_KEY);
     let hello = got.hello;
     if (hello.enrol) hello = await got.s.enrol({ code: link.code, proof, name: deviceName() });
-    const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: hello.pc || "", person: hello.person, owner: hello.owner, seen: Date.now(),
+    const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: (had && had.label) || "", pcName: hello.pc, person: hello.person, owner: hello.owner, seen: Date.now(),
                                     registered: !!link.hash || !!(had && had.registered) });
     ui.current = null;
     const ready = { s: got.s, hello };
