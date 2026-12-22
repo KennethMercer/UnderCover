@@ -983,9 +983,9 @@ the browser's shell; sharing with friends comes next.
   keys), a PC's secret or its signed pass, then a one-minute ticket for the WebSocket. Logins, secrets and passes
   travel only in POST bodies. Unlinking a PC closes its connection at once. The sites whose pages may use the relay
   are one setting (`SITES` in `config.js`); `GET /relay/sites` publishes them signed with the relay's key (typ
-  `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point. Until the host sets `RELAY_OPEN`
-  to "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: a first deploy publishes its key's
-  list before anyone can connect.
+  `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point. With `RELAY_OPEN`
+  anything but "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: the first deploy published
+  its key's list before anyone could connect, and the relay opened after that.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
   account (as a visitor, or as the owner of a PC) or to one of two small ceilings (connections no PC has vouched for
   yet; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
