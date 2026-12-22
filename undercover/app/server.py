@@ -803,7 +803,9 @@ class Handler(BaseHTTPRequestHandler):
         if not fresh:
             self.wfile.write(body)
 
-    def _file(self, url_path: str, download: bool):
+    def _file(self, url_path: str, download: bool, may=None):
+        """A file under one of the app's own folders. may: a guest's rule (app/guest_api.may_file), asked of the real
+        path this request would open, resolved once here, and that same path is the one opened."""
         parts = url_path.split("/", 3)  # ['', 'files', root, rel]
         roots = _roots()
         if len(parts) < 4 or parts[2] not in roots:
@@ -813,6 +815,8 @@ class Handler(BaseHTTPRequestHandler):
         if root not in f.parents or not f.is_file():
             return self._error("That file no longer exists.", 404)
         if self.remote and f.suffix.lower() not in AUDIO_EXT:   # a phone plays and downloads audio, nothing else (phase 11)
+            return self._error("That file no longer exists.", 404)
+        if may is not None and not may(f):   # (not theirs: answered as a file that isn't there)
             return self._error("That file no longer exists.", 404)
         self._send_file(f, download)
 

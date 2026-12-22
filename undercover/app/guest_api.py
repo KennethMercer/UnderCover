@@ -324,6 +324,97 @@ def _cancel(h, mark, job_id):
     return h._json({"ok": True})
 
 
+# what a guest reads about the PC's voices and SpeakEasy's plans: a list of keys each, as everywhere here. Every voice
+# on the PC is open to guests (the owner's decision), by its name and what it is; never where it came from, the
+# owner's thumbs on it, its training, or what waits in the owner's queue for it
+VOICE_KEYS = ("name", "display", "version", "sr", "index", "f0", "installed", "trained", "demo", "likeness_word")
+SPEAK_VOICE_KEYS = ("name", "display", "trained", "demo", "likeness_word", "kind", "reader", "reader_label", "pitch", "target_hz",
+                    "target_low", "pitch_from")
+READER_KEYS = ("id", "label", "hz", "grade", "auto")
+PLAN_KEYS = ("voice", "mode", "reader", "auto", "reader_label", "reader_hz", "target_hz", "target_low", "pitch_from", "pitch",
+             "nudge", "speed", "pace", "has_cadence", "engine_name")
+ESTIMATE_KEYS = ("estimate", "audio_seconds", "sentences", "mode", "first_s", "first_why")
+KEY_KEYS = ("tonic", "mode", "name", "confidence")
+SORRY = "That didn't work on this PC. Try again in a while."
+
+
+def _ours(row: dict, keys: tuple, sentences: tuple = ()) -> dict:
+    """A row by its keys; a sentence of the engine's among them stays only when it names nothing of the PC's."""
+    return {k: row[k] for k in keys if k in row and not (k in sentences and row[k] is not None and _pcs(row[k]))}
+
+
+def voices() -> list:
+    """GET /api/voices (and the library's voices) for a guest: every voice on the PC, by VOICE_KEYS."""
+    from . import server
+    return _rows(server.voices_json(), VOICE_KEYS)
+
+
+def speak_voices() -> list:
+    return [{**_ours(v, SPEAK_VOICE_KEYS, ("pitch_from",)), "cadence": {"has": bool((v.get("cadence") or {}).get("has"))}}
+            for v in speak.voices()]
+
+
+def speak_plan(q: dict) -> dict:
+    from ..speakeasy import api as speakeasy_api
+    num = speakeasy_api._num
+    return _ours(speak.plan(q.get("voice", ""), q.get("reader", "auto"), num(q.get("speed"), 1.0), num(q.get("nudge"), 0.0),
+                            False if q.get("cadence") in ("0", "false") else None, q.get("pace")), PLAN_KEYS, ("pitch_from",))
+
+
+def speak_estimate(q: dict, own=None) -> dict:
+    """How long a speech would take. The text is held to a guest's length first: nothing is planned for more."""
+    from ..speakeasy import api as speakeasy_api
+    text = q.get("text") if isinstance(q.get("text"), str) else ""
+    guest.check("speech_chars", len(text.strip()), own)
+    return _ours(speakeasy_api._estimate({**q, "text": text}), ESTIMATE_KEYS, ("first_why",))
+
+
+def song_key(mark, song_id) -> dict:
+    """The key of a song they hold, read from the song's own file as its description names it."""
+    meta = songs.song_to_use(mark, song_id)
+    return _ours(pipeline.song_key(config.path("uploads_dir") / meta["file"]), KEY_KEYS)
+
+
+def _query(h) -> dict:
+    from urllib.parse import parse_qs, urlparse
+    return {k: v[0] for k, v in parse_qs(urlparse(h.path).query).items()}
+
+
+def _voices(h, mark):
+    return h._json(voices())
+
+
+def _config(h, mark):
+    return h._json(covers_config())
+
+
+def _history(h, mark):
+    return h._json(recent_covers(mark))
+
+
+def _song(h, mark, song_id, key):
+    return h._json(song_key(mark, song_id) if key else songs.song_for(mark, song_id))
+
+
+def _speak_read(h, mark, what):
+    if what == "voices":
+        return h._json(speak_voices())
+    if what == "readers":
+        return h._json(_rows(speak.readers(), READER_KEYS))
+    if what == "recent":
+        return h._json(recent_speech(mark))
+    return h._json(speak_plan(_query(h)) if what == "plan" else speak_estimate(_query(h)))
+
+
+def _library(h, mark, what):
+    return h._json({"summary": library_summary, "covers": library_covers, "speech": library_speech, "songs": library_songs}[what](mark)
+                   if what != "voices" else voices())
+
+
+def _files(h, mark, p):
+    return h._file(p, download="download" in _query(h), may=lambda f: may_file(mark, f))
+
+
 def _themes(h, mark, p):
     from . import themes_api
     return themes_api.handle(h, "GET", p)   # (the path this table matched, and no other reading of the request's)
@@ -337,6 +428,13 @@ ANSWERS = [
     ("GET", r"/api/jobs", _jobs),
     ("GET", rf"/api/jobs/(\w+)/events", _events),
     ("POST", rf"/api/jobs/(\w+)/cancel", _cancel),
+    ("GET", r"/api/voices", _voices),
+    ("GET", r"/api/config", _config),
+    ("GET", r"/api/history", _history),
+    ("GET", r"/api/songs/([0-9a-f]{16})(/key)?", _song),   # (a song's id as it is written; "search" is another route's)
+    ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)", _speak_read),
+    ("GET", r"/api/library/(summary|covers|speech|songs|voices)", _library),
+    ("GET", r"(/files/.+)", _files),
     ("GET", r"(/api/themes)", _themes),
     ("GET", rf"(/api/themes/{_ID}/(?:theme\.css|preview\.png|fonts/[^/]+))", _themes),
 ]
@@ -349,8 +447,16 @@ def answer(h, method: str, p: str):
     mark = h.guest
     if not jobs.is_mark(mark):   # (the gate's own rule, asked again where it is used)
         return h._error(NOT_A_GUESTS, 403)
+    from ..core.voices import ModelError
     for m, rx, fn in _ANSWERS:
         hit = rx.fullmatch(p) if m == method else None
         if hit:
-            return fn(h, mark, *hit.groups())
+            try:
+                return fn(h, mark, *hit.groups())
+            except guest.OverBound as e:   # (one of a guest's bounds: our own sentence, core/guest.OVER)
+                return h._error(str(e), 429)
+            except LookupError as e:   # not theirs, or not there: a sentence of ours, never a key or a path a fault names
+                return h._error(str(e) if type(e) is LookupError and not _pcs(str(e)) else "Not found", 404)
+            except (ModelError, speak.SpeakError) as e:   # the engine's own refusal, written for the owner: said only when
+                return h._error(SORRY if _pcs(str(e)) else str(e))   # it names nothing of the PC's
     return h._error(NOT_YET, 404)

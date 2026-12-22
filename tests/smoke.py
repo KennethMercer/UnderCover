@@ -22111,7 +22111,7 @@ def _guest_gate():
     apis = ("train_api", "safehouse_api", "frontman_api", "speakeasy_api", "doctor_api", "phone_api", "remote_api", "trash_api", "themes_api", "ear_api",
             "vault_api", "gamepause_api", "update_api")
     real_handles = {a: getattr(server, a).handle for a in apis}
-    real_own = {n: getattr(server.Handler, n) for n in ("_route_post", "_retry", "_file")}
+    real_own = {n: getattr(server.Handler, n) for n in ("_route_post", "_retry")}   # (_file is the guest's too, under their own rule: u_guest_reads)
     reached = []
     try:
         remote.touch = lambda dev_id: None
@@ -22166,7 +22166,7 @@ def _guest_gate():
                 assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS}, (m, p, ask.status)
             elif answered(m, p):
                 built.add(whats(m, p))
-                assert ask.status in (200, 304, 404) and (ask.status != 404 or ask.json().get("error") != guest_api.NOT_YET), (m, p, ask.status)
+                assert ask.status in (200, 304, 400, 404, 429) and (ask.status != 404 or ask.json().get("error") != guest_api.NOT_YET), (m, p, ask.status)
             else:
                 not_yet.add(whats(m, p))
                 assert ask.status == 404 and ask.json() == {"error": guest_api.NOT_YET}, (m, p, ask.status, bytes(ask.out)[:80])
@@ -22177,13 +22177,14 @@ def _guest_gate():
         for mm, rx, _ in guest_api._ANSWERS:
             assert any(m == mm and rx.fullmatch(p) for m, p in samples), f"a line of the guest's table that no sample asks: {mm} {rx.pattern}"
         assert built == {"the page (a token everywhere since 1.2.1)", "home-screen manifest and icons", "the page's scripts, styles, fonts", "status", "jobs",
-                         "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview"}, sorted(built)
+                         "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview",
+                         "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
+                         "speech page data", "the library"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
-        assert not_yet == {"playing and downloading results (audio files only for a phone)", "the voices", "Retry", "covers page data", "the covers made",
-                           "song search", "a song", "bring a song", "how long a cover would take", "make a cover", "a short preview of a cover",
+        assert not_yet == {"Retry", "song search", "bring a song", "how long a cover would take", "make a cover", "a short preview of a cover",
                            "fetch a song from a link", "make a cover again (the ear's fix)", "two octaves of a cover, for a quick blind pick", "prepare a song",
-                           "speech page data", "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
-                           "rename / keep speech", "the library", "download covers", "rename / keep"}, sorted(not_yet)
+                           "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
+                           "rename / keep speech", "download covers", "rename / keep"}, sorted(not_yet)
         for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
             src = inspect.getsource(getattr(server.Handler, n))
             at = src.index("guest_api.answer(self,")
@@ -22251,6 +22252,181 @@ def _guest_gate():
             setattr(server.Handler, n, f)
     assert remote.SHARING is False, "sharing is switched on in the code: that is its last part's, on MasterPlan's word"
     return f"{len(samples)} routes asked as a guest: {counts['all']} every guest's, {counts['make']} for those who make, {counts['no']} never; {len(built)} answered, {len(not_yet)} still to build"
+
+
+@check("sharing, the gate for a guest, what they read (app/guest_api.ANSWERS): the covers page's data as UnderCover ships it; their own recent covers and "
+       "speech and their own library, never the owner's or another guest's; a song only if they hold it, and its key read from that song's own file; a "
+       "file only when the real path the request would open is one of theirs (the owner's, another guest's and one that isn't there answer alike); every "
+       "voice on the PC by a list of keys, without where it came from, the owner's thumbs or its training; SpeakEasy's voices, Readers, plan and estimate by "
+       "their keys, a text too long refused before anything is planned, and the engine's own refusal said only when it names nothing of the PC's")
+def u_guest_reads():
+    with isolated_data():
+        return _guest_reads()
+
+
+def _guest_reads():
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import guest, jobs, remote
+    from undercover.core.config import path
+    from undercover.core.files import file_url
+    from undercover.core.voices import ModelError
+    from undercover.frontman import history as H, pipeline, songs
+    from undercover.speakeasy import api as speakeasy_api, speak
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, sam = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    real = (remote.SHARING, remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), remote.touch,
+            server.voices_json, speak.voices, speak.plan, speakeasy_api._estimate, pipeline.song_key)
+    remote.SHARING, remote.current_marks, speak._mp3, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda wav: None), (lambda dev_id: None)
+
+    def run(who, p, headers=None):
+        ask = _RemoteAsk(who, "GET", p, b"", headers or {})
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        n = [0]
+
+        def cover(who, tag):
+            n[0] += 1
+            return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+        own, r1, d1 = cover(None, "o"), cover(ROBIN, "r"), cover(DANA, "d")
+        say = lambda who, tag: made_by(who, lambda: _fake_speech(1, speak, tag))
+        own_clip, r_clip, d_clip = say(None, "o"), say(ROBIN, "r"), say(DANA, "d")
+        src = path("cache_dir") / "tone.flac"
+        path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+        def bring(freq, who):
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+            tmp = path("cache_dir") / "drop.flac"
+            shutil.copyfile(src, tmp)
+            jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+            try:
+                return songs.register_song(tmp, "A song.flac")
+            finally:
+                jobs.ORIGIN.h = None
+        own_song, r_song, d_song = bring(0.05, None), bring(0.06, ROBIN), bring(0.07, DANA)
+        ids = lambda rows: sorted(r["id"] for r in rows)
+        # their own lists, and nobody else's
+        assert run(robin, "/api/config").json() == guest_api.covers_config()
+        got = run(robin, "/api/history").json()
+        assert ids(got) == [r1["id"]] and all(set(r) <= set(guest_api.RECENT_KEYS) for r in got), got
+        assert ids(run(robin, "/api/library/covers").json()) == [r1["id"]] and ids(run(robin, "/api/library/speech").json()) == [r_clip["id"]]
+        assert ids(run(robin, "/api/speak/recent").json()) == [r_clip["id"]] and ids(run(robin, "/api/library/songs").json()) == [r_song["id"]]
+        summary = run(robin, "/api/library/summary").json()
+        assert summary["guest"] is True and summary["counts"] == {"covers": 1, "speech": 1, "songs": 1}, summary
+        everything = "".join(bytes(run(robin, p).out).decode("utf-8") for p in ("/api/history", "/api/library/covers", "/api/library/speech", "/api/library/songs", "/api/speak/recent"))
+        for other in (own["id"], d1["id"], own_clip["id"], d_clip["id"], own_song["id"], d_song["id"], str(path("output_dir")), str(path("uploads_dir"))):
+            assert other not in everything and other.replace("\\", "\\\\") not in everything, f"a guest's lists name {other}"
+        # a song: theirs only, and its key from that song's own file
+        got = run(robin, f"/api/songs/{r_song['id']}")
+        assert got.status == 200 and got.json()["id"] == r_song["id"] and set(got.json()) <= set(songs.SONG_KEYS), got.json()
+        asked = []
+        pipeline.song_key = lambda f: asked.append(Path(f)) or {"tonic": 0, "mode": "major", "name": "C major", "confidence": 0.9, "file": str(f)}
+        got = run(robin, f"/api/songs/{r_song['id']}/key")
+        assert got.json() == {"tonic": 0, "mode": "major", "name": "C major", "confidence": 0.9} and asked == [path("uploads_dir") / r_song["file"]], (got.json(), asked)
+        refusals = set()
+        for other in (own_song["id"], d_song["id"], "0" * 16):
+            for tail in ("", "/key"):
+                ask = run(robin, f"/api/songs/{other}{tail}")
+                assert ask.status == 404, (other, tail, ask.status)
+                refusals.add(bytes(ask.out))
+        for odd in ("nothex", "..%2F" + r_song["id"], r_song["id"].upper(), r_song["id"] + "0"):   # (not an id at all: no song is looked for)
+            assert run(robin, f"/api/songs/{odd}").status == 404 and run(robin, f"/api/songs/{odd}/key").status == 404, odd
+        assert len(refusals) == 1 and len(asked) == 1, refusals
+        # a file: the real path the request would open is one of theirs, or it isn't there
+        mine = run(robin, file_url(r1["output"]))
+        assert mine.status == 200 and bytes(mine.out) == Path(r1["output"]).read_bytes()
+        assert run(robin, file_url(speak.speech_dir() / r_clip["file"])).status == 200 and run(robin, file_url(path("uploads_dir") / r_song["file"])).status == 200
+        part = run(robin, file_url(r1["output"]), {"Range": "bytes=0-9"})
+        assert part.status == 206 and bytes(part.out) == Path(r1["output"]).read_bytes()[:10]
+        refusals = set()
+        theirs = [own["output"], d1["output"], speak.speech_dir() / own_clip["file"], speak.speech_dir() / d_clip["file"], path("uploads_dir") / own_song["file"],
+                  path("uploads_dir") / d_song["file"], path("uploads_dir") / (own_song["id"] + ".json"), path("uploads_dir") / (r_song["id"] + ".json")]
+        for f in theirs:
+            assert Path(f).is_file(), f
+            ask = run(robin, file_url(f))
+            assert ask.status == 404, (f, ask.status)
+            refusals.add(bytes(ask.out))
+        refusals.add(bytes(run(robin, "/files/output/nothing-here.mp3").out))
+        up = file_url(path("uploads_dir") / own_song["file"])
+        for sly in (file_url(r1["output"]).rsplit("/", 1)[0] + "/../" + up.split("/files/", 1)[1], up.replace("/files/uploads/", "/files/output/..%2Fuploads%2F"),
+                    file_url(r1["output"]) + "/../" + Path(own["output"]).name):
+            ask = run(robin, sly)
+            assert ask.status == 404, (sly, ask.status)
+        assert len(refusals) == 1, refusals
+        assert run({**robin, "pid": DANA}, file_url(d1["output"])).status == 200 and run({**robin, "pid": DANA}, file_url(r1["output"])).status == 404
+        # the voices: every one on the PC, by a list of keys
+        row = {"name": "a-voice", "version": "v2", "sr": 48000, "index": True, "f0": True, "source": "C:\\Users\\someone\\Downloads\\a-voice.zip", "installed": 1.0,
+               "display": "A voice", "trained": True, "demo": False, "likeness_word": "close", "ear": {"up": 3, "down": 1}, "waiting_beside": True, "preview": True}
+        server.voices_json = lambda: [dict(row)]
+        for p in ("/api/voices", "/api/library/voices"):
+            got = run(robin, p).json()
+            assert got == [{k: row[k] for k in guest_api.VOICE_KEYS}] and not {"source", "ear", "waiting_beside", "preview"} & set(got[0]), got
+        srow = {"name": "a-voice", "display": "A voice", "trained": True, "demo": False, "likeness_word": "close", "ear": {"up": 3}, "likeness": 0.9, "person": "Someone Real",
+                "kind": "speech", "undertrained": True, "cadence": {"has": True, "can": False, "why": "Train it at the PC", "queue": "queued", "scores": {"x": 1}},
+                "reader": "am_michael", "reader_label": "Michael", "pitch": 1.0, "target_hz": 120.0, "target_low": False, "pitch_from": "their clips in D:\\voices\\a-voice"}
+        speak.voices = lambda: [dict(srow), {**srow, "name": "b", "cadence": None, "pitch_from": "their speaking clips"}]
+        got = run(robin, "/api/speak/voices").json()
+        assert got[0] == {**{k: srow[k] for k in guest_api.SPEAK_VOICE_KEYS if k != "pitch_from"}, "cadence": {"has": True}}, got[0]
+        assert got[1]["cadence"] == {"has": False} and got[1]["pitch_from"] == "their speaking clips"
+        got = run(robin, "/api/speak/readers").json()
+        assert got and all(tuple(r) == guest_api.READER_KEYS for r in got), got[:1]
+        plan = {"voice": "a-voice", "mode": "cadence", "engine": "x", "engine_name": "An engine", "ref_rate": 1.0, "rtf": 2.0, "person": "Someone Real", "reader": None,
+                "auto": True, "reader_label": None, "reader_hz": None, "target_hz": 120.0, "target_low": False, "pitch_from": "their cadence's reference clip",
+                "pitch": 0.0, "nudge": 0.0, "speed": 1.0, "pace": "natural", "pack_nudge": 0.5, "cfg_weight": 0.3, "exaggeration": 0.5, "tempo": 1.0, "gap_s": 0.4,
+                "para_gap_s": 0.8, "has_cadence": True}
+        planned = []
+        speak.plan = lambda *a: planned.append(a) or dict(plan)
+        got = run(robin, "/api/speak/plan?voice=a-voice&pace=slower&nudge=2").json()
+        assert got == {k: plan[k] for k in guest_api.PLAN_KEYS} and planned[-1][0] == "a-voice" and planned[-1][3] == 2.0 and planned[-1][5] == "slower", (got, planned)
+        assert not {"person", "cfg_weight", "exaggeration", "rtf", "ref_rate", "pack_nudge", "engine"} & set(got)
+
+        def refuse(*a):
+            raise ModelError(refuse.why)
+        speak.plan = refuse
+        refuse.why = "No voice folder at D:\\UnderCover\\models\\nobody"
+        ask = run(robin, "/api/speak/plan?voice=nobody")
+        assert ask.status == 400 and ask.json() == {"error": guest_api.SORRY}, ask.json()
+        refuse.why = "Pick a voice first."
+        assert run(robin, "/api/speak/plan").json() == {"error": "Pick a voice first."}
+        est, estimated = {"estimate": 12, "audio_seconds": 8.5, "sentences": 2, "mode": "reader", "waiting": 3, "first_s": 20, "first_why": "the speech engine loads first"}, []
+        speakeasy_api._estimate = lambda a: estimated.append(a) or dict(est)
+        got = run(robin, "/api/speak/estimate?text=Hello+there.&voice=a-voice").json()
+        assert got == {k: est[k] for k in guest_api.ESTIMATE_KEYS} and "waiting" not in got and estimated[-1]["text"] == "Hello there.", got
+        est["first_why"] = "the model in C:\\Users\\someone\\cache loads first"
+        assert "first_why" not in run(robin, "/api/speak/estimate?text=Hi&voice=a-voice").json()
+        many = len(estimated)
+        ask = run(robin, "/api/speak/estimate?voice=a-voice&text=" + "a" * (guest.bound("speech_chars") + 1))
+        assert ask.status == 429 and ask.json()["error"] == guest.OVER["speech_chars"].format(n=guest._words("speech_chars", guest.bound("speech_chars"))) and len(estimated) == many, ask.json()
+        # a fault that names something (a key that is a path, as a missing entry would be) is never the answer's sentence
+        def lost(mark, song_id):
+            raise KeyError("D:\\UnderCover\\uploads\\" + song_id)
+        real_for, songs.song_for = songs.song_for, lost
+        try:
+            ask = run(robin, f"/api/songs/{r_song['id']}")
+            assert ask.status == 404 and ask.json() == {"error": "Not found"}, ask.json()
+        finally:
+            songs.song_for = real_for
+        # none of it for a guest who doesn't make
+        for p in ("/api/voices", "/api/config", "/api/history", f"/api/songs/{r_song['id']}", "/api/speak/voices", "/api/speak/plan", "/api/library/covers", file_url(r1["output"])):
+            ask = run(sam, p)
+            assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS}, p
+    finally:
+        (remote.SHARING, remote.current_marks, speak._mp3, jobs.ORIGIN.h, jobs.RUNNING.job, remote.touch, server.voices_json, speak.voices, speak.plan,
+         speakeasy_api._estimate, pipeline.song_key) = real
+    assert remote.SHARING is False
+    return "a guest's lists, a song and its key, files, voices and SpeakEasy's reads: their own, by their keys"
 
 
 @check("sharing, a guest's share of the connection (core/remotelink.py vouch, spent, _full, room): a guest has two places and their oldest page ends for a "
@@ -25417,7 +25593,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
