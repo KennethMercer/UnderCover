@@ -22069,6 +22069,11 @@ def u_guest_bounds():
        "own table: nothing in the owner's routes is reached, a route with no line there says not yet; their status, their jobs, a job's live progress and Cancel "
        "are theirs alone (the owner's, another guest's and a made-up id answer alike); a step's words and the engine's retry sentences are held to the guest's rule")
 def u_guest_gate():
+    with isolated_data():   # (whole requests are answered here: the page's files, the theme list. Never from the real folders)
+        return _guest_gate()
+
+
+def _guest_gate():
     import inspect
     import re
     from types import SimpleNamespace
