@@ -22354,10 +22354,10 @@ def _guest_gate():
                          "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
                          "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover",
                          "make a cover again (the ear's fix)", "prepare a song", "song search", "fetch a song from a link",
-                         "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech"}, sorted(built)
+                         "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
+                         "rename / keep speech", "rename / keep"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
-        assert not_yet == {"Retry", "a short preview of a cover", "two octaves of a cover, for a quick blind pick",
-                           "rename / keep speech", "download covers", "rename / keep"}, sorted(not_yet)
+        assert not_yet == {"Retry", "a short preview of a cover", "two octaves of a cover, for a quick blind pick", "download covers"}, sorted(not_yet)
         for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
             src = inspect.getsource(getattr(server.Handler, n))
             at = src.index("guest_api.answer(self,")
@@ -22829,6 +22829,133 @@ def _guest_speech():
         jobs._MADE.clear()
         jobs._MADE.update(real_made)
     return f"{len(handed)} speeches asked of the owner's route, {len(planned)} plans made, nothing warmed"
+
+
+@check("sharing, the gate for a guest, a name and a keep for their own things (app/guest_api._named_kept, _name; speakeasy/speak.set_title): a "
+       "rename changes the name a cover or a speech is listed under and no file's name, whatever the name asked for; keep and unkeep set the "
+       "flag; each acts only on a thing found as theirs (the owner's, another guest's and one that never was answer alike, nothing changed) "
+       "and answers with their own row of it")
+def u_guest_names():
+    with isolated_data():
+        return _guest_names()
+
+
+def _guest_names():
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import jobs, remote
+    from undercover.core.config import path
+    from undercover.frontman import history as H, pipeline
+    from undercover.speakeasy import speak
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, sam = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    real = (remote.SHARING, remote.current_marks, remote.touch, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None))
+    remote.SHARING, remote.current_marks, remote.touch, speak._mp3 = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None), (lambda wav: None)
+
+    def run(who, p_, body=None):
+        ask = _RemoteAsk(who, "POST", p_, json.dumps(body).encode() if body is not None else b"")
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        n = [0]
+
+        def cover(who, tag):
+            n[0] += 1
+            return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+        own, r1, d1 = cover(None, "o"), cover(ROBIN, "r"), cover(DANA, "d")
+        say = lambda who, tag: made_by(who, lambda: _fake_speech(1, speak, tag))
+        own_clip, r_clip, d_clip = say(None, "o"), say(ROBIN, "r"), say(DANA, "d")
+        roots = (path("output_dir"), speak.speech_dir(), path("uploads_dir"))
+        names = lambda: sorted(str(f) for root in roots if root.is_dir() for f in root.rglob("*") if f.is_file())
+        audio = lambda: {f: Path(f).read_bytes() for f in names() if not f.endswith((".json", ".jsonl"))}   # (all but the descriptions)
+        stored = lambda: {f: Path(f).read_bytes() for f in names()}
+        cov = lambda i: next(x for x in pipeline.history() if x["id"] == i)
+        clip = lambda i: json.loads((speak.speech_dir() / f"{i}.json").read_text(encoding="utf-8"))
+        files, sounds = names(), audio()
+        c_was, s_was = cov(r1["id"]), clip(r_clip["id"])
+        # -- a rename: the name it is listed under, and nothing of a file's
+        got = run(robin, f"/api/library/covers/{r1['id']}/rename", {"name": "My best one"})
+        assert got.status == 200 and got.json()["id"] == r1["id"] and got.json()["title"] == "My best one" and set(got.json()) <= set(guest_api.COVER_KEYS), (got.status, got.json())
+        now = cov(r1["id"])
+        assert now["title"] == "My best one" and now["output"] == c_was["output"] and now.get("by") == ROBIN, now
+        assert names() == files and audio() == sounds, (sorted(set(names()) ^ set(files)), [f for f in sounds if audio().get(f) != sounds[f]])
+        for route in (f"/api/speak/{r_clip['id']}/rename", f"/api/library/speech/{r_clip['id']}/rename"):
+            got = run(robin, route, {"name": "Said " + route[5:8]})
+            assert got.status == 200 and got.json()["title"] == "Said " + route[5:8] and set(got.json()) <= set(guest_api.SPEECH_KEYS), (route, got.status, got.json())
+            now = clip(r_clip["id"])
+            assert now["title"] == "Said " + route[5:8] and (now["file"], now.get("mp3"), now.get("by")) == (s_was["file"], s_was.get("mp3"), ROBIN), now
+            assert names() == files and audio() == sounds
+        # whatever name is asked for: one line, bounded, with nothing a file's name can't hold; and never a file's name.
+        # A name that some file here already has is a name like any other (nothing says a file of that name is here)
+        taken = Path(own["output"]).stem
+        for asked in ("..\\..\\Windows\\x", "../../x", "<img src=x onerror=alert(1)>", "a\r\nb\x00c\x7f", "CON", "x" * 5000, "  .hidden.  ", "\x00\x01", taken,
+                      Path(own_clip["file"]).stem, 'say "hi" | more > x', "C:\\Users\\someone\\x"):
+            for route, read in ((f"/api/library/covers/{r1['id']}/rename", lambda: cov(r1["id"])["title"]),
+                                (f"/api/speak/{r_clip['id']}/rename", lambda: clip(r_clip["id"])["title"])):
+                got = run(robin, route, {"name": asked})
+                title = read()
+                assert got.status == 200 and got.json()["title"] == title and 0 < len(title) <= guest_api.NAME_CHARS, (asked[:30], got.status, got.json())
+                assert not re.search(r'[<>:"/\\|?*\x00-\x1f\x7f]', title) and title == title.strip().strip("."), (asked[:30], title)
+                assert names() == files and audio() == sounds, asked[:30]
+        assert cov(r1["id"])["output"] == c_was["output"] and clip(r_clip["id"])["file"] == s_was["file"]
+        # no name: said, and nothing changes
+        before = stored()
+        for none in ({}, {"name": ""}, {"name": "   "}, {"name": "..."}, {"name": " . "}, {"name": 5}, {"name": ["x"]}, {"name": {"name": "x"}}, {"name": None}):
+            for route in (f"/api/library/covers/{r1['id']}/rename", f"/api/speak/{r_clip['id']}/rename", f"/api/library/speech/{r_clip['id']}/rename"):
+                got = run(robin, route, none)
+                assert (got.status, got.json()) == (400, {"error": guest_api.NO_NAME}), (none, route, got.status, got.json())
+        assert stored() == before
+        run(robin, f"/api/library/covers/{r1['id']}/rename", {"name": "Back"}), run(robin, f"/api/speak/{r_clip['id']}/rename", {"name": "Back"})
+        # -- keep and unkeep: the flag, and their own row
+        for kind, i, read in (("library/covers", r1["id"], lambda: cov(r1["id"])), ("library/speech", r_clip["id"], lambda: clip(r_clip["id"])),
+                              ("speak", r_clip["id"], lambda: clip(r_clip["id"]))):
+            keys = guest_api.COVER_KEYS if "covers" in kind else guest_api.SPEECH_KEYS
+            got = run(robin, f"/api/{kind}/{i}/keep", {})
+            assert got.status == 200 and got.json()["kept"] is True and got.json()["kept_at"] and set(got.json()) <= set(keys) and read().get("kept") is True, (kind, got.json())
+            got = run(robin, f"/api/{kind}/{i}/unkeep")
+            assert got.status == 200 and not got.json()["kept"] and not got.json().get("kept_at") and not read().get("kept") and "kept_at" not in read(), (kind, got.json())
+            assert names() == files and audio() == sounds and read().get("by") == ROBIN
+        # a cover gone between the change and the answer is one that isn't there (no fault, no line for the owner)
+        real_rows, guest_api.library_covers = guest_api.library_covers, (lambda mark: [])
+        try:
+            got = run(robin, f"/api/library/covers/{r1['id']}/keep")
+        finally:
+            guest_api.library_covers = real_rows
+        assert (got.status, got.json()) == (404, {"error": "That cover isn't there any more."}), (got.status, got.json())
+        run(robin, f"/api/library/covers/{r1['id']}/unkeep")
+        # -- only their own: the owner's, another guest's and one that never was answer alike, and nothing changes
+        before = stored()
+        for kind, ids in (("library/covers", (own["id"], d1["id"], "0" * 10)), ("library/speech", (own_clip["id"], d_clip["id"], "0" * 10)),
+                          ("speak", (own_clip["id"], d_clip["id"], "0" * 10))):
+            alike = set()
+            for i in ids:
+                for what in ("rename", "keep", "unkeep"):
+                    got = run(robin, f"/api/{kind}/{i}/{what}", {"name": "Mine now"})
+                    alike.add((got.status, bytes(got.out)))
+            assert len(alike) == 1 and next(iter(alike))[0] == 404, (kind, alike)
+        assert stored() == before and cov(own["id"]).get("title") != "Mine now"
+        # an id that isn't one is no route of a guest's; a guest who doesn't make, and sharing off
+        for bad in (f"/api/library/covers/{r1['id']}x/rename", "/api/library/covers/..%2F/rename", f"/api/library/voices/{r1['id']}/rename", f"/api/speak/{r_clip['id'].upper()}Z/keep"):
+            got = run(robin, bad, {"name": "x"})
+            assert got.status in (403, 404) and stored() == before, (bad, got.status)
+        got = run(sam, f"/api/library/covers/{r1['id']}/rename", {"name": "x"})
+        assert got.status == 403 and got.json()["error"] == guest_api.NOT_A_GUESTS
+        remote.SHARING = False
+        assert run(robin, f"/api/library/covers/{r1['id']}/keep").status == 403 and run(robin, f"/api/speak/{r_clip['id']}/rename", {"name": "x"}).status == 403
+        remote.SHARING = True
+        assert stored() == before
+    finally:
+        remote.SHARING, remote.current_marks, remote.touch, speak._mp3, jobs.ORIGIN.h, jobs.RUNNING.job = real
+    return f"{len(files)} files, none renamed or changed by a guest's rename or keep"
 
 
 @check("sharing, the gate for a guest, what they ask of YouTube (app/guest_api._search, _fetch, _video_id; frontman/songs.video): a search is one "
@@ -26789,7 +26916,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

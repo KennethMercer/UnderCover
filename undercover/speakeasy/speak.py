@@ -796,6 +796,20 @@ def set_kept(sid: str, kept: bool) -> dict:
         return {**_item(m), "recent": m["id"] in recent}
 
 
+def set_title(sid: str, name: str) -> dict:
+    """The name a speech is listed under, and nothing else: its files keep the names they have (a guest's rename:
+    no file moves and no file's name is chosen on their word)."""
+    with LOCK:
+        f, m = _meta(sid)
+        name = _safe(name or "")
+        if not name:
+            raise SpeakError("Type a name.")
+        m["title"] = name
+        fsutil.write_text(f, json.dumps(m, indent=1))
+        recent = {x["id"] for x in tray.in_trays(_finished())}
+        return {**_item(m), "recent": m["id"] in recent}
+
+
 def roll_off(new_id: str) -> str | None:
     """After the speech `new_id` was saved: the one leaver of its maker's tray, if any, goes when it isn't kept (a kept
     one just stays in SafeHouse). Returns the id of what went. See core/tray.py for why at most one, never a kept one,
