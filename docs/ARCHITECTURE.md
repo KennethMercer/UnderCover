@@ -359,6 +359,16 @@ theirs is in the trash, which is why moving a thing there frees nothing. `guest_
 the bound and deletes nothing. A guest's jobs are counted per person (`jobs._phone_cap`), not per device. A refusal
 is `guest.OverBound` with a plain sentence. The gate asks these; nothing does yet.
 
+The gate for a guest (`app/server.RemoteHandler._gate_guest`, sharing, switched off). A person who is not the
+owner is let in only with sharing on and a mark of their own (`core/remote.comes_in`), asked where the session is
+let in (`Session._open`, before the relay is asked to vouch) and again at the gate. A route is a guest's when
+`ROUTES`' sixth column gives it to every guest or to a group they have. A guest's request is answered under a
+phone's rules, never as the PC's own, and only from the guest's own table (`app/guest_api.ANSWERS`, reached through
+the first line after the gate in `do_GET`, `do_POST` and `do_DELETE`): nothing in the owner's routes is reached for
+a guest, and a guest's route with no line there answers "not yet". Built so far: the page and its files, status,
+their jobs, a job's live progress, Cancel, themes. A check lists the routes still to build; the list must be
+empty before sharing is switched on.
+
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and
 the owner is let in while a guest holds a place (the guest's page open longest ends, told only that the PC is full)

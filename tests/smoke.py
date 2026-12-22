@@ -22063,6 +22063,189 @@ def u_guest_bounds():
     return "the table, the lengths, the hour's counts, the disk total with the trash, and a guest's jobs per person"
 
 
+@check("sharing, the gate for a guest, its first part (app/server.RemoteHandler._gate_guest, app/guest_api.answer, core/remote.comes_in): with sharing off "
+       "nobody but the owner comes in; with it on a person with no mark of their own is let in nowhere, at the session or at the gate; a guest has a route only "
+       "when the sixth column gives it to every guest or to their group, is answered under a phone's rules and never as the PC's own, and only from the guest's "
+       "own table: nothing in the owner's routes is reached, a route with no line there says not yet; their status, their jobs, a job's live progress and Cancel "
+       "are theirs alone (the owner's, another guest's and a made-up id answer alike); a step's words and the engine's retry sentences are held to the guest's rule")
+def u_guest_gate():
+    import inspect
+    import re
+    from types import SimpleNamespace
+    from undercover.app import guest_api, phone_api, server
+    from undercover.core import jobs, remote
+    from undercover.core import remotelink as L
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, sam = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    owner = {**base, "id": "aaaaaaaaaaaa", "label": "The owner", "owner": True, "full": True, "groups": [], "pid": None}
+    nobodies = [{**robin, "pid": bad} for bad in (None, "", "AB" * 8, "ab" * 4, "ab" * 9, 7, ["ab" * 8])] + [{k: v for k, v in robin.items() if k != "pid"}]
+    samples = PHONE_SAMPLES
+
+    def gate(who, m, p):
+        ask = _RemoteAsk(who, m, p)
+        h = server.RemoteHandler(ask)
+        return h._gate(m), ask, h
+
+    def run(who, m, p):
+        ask = _RemoteAsk(who, m, p, b"{}" if m == "POST" else b"", {"Content-Type": "application/json"})
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def session(who):   # Session._open, on a stand-in: (let in, what it was told, whether the relay was asked to vouch)
+        told, vouched = [], []
+        s = SimpleNamespace(device={"id": who["id"]}, key=b"k", state="proving", close=lambda error=None, **kw: told.append(error),
+                            link=SimpleNamespace(vouch=lambda s: vouched.append(1) or ""))
+        was, remote.still_valid, remote.touch = (remote.still_valid, remote.touch), (lambda dev_id, key=None: who), (lambda dev_id: None)
+        try:
+            return L.Session._open(s), told, bool(vouched)
+        finally:
+            remote.still_valid, remote.touch = was
+
+    real = (remote.SHARING, jobs.JOBS, getattr(jobs.ORIGIN, "h", None), jobs.STATUS.get("models"), remote.touch)
+    apis = ("train_api", "safehouse_api", "frontman_api", "speakeasy_api", "doctor_api", "phone_api", "remote_api", "trash_api", "themes_api", "ear_api",
+            "vault_api", "gamepause_api", "update_api")
+    real_handles = {a: getattr(server, a).handle for a in apis}
+    real_own = {n: getattr(server.Handler, n) for n in ("_route_post", "_retry", "_file")}
+    reached = []
+    try:
+        remote.touch = lambda dev_id: None
+        # sharing off: the owner and nobody else, as before
+        remote.SHARING = False
+        assert remote.comes_in(owner) and not remote.comes_in(robin) and session(owner) == (True, [], True)
+        assert session(robin) == (False, [remote.NOT_SHARED], False), session(robin)
+        for m, p in samples:
+            ok, ask, h = gate(robin, m, p)
+            assert not ok and ask.status == 403 and h.guest is None and "owner" in ask.json()["error"], f"sharing is off and a guest got {m} {p}"
+        # sharing on. A person who isn't the owner and has no mark of their own: nowhere, at the session or the gate
+        remote.SHARING = True
+        for who in nobodies + [{**n, "owner": 1} for n in nobodies[:2]] + [{**nobodies[0], "full": True}]:
+            assert not remote.comes_in(who) and session(who) == (False, [remote.NOT_SHARED], False), who
+            for m, p in samples:
+                ok, ask, h = gate(who, m, p)
+                assert not ok and ask.status == 403 and ask.json() == {"error": remote.NOT_SHARED} and h.guest is None, (m, p, who.get("pid"))
+        assert remote.comes_in(robin) and session(robin) == (True, [], True)
+        # a guest: the sixth column decides, and they are never the PC's own nor the owner
+        counts = {"all": 0, "make": 0, "no": 0}
+        for m, p in samples:
+            need = phone_api.guest_rule(m, p)
+            for who in (robin, sam, {**robin, "full": True}, {**robin, "owner": "yes"}):
+                ok, ask, h = gate(who, m, p)
+                assert ok == (need == "all" or (need == "make" and "make" in who["groups"])), f"{m} {p} ({need}) for {who['label']}: {ok}"
+                if ok:
+                    assert h.guest == who["pid"] and h.remote is True and h.device["id"] == "guest-" + who["pid"] and h.afar["owner"] is not True, (m, p)
+                else:
+                    assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS} and h.guest is None, (m, p, ask.json())
+            counts[need or "no"] += 1
+            ok, _, h = gate(owner, m, p)
+            assert h.guest is None and (not ok or h.remote is False), "the owner was answered as a guest"
+        assert counts["all"] >= 8 and counts["make"] >= 25 and counts["no"] >= 60, counts
+        # whole requests: a guest's is answered from the guest's own table and by nothing of the owner's
+        for a in apis:
+            def spy(h, method, p, _a=a):
+                reached.append(_a)
+                return real_handles[_a](h, method, p)
+            getattr(server, a).handle = spy
+        for n in real_own:
+            setattr(server.Handler, n, lambda self, *a_, _n=n, **kw: reached.append(_n))
+        jobs.JOBS = jobs._Jobs()
+        jobs.STATUS["models"] = "ready"
+        answered = lambda m, p: any(mm == m and rx.fullmatch(p) for mm, rx, _ in guest_api._ANSWERS)
+        built, not_yet = set(), set()
+        whats = lambda m, p: next(what for ms, rx, _, what, _, _ in phone_api._COMPILED if m in ms and rx.fullmatch(p))
+        for m, p in samples:
+            need = phone_api.guest_rule(m, p)
+            assert not answered(m, p) or need is not None, f"a line in the guest's table for a route that is no guest's: {m} {p}"
+            ask = run(robin, m, p)
+            if need is None:
+                assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS}, (m, p, ask.status)
+            elif answered(m, p):
+                built.add(whats(m, p))
+                assert ask.status in (200, 304, 404) and (ask.status != 404 or ask.json().get("error") != guest_api.NOT_YET), (m, p, ask.status)
+            else:
+                not_yet.add(whats(m, p))
+                assert ask.status == 404 and ask.json() == {"error": guest_api.NOT_YET}, (m, p, ask.status, bytes(ask.out)[:80])
+            if need == "make":
+                ask = run(sam, m, p)
+                assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS}, (m, p)
+        assert set(reached) <= {"themes_api"} and "themes_api" in reached, f"a guest's request reached the owner's routes: {sorted(set(reached))}"
+        for mm, rx, _ in guest_api._ANSWERS:
+            assert any(m == mm and rx.fullmatch(p) for m, p in samples), f"a line of the guest's table that no sample asks: {mm} {rx.pattern}"
+        assert built == {"the page (a token everywhere since 1.2.1)", "home-screen manifest and icons", "the page's scripts, styles, fonts", "status", "jobs",
+                         "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview"}, sorted(built)
+        # what is still to be built: this list empties, part by part, before sharing is switched on
+        assert not_yet == {"playing and downloading results (audio files only for a phone)", "the voices", "Retry", "covers page data", "the covers made",
+                           "song search", "a song", "bring a song", "how long a cover would take", "make a cover", "a short preview of a cover",
+                           "fetch a song from a link", "make a cover again (the ear's fix)", "two octaves of a cover, for a quick blind pick", "prepare a song",
+                           "speech page data", "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
+                           "rename / keep speech", "the library", "download covers", "rename / keep"}, sorted(not_yet)
+        for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
+            src = inspect.getsource(getattr(server.Handler, n))
+            at = src.index("guest_api.answer(self,")
+            assert src.count("guest_api.answer(self,") == 1 and "self.guest is not None" in src[:at], n
+            for other in ("handle(self", "_route_post(", "_retry(", "self._json(", "self._static(", "self._file("):
+                assert other not in src[:at], f"{n}: {other} comes before the guest's line"
+        assert run(robin, "DELETE", "/api/voices/anything").status == 403
+        # their status and their jobs, and nobody else's
+        def job(who, title):
+            jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+            try:
+                j = jobs.Job("cover", title=title)
+            finally:
+                jobs.ORIGIN.h = None
+            jobs.JOBS[j.id] = j
+            return j
+        mine, owners, danas = job(ROBIN, "Robin's"), job(None, "The owner's song · a voice"), job(DANA, "Dana's")
+        st = run(robin, "GET", "/api/status").json()
+        assert tuple(st) == guest_api.STATUS_KEYS and st["guest"] is True and st["afar"] == {"person": "Robin", "device": "Robin's phone", "owner": False, "full": False}, st
+        got = run(robin, "GET", "/api/jobs").json()
+        assert [j["id"] for j in got] == [mine.id] and "Robin's" in json.dumps(got) and "owner's song" not in json.dumps(got) and "Dana" not in json.dumps(got), got
+        refusals = set()
+        for other in (owners.id, danas.id, "nosuchjob1"):
+            for m, p in (("POST", f"/api/jobs/{other}/cancel"), ("GET", f"/api/jobs/{other}/events")):
+                ask = run(robin, m, p)
+                assert ask.status == 404, (m, p, ask.status)
+                refusals.add(bytes(ask.out))
+        assert len(refusals) == 1 and not owners.cancel and not danas.cancel, refusals
+        mine.push(stage="separate", message="Separating D:\\songs\\secret.flac", settings={"folder": "D:\\songs\\secret"})
+        mine.note("a line of the PC's log about D:\\songs\\secret.flac")
+        mine.finish("done", message="Saved to D:\\out\\cover.mp3")
+        ask = run(robin, "GET", f"/api/jobs/{mine.id}/events")
+        text = bytes(ask.out).decode("utf-8")
+        events = [json.loads(line[6:]) for line in text.split("\n") if line.startswith("data: ")]
+        assert ask.status == 200 and events and events[-1].get("state") == "done" and "D:\\" not in text and "secret" not in text, text[-400:]
+        assert all(set(e) <= set(guest_api.EVENT_KEYS) for e in events), [sorted(set(e) - set(guest_api.EVENT_KEYS)) for e in events]
+        waiting = job(ROBIN, "Robin's next")
+        assert run(robin, "POST", f"/api/jobs/{waiting.id}/cancel").json() == {"ok": True} and waiting.cancel is True
+        # a page file and nothing beside it
+        assert run(robin, "GET", "/static/app.js").status == 200 and run(robin, "GET", "/").status == 200
+        for p in ("/static/../server.py", "/static/..%2Fserver.py", "/static/../../core/remote.py"):
+            assert run(robin, "GET", p).status in (403, 404), p
+        # the words of a job that aren't its sentence: a step's keys, its label held to the rule, no line of its own; the retry sentences
+        d = guest_api._said({"state": "running", "message": "Low profile's share of the card ran out; trying again", "step": "Mixing", "unit": "phrases",
+                             "plan_steps": [{"id": "s1", "part": 0, "label": "Separating", "state": "now", "est_s": 4, "took_s": None, "sub": "C:\\Users\\someone\\song.flac"},
+                                            {"id": "s2", "label": "Reading C:\\Users\\someone\\x", "state": "next"}, "odd"]})
+        assert d["message"] == guest_api.TRYING and d["step"] == "Mixing" and d["unit"] == "phrases", d
+        assert d["plan_steps"] == [{"id": "s1", "state": "now", "label": "Separating", "est_s": 4, "took_s": None}, {"id": "s2", "state": "next", "label": guest_api.WORKING}], d["plan_steps"]
+        assert guest_api._said({"state": "running", "message": "The GPU ran out of memory; freed some and trying again"})["message"] == guest_api.TRYING
+        for src in (inspect.getsource(jobs),):
+            assert all(sentence in src for sentence in guest_api.RETRIES), "the engine's retry sentences changed: a guest would read the new ones as written"
+        assert not {"doing", "next"} & (set(guest_api.JOB_KEYS) | set(guest_api.EVENT_KEYS)) and "sub" not in guest_api.STEP_KEYS
+        assert guest_api._said({"state": "running", "step": "C:\\Users\\someone\\a", "unit": "D:\\x"}) == {"state": "running", "step": guest_api.WORKING}
+    finally:
+        remote.SHARING, jobs.JOBS, jobs.ORIGIN.h, remote.touch = real[0], real[1], real[2], real[4]
+        if real[3] is None:
+            jobs.STATUS.pop("models", None)
+        else:
+            jobs.STATUS["models"] = real[3]
+        for a, f in real_handles.items():
+            getattr(server, a).handle = f
+        for n, f in real_own.items():
+            setattr(server.Handler, n, f)
+    assert remote.SHARING is False, "sharing is switched on in the code: that is its last part's, on MasterPlan's word"
+    return f"{len(samples)} routes asked as a guest: {counts['all']} every guest's, {counts['make']} for those who make, {counts['no']} never; {len(built)} answered, {len(not_yet)} still to build"
+
+
 @check("sharing, a guest's share of the connection (core/remotelink.py vouch, spent, _full, room): a guest has two places and their oldest page ends for a "
        "newer one, guests together six of the eight, and the owner is let in while a guest holds a place; what the relay takes from the PC's day because of a "
        "guest is counted (a message out, a message in, a page let in, a page dropped), and at a guest's share or all guests' their pages end and nothing more "
@@ -25211,7 +25394,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

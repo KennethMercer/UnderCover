@@ -34,7 +34,7 @@ from ..doubleagent import night  # noqa: F401 - registers the overnight queue's 
 from ..doubleagent import cadence  # noqa: F401 - registers the cadence items (phase 4) and the engines' add-ons
 from ..speakeasy import api as speakeasy_api
 from ..speakeasy import speak  # noqa: F401 - registers SpeakEasy's user-facing errors
-from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, trash_api, update_api, vault_api
+from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, guest_api, lowprofile_api, phone_api, remote_api, themes_api, trash_api, update_api, vault_api
 
 UCFG = CONFIG["ui"]
 PKG = Path(__file__).resolve().parents[1]   # the undercover package
@@ -266,6 +266,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 30   # (1.1 hardening) every read of a request, on every listener: a client that stalls is dropped
     OPEN_S = 60.0  # the link: a request has this long from its first byte to show its token (an open route, to finish)
+    guest = None   # a guest's mark, on a guest's request through Remote and on nothing else (RemoteHandler._gate_guest)
 
     def handle_one_request(self):
         """The link's listener: a deadline for the whole request until its token is shown, so a client that sends a byte
@@ -530,6 +531,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
         try:
+            if self.guest is not None:   # a guest's request: answered from the guest's own table, and by nothing below
+                return guest_api.answer(self, "GET", p)
             if p == "/api/work":
                 from ..core import worklist
                 return self._json(worklist.status())
@@ -640,6 +643,8 @@ class Handler(BaseHTTPRequestHandler):
         before = set(JOBS)
         jobs.ORIGIN.h = self   # jobs made while answering this request remember it (a concurrent request's don't)
         try:
+            if self.guest is not None:   # a guest's request: answered from the guest's own table, and by nothing below
+                return guest_api.answer(self, "POST", p)
             m = re.fullmatch(r"/api/jobs/(\w+)/retry", p)
             if m:
                 return self._retry(m.group(1))
@@ -737,6 +742,8 @@ class Handler(BaseHTTPRequestHandler):
         from ..core.voices import ModelError, remove_to_aside
         p = urlparse(self.path).path
         try:
+            if self.guest is not None:   # a guest's request: answered from the guest's own table, and by nothing below
+                return guest_api.answer(self, "DELETE", p)
             if (train_api.handle(self, "DELETE", p) or safehouse_api.handle(self, "DELETE", p)
                     or speakeasy_api.handle(self, "DELETE", p) or themes_api.handle(self, "DELETE", p)):
                 return
@@ -850,8 +857,10 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(chunk)
 
     # SSE
-    def _sse(self, job_id: str):
-        job = JOBS.get(job_id)
+    def _sse(self, job_id: str, job=None, through=None):
+        """A job's events as they come. job, through: a guest's (app/guest_api.py): the job it already looked up as
+        theirs, and what makes each event a guest's."""
+        job = job or JOBS.get(job_id)
         if not job:
             return self._error("That job isn't running anymore.", 404)
         self.send_response(200)
@@ -877,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
             if not new:
                 self.wfile.write(b": keepalive\n\n")
             for ev in new:
-                self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                self.wfile.write(f"data: {json.dumps(through(ev) if through else ev)}\n\n".encode())
             self.wfile.flush()
             if done:
                 self.close_connection = True
@@ -1323,17 +1332,17 @@ class RemoteHandler(Handler):
 
     def _gate(self, method: str) -> bool:
         """Remote's gate, alone (app/phone_api.ROUTES' fifth column): the device must still be on this PC; a route that
-        isn't listed, or is the PC's, is refused for everyone; until sharing arrives only the owner's devices come in;
-        with full rights the owner's request is answered as the PC's own, without them as a phone's."""
-        self._read, self.set_cookie, self.device = None, None, None
+        isn't listed, or is the PC's, is refused for everyone; with full rights the owner's request is answered as the
+        PC's own, without them as a phone's. Anyone else: _gate_guest."""
+        self._read, self.set_cookie, self.device, self.guest = None, None, None, None
         who = self.req.still_valid()
         if who is None:
             return self._no("This device isn't on this PC any more.", 401)
         self.afar = who
         p = urlparse(self.path).path
         rule, pol, what = phone_api.remote_policy(method, p)
-        if not who["owner"]:
-            return self._no("Only this PC's owner can use it from afar for now.")
+        if who["owner"] is not True:
+            return self._gate_guest(method, p, who)
         if rule == "never":
             return self._no(f"That needs the PC ({what}): it can't be done from afar.")
         if rule == "trash":
@@ -1350,6 +1359,22 @@ class RemoteHandler(Handler):
         if rule == "owner" and (method != "GET" or re.search(r"/(bundle|bundle\.zip|export)$", p)):
             remote_api.announce(who, what)
         from ..core import remote as remote_core
+        remote_core.touch(who["id"])
+        return True
+
+    def _gate_guest(self, method: str, p: str, who: dict) -> bool:
+        """A person the owner invited. Let in at all (core/remote.comes_in: sharing on, a mark of their own); the route
+        is one a guest may have (app/phone_api.ROUTES' sixth column: every guest's, or their group's; a route that
+        isn't "yes" from afar never is); then answered under a phone's rules and never as the PC's own, with their mark
+        in self.guest, which sends the request to the guest's own table (app/guest_api.answer) and nowhere else."""
+        from ..core import remote as remote_core
+        if not remote_core.comes_in(who):
+            return self._no(remote_core.NOT_SHARED if remote_core.SHARING else "Only this PC's owner can use it from afar for now.")
+        need, groups = phone_api.guest_rule(method, p), who.get("groups")
+        if need is None or (need != "all" and not (isinstance(groups, list) and need in groups)):
+            return self._no(guest_api.NOT_A_GUESTS)
+        self.remote, self.guest = True, who["pid"]
+        self.device = {"id": "guest-" + who["pid"], "name": who["name"], "hash": None}   # (a phone's rules; the cap on jobs is the person's)
         remote_core.touch(who["id"])
         return True
 

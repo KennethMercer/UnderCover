@@ -1,7 +1,8 @@
-"""What a guest is given (sharing; nothing asks yet: the gate does, in its own part). Their files: the index
-core/guest.py describes, made from the three stores a guest's things live in. Their views: each built for a guest from
-a list of the keys it has, never the owner's answer with keys taken out, so a key added for the owner tomorrow is not a
-guest's by default."""
+"""What a guest is given (sharing). Their files: the index core/guest.py describes, made from the three stores a
+guest's things live in. Their views: each built for a guest from a list of the keys it has, never the owner's answer
+with keys taken out, so a key added for the owner tomorrow is not a guest's by default. Their routes: answer(), the
+one table a guest's request is answered from (the gate sends it here and nowhere else), so a route is a guest's only
+once it has a line there."""
 import os
 import re
 import time
@@ -67,9 +68,10 @@ def check_room(mark, own=None):
 STATUS_KEYS = ("build", "client", "guest", "device", "afar", "models", "paused", "ahead", "job")
 # a job of theirs, from its snapshot: what it is and how far along. Never its log (the PC's paths and names), the
 # engine's settings, the graphics card's numbers, a training project or what a job works on
-JOB_KEYS = ("id", "kind", "state", "title", "created", "ended", "pausing", "stage", "retry", "message", "events", "next",
+JOB_KEYS = ("id", "kind", "state", "title", "created", "ended", "pausing", "stage", "retry", "message", "events",
             "progress", "eta", "total_left", "stage_left", "index", "of", "elapsed", "step", "step_n", "steps",
-            "waits_for", "plan_steps", "sid", "step_frac", "step_left", "n", "n_of", "unit", "doing")
+            "waits_for", "plan_steps", "sid", "step_frac", "step_left", "n", "n_of", "unit")
+STEP_KEYS = ("id", "state", "label", "est_s", "took_s")   # one step of its plan (never its line, "sub": voice work writes there)
 SEEN_S = 3600   # a finished job of theirs stays in their list this long (as the owner's does)
 
 
@@ -125,6 +127,9 @@ def _waiting(d: dict) -> dict:
 # sentence one written for people. So a guest reads ENDS, and of the engine's own sentences only those in SAID: ones it
 # writes for people about their own work, word for word. A sentence added to the engine tomorrow is not a guest's
 # until it is added here
+TRYING = "Trying again…"
+RETRIES = frozenset({"Low profile's share of the card ran out; trying again",   # (core/jobs.py: the owner's setting and
+                     "The GPU ran out of memory; freed some and trying again"})   # the PC's card are not a guest's to read)
 ENDS = {"done": "Done.", "cancelled": "Cancelled.", "paused": "Paused on this PC. It goes on when the PC's owner resumes it.",
         "error": "That didn't work on this PC. Try again in a while."}
 SAID = frozenset({"That audio file couldn't be read. Try converting it to mp3, wav or flac first.",
@@ -154,10 +159,20 @@ def _said(d: dict) -> dict:
     a wait it ended in), or the engine's own when it is one of SAID. Waiting: ours (_waiting). Otherwise the
     engine's, about the guest's own work as it runs, unless it names something of the PC's."""
     end = d.get("state") if d.get("state") in ENDS else None
+    if "plan_steps" in d:   # a step's own words are the engine's too: its keys, and its label held to the same rule
+        steps = d["plan_steps"] if isinstance(d["plan_steps"], list) else []
+        d = {**d, "plan_steps": [{k: (WORKING if k == "label" and _pcs(s[k]) else s[k]) for k in STEP_KEYS if k in s}
+                                 for s in steps if isinstance(s, dict)]}
+    if "step" in d and _pcs(d["step"]):
+        d = {**d, "step": WORKING}
+    if "unit" in d and _pcs(d["unit"]):
+        d = {k: v for k, v in d.items() if k != "unit"}
     if end is None:
         out = _waiting(d)
         for k in ("message", "label"):
-            if out.get(k) is not None and _pcs(out[k]):
+            if out.get(k) in RETRIES:
+                out[k] = TRYING
+            elif out.get(k) is not None and _pcs(out[k]):
                 out[k] = WORKING
         return out
     out = {k: v for k, v in d.items() if k != "waits_for"}
@@ -194,8 +209,8 @@ def job_list(mark) -> list:
 # a job's live event for a guest: how far along it is. Never the log lines that ride on the owner's events, the
 # engine's settings, a plan, or a result (the page reads the finished thing from the guest's own lists)
 EVENT_KEYS = ("at", "stage", "message", "label", "frac", "fraction", "final", "state", "eta", "total_left", "stage_left",
-              "index", "of", "elapsed", "step", "step_n", "steps", "waits_for", "next", "plan_steps", "sid", "step_frac",
-              "step_left", "n", "n_of", "unit", "doing")
+              "index", "of", "elapsed", "step", "step_n", "steps", "waits_for", "plan_steps", "sid", "step_frac",
+              "step_left", "n", "n_of", "unit")
 
 
 def event(ev: dict) -> dict:
@@ -270,3 +285,72 @@ def library_summary(mark) -> dict:
     return {"guest": True, "counts": counts,
             "tabs": {"kept": {**counts, "covers": sum(1 for x in cv if x["kept"]), "speech": sum(1 for x in sp if x["kept"])},
                      "recent": {"covers": sum(1 for x in cv if x["recent"]), "speech": sum(1 for x in sp if x["recent"])}}}
+
+# -- a guest's routes --------------------------------------------------------------------------------------------------
+# The one table a guest's request is answered from. The gate has already asked app/phone_api.ROUTES' sixth column (this
+# person may have this route); a route with no line here answers NOT_YET, whatever the column says, and nothing in the
+# owner's routes is ever reached for a guest. Each line: the method, the path, and what answers (h, mark, the path's
+# groups); a thing named by an id is looked up as theirs first (job(), and its like), and only that is acted on.
+NOT_A_GUESTS = "That's for this PC's owner."
+NOT_YET = "That isn't open to guests on this PC yet."
+
+
+def _page(h, mark):
+    from . import server
+    return h._static(server.WEB / "index.html")
+
+
+def _static(h, mark, rest):
+    from . import server
+    return h._static(server.WEB / rest)   # (h._static serves a file inside the page's folder and nothing else)
+
+
+def _status(h, mark):
+    from . import server
+    return h._json(status(mark, h.afar, server.BUILD))
+
+
+def _jobs(h, mark):
+    return h._json(job_list(mark))
+
+
+def _events(h, mark, job_id):
+    j = job(mark, job_id)
+    return h._sse(j.id, job=j, through=event)
+
+
+def _cancel(h, mark, job_id):
+    job(mark, job_id).cancel = True
+    return h._json({"ok": True})
+
+
+def _themes(h, mark, *_):
+    from . import themes_api
+    return themes_api.handle(h, "GET", h.path.split("?", 1)[0])
+
+
+_ID = r"[A-Za-z0-9_-]+"
+ANSWERS = [
+    ("GET", r"/|/index\.html", _page),
+    ("GET", r"/static/(.+)", _static),
+    ("GET", r"/api/status", _status),
+    ("GET", r"/api/jobs", _jobs),
+    ("GET", rf"/api/jobs/(\w+)/events", _events),
+    ("POST", rf"/api/jobs/(\w+)/cancel", _cancel),
+    ("GET", r"/api/themes", _themes),
+    ("GET", rf"/api/themes/{_ID}/(?:theme\.css|preview\.png|fonts/[^/]+)", _themes),
+]
+_ANSWERS = [(m, re.compile(rx), fn) for m, rx, fn in ANSWERS]
+
+
+def answer(h, method: str, p: str):
+    """A guest's request, past the gate: answered by its line in ANSWERS, or not at all. A thing that isn't theirs
+    answers as one that never was (LookupError: the caller's 404)."""
+    mark = h.guest
+    if not jobs.is_mark(mark):   # (the gate's own rule, asked again where it is used)
+        return h._error(NOT_A_GUESTS, 403)
+    for m, rx, fn in _ANSWERS:
+        hit = rx.fullmatch(p) if m == method else None
+        if hit:
+            return fn(h, mark, *hit.groups())
+    return h._error(NOT_YET, 404)

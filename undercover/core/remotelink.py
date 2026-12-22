@@ -408,8 +408,12 @@ class Session:
 
     def _open(self) -> bool:
         """A frame from this device opened: it holds its key. Vouch for it at the relay, list it, mark it as used."""
-        if remote.still_valid(self.device["id"], self.key) is None:
+        who = remote.still_valid(self.device["id"], self.key)
+        if who is None:
             self.close()
+            return False
+        if not remote.comes_in(who):   # (not the owner, and nobody this PC makes things for: never vouched for)
+            self.close(error=remote.NOT_SHARED)
             return False
         why = self.link.vouch(self)
         if why:
