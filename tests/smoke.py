@@ -22223,6 +22223,25 @@ def _guest_gate():
         assert all(set(e) <= set(guest_api.EVENT_KEYS) for e in events), [sorted(set(e) - set(guest_api.EVENT_KEYS)) for e in events]
         waiting = job(ROBIN, "Robin's next")
         assert run(robin, "POST", f"/api/jobs/{waiting.id}/cancel").json() == {"ok": True} and waiting.cancel is True
+        # themes: the ones that come with UnderCover, never the owner's own; and a guest's read tidies nothing of the owner's
+        from undercover.core import themes
+        from undercover.core.config import path as cfg_path
+        lib = cfg_path("themes_dir")
+        own_theme, stale = lib / "the-owners-look", lib / ".incoming-left-behind"
+        for d in (own_theme, stale):
+            d.mkdir(parents=True)
+        (own_theme / "theme.json").write_text(json.dumps({"name": "The owner's look", "author": "The owner's own name"}), encoding="utf-8")
+        (own_theme / "theme.css").write_text(":root{}", encoding="utf-8")
+        os.utime(stale, (time.time() - 7200, time.time() - 7200))
+        listed = run(robin, "GET", "/api/themes")
+        got = listed.json()["themes"]
+        shipped_ids = sorted(d.name for d in themes.SHIPPED.iterdir() if d.is_dir() and themes.ID.fullmatch(d.name))
+        assert shipped_ids and sorted(t["id"] for t in got) == shipped_ids and all(t["shipped"] is True for t in got), [t["id"] for t in got]
+        assert b"owner" not in bytes(listed.out) and stale.is_dir(), "a guest's theme list carried the owner's own, or tidied the owner's folder"
+        gone = [bytes(run(robin, "GET", f"/api/themes/{t}/{f}").out) for t in ("the-owners-look", "no-such-theme") for f in ("theme.css", "preview.png", "fonts/a.woff2")]
+        assert len(set(gone)) == 1 and all(run(robin, "GET", f"/api/themes/{t}/theme.css").status == 404 for t in ("the-owners-look", "no-such-theme")), set(gone)
+        assert run(robin, "GET", f"/api/themes/{shipped_ids[0]}/theme.css").status == 200
+        assert "the-owners-look" in [t["id"] for t in themes.listing()] and not stale.exists()   # (the owner's own list has both, and tidies)
         # a page file and nothing beside it
         assert run(robin, "GET", "/static/app.js").status == 200 and run(robin, "GET", "/").status == 200
         for p in ("/static/../server.py", "/static/..%2Fserver.py", "/static/../../core/remote.py"):
@@ -22494,11 +22513,11 @@ def u_remote_shares():
         d1 = come(DANA)[0]
         r3, why = come(ROBIN)
         assert why == "" and r1.state == "closed" and told(r1) == [L.ELSEWHERE] and is_open() == [r2.n, d1.n, r3.n], (why, is_open())
-        assert [x for x in notes() if x["s"] in (r1.n, r3.n)][-2:] == [{"t": "drop", "s": r1.n}, {"t": "auth", "s": r3.n, "left": L.GUEST_DAY - 3 * L.LET_IN - 1}], notes()
-        # what the vouch tells the relay a guest's page may still send: what is left of their share, or of all guests' when that is
-        # less, after this page's own cost; the owner's vouch has no such word (no limit); never below nothing
+        assert [x for x in notes() if x["s"] in (r1.n, r3.n)][-2:] == [{"t": "drop", "s": r1.n}, {"t": "auth", "s": r3.n, "left": L.SLICE}], notes()
+        # what the vouch tells the relay a guest's page may send: a slice, or what is left of their share or of all guests' when
+        # that is less, after this page's own cost; the owner's vouch has no such word (no limit); never below nothing
         o1 = come(OWNER)[0]
-        assert [x for x in notes() if x["s"] == o1.n] == [{"t": "auth", "s": o1.n}] and [x for x in notes() if x["s"] == d1.n] == [{"t": "auth", "s": d1.n, "left": L.GUEST_DAY - L.LET_IN}], notes()
+        assert [x for x in notes() if x["s"] == o1.n] == [{"t": "auth", "s": o1.n}] and [x for x in notes() if x["s"] == d1.n] == [{"t": "auth", "s": d1.n, "left": L.SLICE}], notes()
         today_ = time.strftime("%Y-%m-%d", time.gmtime())
         link._day = (today_, {ROBIN: 100, DANA: 900, "someone else": L.GUESTS_DAY - 1050})
         assert link.left(ROBIN) == 50 and link.left(DANA) == 50 and link.left(SAM) == 50 and link.left(LEE) == 50
@@ -22508,7 +22527,37 @@ def u_remote_shares():
         assert link.left(ROBIN) == 0 and link.left(DANA) == L.GUEST_DAY
         link._day = ("2000-01-01", {ROBIN: L.GUEST_DAY + 500})
         assert link.left(ROBIN) == L.GUEST_DAY
+        # the slice is raised as the page uses it: a new total, a slice beyond what has arrived, when half of it is left; never
+        # beyond what is left of the share, never for the owner, and the note is counted for the guest
         for s_ in (o1, s1):
+            s_.close(tell=False)
+        link._day = ("", {})
+        p1, o2 = come(LEE)[0], come(OWNER)[0]   # (a guest with no other page here; the pages from above stay as they are)
+        p1.feed = o2.feed = lambda m: None
+        one = lambda s: relaywire.with_session(s.n, relaywire.batches([b"x"])[0])
+        lefts = lambda s: [x["left"] for x in notes() if x["s"] == s.n and x["t"] == "left"]
+        assert (p1.allowed, p1.arrived, o2.allowed) == (L.SLICE, 0, None) and L.SLICE * L.GUEST_SESSIONS < L.GUEST_DAY
+        for _ in range(L.SLICE // 2 - 1):
+            link._relay_data(one(p1))
+        assert lefts(p1) == [] and p1.arrived == L.SLICE // 2 - 1
+        link._relay_data(one(p1))
+        assert lefts(p1) == [L.SLICE // 2 + L.SLICE] and p1.allowed == L.SLICE // 2 + L.SLICE and link._day[1] == {LEE: L.LET_IN + L.SLICE // 2 + 1}, (lefts(p1), link._day)
+        for _ in range(L.SLICE):
+            link._relay_data(one(p1))
+        half = L.SLICE // 2   # (told again each time half a slice is left: every note is a slice beyond what had arrived then)
+        assert lefts(p1) == [half + L.SLICE, 2 * half + L.SLICE, 3 * half + L.SLICE] and p1.arrived == 3 * half and p1.allowed - p1.arrived == L.SLICE, lefts(p1)
+        for _ in range(3 * L.SLICE):
+            link._relay_data(one(o2))
+        assert lefts(o2) == [] and o2.allowed is None and o2.state == "open" and set(link._day[1]) == {LEE}
+        link._day = (today_, {LEE: L.GUEST_DAY - 50})
+        p1.allowed = p1.arrived + 10
+        link._relay_data(one(p1))   # (counted: 49 left; the note is one of them)
+        assert lefts(p1)[-1] == p1.arrived + 48 and p1.allowed == p1.arrived + 48 and link._day[1][LEE] == L.GUEST_DAY - 48, (lefts(p1)[-1], p1.arrived, link._day)
+        link._day = (today_, {LEE: L.GUEST_DAY - 2})
+        p1.allowed, told_so_far = p1.arrived + 1, len(lefts(p1))
+        link._relay_data(one(p1))
+        assert len(lefts(p1)) == told_so_far and p1.allowed == p1.arrived and p1.state == "open", "a page was told more than the guest has left"
+        for s_ in (p1, o2):
             s_.close(tell=False)
         link._day = ("", {})
         # guests together: six. A seventh page of a guest's is told the PC is full, with two places still free for the owner

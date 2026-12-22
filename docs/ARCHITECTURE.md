@@ -366,12 +366,13 @@ let in (`Session._open`, before the relay is asked to vouch) and again at the ga
 phone's rules, never as the PC's own, and only from the guest's own table (`app/guest_api.ANSWERS`, reached through
 the first line after the gate in `do_GET`, `do_POST` and `do_DELETE`): nothing in the owner's routes is reached for
 a guest, and a guest's route with no line there answers "not yet". Built so far: the page and its files, status,
-their jobs, a job's live progress, Cancel, themes; and what a guest reads: the covers page's data as shipped,
-their own recent covers and speech and their own library, a song they hold and its key, a file whose real path is
-one of theirs (`_file(may=)`: resolved once, asked, and that path opened), every voice on the PC by a list of keys
-(`VOICE_KEYS`: never its source, the owner's thumbs or its training), SpeakEasy's voices, Readers, plan and
-estimate by their keys. A refusal of the engine's is said to a guest only when it names nothing of the PC's. A
-check lists the routes still to build; the list must be empty before sharing is switched on.
+their jobs, a job's live progress, Cancel, and the themes that come with UnderCover (never the owner's own; a
+guest's read tidies nothing in the owner's themes folder); and what a guest reads: the covers page's data as
+shipped, their own recent covers and speech and their own library, a song they hold and its key, a file whose
+real path is one of theirs (`_file(may=)`: resolved once, asked, and that path opened), every voice on the PC by a
+list of keys (`VOICE_KEYS`: never its source, the owner's thumbs or its training), SpeakEasy's voices, Readers,
+plan and estimate by their keys. A refusal of the engine's is said to a guest only when it names nothing of the
+PC's. A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and
@@ -381,9 +382,11 @@ count per guest (`Link._charge`) holds all of it: a message sent for their page 
 arrives from it whatever is in it (`_relay_data`), `LET_IN` for each page let in (held equal to the relay's
 `CLIENT_COST` by a check) and one for the note that drops it; by the relay's day (UTC), in memory. A page ended
 here is still the guest's to pay for until the relay has the note: its number is remembered (`Link._ended`) and
-what arrives for it is counted and never fed. A guest's vouch tells the relay what the page may still send
-(`{"t":"auth","s":N,"left":M}`, `Link.left`: what is left of their share or of all guests', the smaller), for the
-relay to end the page there itself; the owner's vouch has no such field. At 1,000 for a
+what arrives for it is counted and never fed. A guest's vouch tells the relay how many messages it may pass on from the page
+(`{"t":"auth","s":N,"left":M}`): a slice (`SLICE`), never more than is left of their share or of all guests'
+(`Link.left`), for the relay to end the page there itself. As the page uses it the PC tells the relay a new total
+(`{"t":"left","s":N,"left":M}`, `Link._more`: M counted from when the page was let in, a slice beyond what has
+arrived). The owner's vouch has no such field: no limit. At 1,000 for a
 guest or 4,000 for all guests their open pages end then, and nothing more is answered, watched or let in for a
 guest until the day turns (`Link.spent`); the sentence says how long that is. The queue: a guest's bytes
 waiting for the connection have their own share (1 MiB, all guests 2 MiB), and the owner's body waits only for the

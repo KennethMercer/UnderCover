@@ -67,6 +67,7 @@ GUESTS_SESSIONS = 6            # all guests' pages together, of SESSIONS; and th
 GUEST_DAY = 1000               # what the relay takes from this PC's day because of one guest (the relay's day: UTC),
 GUESTS_DAY = 4000              # and because of all guests together: half of what it carries for a PC, the rest the owner's
 LET_IN = 8                     # what the relay takes for a page this PC lets in (remote/worker/config.js CLIENT_COST)
+SLICE = 200                    # how many messages the relay may pass on from a guest's page beyond what this PC has counted
 ENDED_KEPT = 256               # guests' pages ended here whose numbers are remembered, newest first to stay (Link._ended)
 GUEST_QUEUE = 1 << 20          # sealed bytes of one guest's waiting for the connection, past it their body waits,
 GUESTS_QUEUE = 2 << 20         # and of all guests' together: the most an answer of the owner's is ever queued behind
@@ -300,6 +301,8 @@ class Session:
         self._refused = 0                 # requests refused in a row for being too many (a refusal is a frame too)
         self.watch: dict | None = None    # pushed status, once the browser asked: {on, hidden, soon, sent, at, said}
         self.vouched = False              # let in at the relay (Link.vouch): from then the relay charges this PC for it
+        self.arrived = 0                  # relay messages from this page since it was let in, and how many in all the
+        self.allowed = None               # relay has been told it may pass on (a guest's page; None: no limit)
 
     @property
     def guest(self) -> str | None:
@@ -640,10 +643,10 @@ class Link:
 
     def left(self, g: str) -> int:
         """What is left of a guest's share of the relay's day, theirs or all guests', the smaller; never below
-        nothing. Sent with the vouch for a page of theirs, less that page's own cost ({"t":"auth","s":N,"left":M}):
-        how many messages the relay may pass on from the page before it ends it as if this PC had dropped it, so
-        the share is kept where the messages are taken as well as here. The owner's vouch carries no such field:
-        no limit."""
+        nothing. A slice of it goes with the vouch for a page of theirs ({"t":"auth","s":N,"left":M}): how many
+        messages the relay may pass on from the page before it ends it as if this PC had dropped it, so the share
+        is kept where the messages are taken as well as here; _more raises it as the page uses it. The owner's
+        vouch carries no such field: no limit."""
         today = time.strftime("%Y-%m-%d", time.gmtime())
         with self._day_lock:
             day, by = self._day
@@ -803,9 +806,24 @@ class Link:
             if len(guests) >= GUESTS_SESSIONS or len(opened) >= SESSIONS:
                 return FULL
         session.vouched = True
-        self._note({"t": "auth", "s": session.n} if g is None else {"t": "auth", "s": session.n, "left": max(0, self.left(g) - LET_IN)})
+        if g is not None:   # (a first slice, never the whole of what is left: every page of theirs would be given it)
+            session.allowed = min(SLICE, max(0, self.left(g) - LET_IN))
+        self._note({"t": "auth", "s": session.n} if g is None else {"t": "auth", "s": session.n, "left": session.allowed})
         self._charge(g, LET_IN)
         return ""
+
+    def _more(self, s: Session):
+        """A guest's page has used most of what the relay was told it may pass on: tell it a new total
+        ({"t":"left","s":N,"left":M}, M counted from when the page was let in), a slice beyond what has arrived and
+        never beyond what is left of the guest's share. So what the relay can pass on before this PC has counted it
+        is a slice a page, however many pages a guest opens and ends."""
+        if s.allowed is None or s.state != "open" or s.allowed - s.arrived > SLICE // 2:
+            return
+        total = s.arrived + min(SLICE, max(0, self.left(s.guest) - 1))   # (less the note's own cost)
+        if total > s.allowed:
+            s.allowed = total
+            self._note({"t": "left", "s": s.n, "left": total})
+            self._charge(s.guest)
 
     def forget(self, session: Session, tell: bool):
         if self._sessions.get(session.n) is session:
@@ -1054,7 +1072,9 @@ class Link:
             raise wsclient.WsError("a relay message that couldn't be read") from None
         s = self._sessions.get(n)
         if s is not None and s.vouched:   # (one relay message from a let-in page, whatever is in it: the relay took one for it)
+            s.arrived += 1
             self._charge(s.guest)
+            self._more(s)
         elif s is None:   # a guest's page ended here a moment ago: the relay took one for this too. Counted, and nothing is fed
             with self._day_lock:
                 g = self._ended.get(n)
