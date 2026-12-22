@@ -22977,15 +22977,18 @@ def _guest_make():
             F.JOBS, F.GPU_QUEUE, voices.get_voice, pipeline.estimate, doctor.log, guest_api.disk, songs.remade, songs.register_song, F._options)
     has_ff = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
-    def by_soundfile(src, dst, seconds):   # stands in for ffmpeg's one read where there's none (GitHub's runner)
+    def by_soundfile(src, dst, seconds, own=None):   # stands in for ffmpeg's one read where there's none (GitHub's runner)
         try:
-            data, sr = sf.read(str(src), dtype="float32")
+            data, sr = sf.read(str(src), dtype="float32", always_2d=True)
         except Exception:   # noqa: BLE001
             raise ValueError("not a song")
         data = data[: int(seconds * sr)]
         if not len(data):
             raise ValueError("nothing in it decodes")
-        sf.write(str(dst), data, sr, format="FLAC", subtype="PCM_24")   # (its own writing of it: never the bytes that came)
+        with sf.SoundFile(str(dst), "w", sr, data.shape[1], format="FLAC", subtype="PCM_24") as f:   # (its own writing of it: never the bytes that came)
+            if own:
+                f.comment = own
+            f.write(data)
         return len(data) / sr
     read_once = real[13] if has_ff else by_soundfile
     real_bounds, real_spent, real_made = dict(guest.BOUNDS), dict(guest._SPENT), dict(jobs._MADE)
@@ -23002,7 +23005,8 @@ def _guest_make():
     pipeline.estimate = lambda song, opts: {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "stems_cached": True, "song_seconds": 1.0,
                                             "backing_quiet": None, "where": "C:\\Users\\someone\\cache"}
     guest_api.disk = lambda mark: (asked_room.append(mark), room[0])[1]
-    songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
+    tags = []
+    songs.remade = lambda src, dst, seconds, own=None: (decoded.append("remade"), tags.append(own), read_once(src, dst, seconds, own))[2]
     songs.register_song = lambda *a, **kw: (decoded.append("library"), real[14](*a, **kw))[1]
     guest._SPENT.clear()
     jobs._MADE.clear()
@@ -23109,11 +23113,11 @@ def _guest_make():
         ask = bring(robin, tone(0.06), "short.flac", said=len(tone(0.06)) + 10)   # (it ended early)
         assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and decoded == ["remade"] and here() == files
         # a fault that is a missing key or index is a fault, not "not found": one sentence for the guest, a line for the owner with its type only
-        def faulty(src, dst, seconds):
+        def faulty(src, dst, seconds, own=None):
             raise KeyError("C:\\Users\\someone\\uploads")
         songs.remade, n_log = faulty, len(logged)
         ask = bring(robin, tone(0.06), "fault.flac")
-        songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
+        songs.remade = lambda src, dst, seconds, own=None: (decoded.append("remade"), tags.append(own), read_once(src, dst, seconds, own))[2]
         assert (ask.status, err(ask)) == (500, guest_api.SORRY) and len(logged) == n_log + 1 and logged[-1].endswith("(POST /api/upload): KeyError") and here() == files, (ask.status, logged[-1:])
         # the song is what this PC made of the file, never the bytes sent: a FLAC whatever the name said, with none of the file's own tags
         buf = io.BytesIO()
@@ -23201,8 +23205,33 @@ def _guest_make():
         mine = ask.json()
         assert ask.status == 200 and mine["name"] == "Mine.flac" and b"owner" not in bytes(ask.out) and mine["id"] != own_song["id"]
         assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER} and songs.song_meta(own_song["id"])["name"] == "The owner's name for it.flac"
-        hers = bring(dana, o_bytes, "Hers.flac").json()   # two guests who bring the same file hold one song, each under their own name
-        assert hers["id"] == mine["id"] and hers["name"] == "Hers.flac" and songs.holders(songs.song_meta(mine["id"])) == {ROBIN, DANA}
+        # a guest's song is theirs alone: the kept file carries one tag of theirs (never their mark), so two guests who
+        # bring the same file have a song each, with the same keys, and nothing is written on the first one's
+        own_r, own_d = (hashlib.sha256(f"kept for {m}".encode()).hexdigest()[:16] for m in (ROBIN, DANA))
+        robins = (up / f"{mine['id']}.json").read_bytes()
+        assert tags[-1] == own_r == guest_api._own(ROBIN) and own_r.encode() in (up / mine["file"]).read_bytes() and ROBIN.encode() not in (up / mine["file"]).read_bytes()
+        hers = bring(dana, o_bytes, "Hers.flac").json()
+        assert hers["id"] != mine["id"] and hers["name"] == "Hers.flac" and set(hers) == set(mine) and tags[-1] == own_d != own_r
+        assert songs.holders(songs.song_meta(mine["id"])) == {ROBIN} and songs.holders(songs.song_meta(hers["id"])) == {DANA} and (up / f"{mine['id']}.json").read_bytes() == robins
+        # the same by the other door: a file this PC kept (for the owner, with no tag: what a guest's own writing of
+        # a song comes out as without theirs) brought back by a guest is still their own song, the owner's untouched
+        read_once(up / own_song["file"], path("cache_dir") / "k.flac", 10)
+        kept_as_made = (path("cache_dir") / "k.flac").read_bytes()
+        read_once(path("cache_dir") / "k.flac", path("cache_dir") / "k2.flac", 10)
+        assert (path("cache_dir") / "k2.flac").read_bytes() == kept_as_made, "the one read doesn't give the same file twice: the case below proves nothing"
+        (path("cache_dir") / "k2.flac").unlink()
+        jobs.ORIGIN.h = None
+        owners_kept = real[14](path("cache_dir") / "k.flac", "Kept for the owner.flac")
+        owners_json = (up / f"{owners_kept['id']}.json").read_bytes()
+        guest._SPENT.pop((ROBIN, "uploads"), None)   # (a new hour)
+        back = bring(robin, kept_as_made, "Back again.flac")
+        # (it is the sound they brought before, so it is the song they have: theirs, under the name they give it now)
+        assert back.status == 200 and back.json()["id"] == mine["id"] != owners_kept["id"] and back.json()["name"] == "Back again.flac" and set(back.json()) == set(mine), (back.status, back.json().get("id"))
+        assert (up / f"{owners_kept['id']}.json").read_bytes() == owners_json and songs.holders(songs.song_meta(owners_kept["id"])) == {songs.OWNER}
+        again = bring(robin, (up / back.json()["file"]).read_bytes(), "Back again.flac")   # (their own kept file, brought back: the song they have)
+        assert again.status == 200 and again.json()["id"] == back.json()["id"] and songs.holders(songs.song_meta(back.json()["id"])) == {ROBIN}
+        src = inspect.getsource(guest_api._bring)
+        assert 'guest.bound("song_s") + 1, _own(mark))' in src and 'guest.bound("song_s") + 1, _own(mark))' in inspect.getsource(guest_api._fetch)
         made_by(ROBIN, lambda: songs.hold(own_song["id"], "Mine.flac"))   # (a song held with the owner, as a video fetched before is)
         assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER, ROBIN}
         # a name of theirs is text: one line, and never where the file goes

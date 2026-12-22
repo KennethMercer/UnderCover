@@ -357,8 +357,9 @@ def _bringing(song_id: str):
 
 
 def holders(meta: dict) -> set:
-    """Who holds a song: guests' marks and OWNER. A song is named by its content, so two people who bring the same
-    file hold one song. No list: the owner's alone, as every song was before guests. In a list only OWNER and a
+    """Who holds a song: guests' marks and OWNER. A song is named by its content; a guest's kept file carries a tag of
+    their own (remade), so what a guest brings or fetches is theirs alone, and a song comes to have more than one
+    holder only when the owner brings in a guest's kept file. No list: the owner's alone, as every song was before guests. In a list only OWNER and a
     mark count; a list with neither is nobody's (never read as the owner's alone, and never as a guest's)."""
     got = meta.get("holders")
     if not isinstance(got, list) or not got:

@@ -535,7 +535,7 @@ def _bring(h, mark):
             if guest.audio_kind(f) is None:
                 return h._error(NOT_AUDIO)
         try:
-            seconds = songs.remade(tmp, made, guest.bound("song_s") + 1)
+            seconds = songs.remade(tmp, made, guest.bound("song_s") + 1, _own(mark))
         except ValueError:
             return h._error(NOT_AUDIO)
         tmp.unlink(missing_ok=True)   # (what they sent has been read for the only time)
@@ -655,6 +655,14 @@ def _search(h, mark):
     return _asked_youtube(h, "search", mark, ask)
 
 
+def _own(mark) -> str:
+    """The one tag in a song kept for a guest, brought or fetched (songs.remade): the same for all that is theirs and
+    unlike anyone else's, so the kept file, and with it the song (named by its content), is theirs alone. Whatever
+    they send or ask for, they never land on a song of the owner's or of another guest's, and nothing is written on
+    one. A hash, not their mark itself: the file is theirs to take away."""
+    return hashlib.sha256(f"kept for {mark}".encode("ascii")).hexdigest()[:16]
+
+
 def _fetch(h, mark):
     """POST /api/songs/youtube for a guest: a YouTube video by its id, fetched as a song they hold. Counted and their
     room asked before anything goes out; the video's name and length asked of YouTube and held to a guest's song;
@@ -680,12 +688,10 @@ def _fetch(h, mark):
         guest.check("song_s", r.duration or None)   # (no length: a video that is live, or one YouTube won't measure)
         if storage.start_writing():   # (the owner is moving UnderCover's folders: nothing is written meanwhile)
             return h._error(BUSY, 409)
-        own = hashlib.sha256(f"kept for {mark}".encode("ascii")).hexdigest()[:16]   # (not their mark itself: the file is theirs to take away)
-
         def kept(f, name, sha, extra):   # what was fetched is read once more as a song a guest brings is, and only that is kept
             made = Path(f).with_name("kept.flac")
             try:
-                songs.remade(Path(f), made, guest.bound("song_s") + 1, own)
+                songs.remade(Path(f), made, guest.bound("song_s") + 1, _own(mark))
                 return songs.register_song(made, name, None, extra)
             except ValueError:
                 raise ModelError("Downloaded the song but couldn't read it as audio.") from None

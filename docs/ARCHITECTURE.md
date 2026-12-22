@@ -385,8 +385,11 @@ before the body is read; then its first bytes must be an audio container's (`cor
 over an mp3's tag and holds what follows to the same rule): the first, cheap no. Then it is read once
 (`frontman/songs.remade`): by ffmpeg with the readers it may use named (plain audio containers, none that opens
 another file), from the file only, with a time limit, and written again as a FLAC of this PC's making, in mono or
-stereo, at most a guest's song long, without its tags. That FLAC is the song and names it; nothing after the door
-reads the bytes a guest sent. Every voice a cover names (the lead, a backing voice, a second
+stereo, at most a guest's song long, without its tags and with one tag of the guest's own (`guest_api._own`: a
+hash, not their mark). That FLAC is the song and names it; nothing after the door reads the bytes a guest sent. A
+song is named by its content, and the tag makes a guest's kept file unlike anyone else's writing of the same sound:
+whatever a guest brings or fetches, the song is theirs alone, never the owner's or another guest's, and nothing is
+written on one of those. Every voice a cover names (the lead, a backing voice, a second
 singer; for a cover made again, its own) is found by `guest_api.voice` first. A guest's cover stops only their own
 song preparations. A guest's search and a song they fetch go out from the owner's address (`_search`, `_fetch`): each
 is counted by the hour before anything goes out, one of each at a time for a person, and no address a guest gives is
@@ -397,7 +400,7 @@ the same length (`songs.download(upto=)`); what was fetched is then read once mo
 (`songs.remade`), and only that is kept; the Doctor's log has a line with who asked and which video. What anyone
 else has fetched plays no part in a guest's fetch: which videos are here is never asked for them
 (`songs.download(known=False)`), their fetch is remembered for nobody (`youtube_songs.json` is the owner's alone),
-and the kept file carries one tag of theirs (a hash, not their mark), so the song is theirs alone and the answer is
+and the kept file carries the same tag of theirs as a brought song's, so the song is theirs alone and the answer is
 the same whoever else has the video. Only a video they fetched themselves and still hold alone is given again
 without a fetch. What goes out to YouTube from the owner's address also has one total for all guests together, by
 the hour (`guest.TOGETHER`: searches and fetches), because YouTube's own limit is on that address whoever asked.
