@@ -649,7 +649,11 @@ def answer(h, method: str, p: str):
                 h.close_connection = True
                 return h._error(str(e), e.status)
             except LookupError as e:   # not theirs, or not there: a sentence of ours, never a key or a path a fault names
-                return h._error(str(e) if type(e) is LookupError and not _pcs(str(e)) else "Not found", 404)
+                if type(e) is LookupError:
+                    return h._error("Not found" if _pcs(str(e)) else str(e), 404)
+                # (a missing key or index is a LookupError too, and a fault: the owner hears of it as of any other)
+                doctor.log(f"A guest's request failed on this PC ({method} {rx.pattern}): {type(e).__name__}")
+                return h._error(SORRY, 500)
             except (ModelError, speak.SpeakError) as e:   # the engine's own refusal, written for the owner: said only when
                 return h._error(SORRY if _pcs(str(e)) else str(e))   # it names nothing of the PC's
             except remotelink.Gone:   # the page went away or stopped: no fault of the PC's, and no line for the owner

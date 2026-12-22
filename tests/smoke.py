@@ -22610,8 +22610,8 @@ def _guest_reads():
             raise KeyError("D:\\UnderCover\\uploads\\" + song_id)
         real_for, songs.song_for = songs.song_for, lost
         try:
-            ask = run(robin, f"/api/songs/{r_song['id']}")
-            assert ask.status == 404 and ask.json() == {"error": "Not found"}, ask.json()
+            ask = run(robin, f"/api/songs/{r_song['id']}")   # (a missing key is a fault, and said as one: the owner's Doctor hears its type)
+            assert ask.status == 500 and ask.json() == {"error": guest_api.SORRY}, ask.json()
         finally:
             songs.song_for = real_for
         # none of it for a guest who doesn't make
@@ -22792,6 +22792,13 @@ def _guest_make():
         guest.BOUNDS.update(real_bounds)
         ask = bring(robin, tone(0.06), "short.flac", said=len(tone(0.06)) + 10)   # (it ended early)
         assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and decoded == ["remade"] and here() == files
+        # a fault that is a missing key or index is a fault, not "not found": one sentence for the guest, a line for the owner with its type only
+        def faulty(src, dst, seconds):
+            raise KeyError("C:\\Users\\someone\\uploads")
+        songs.remade, n_log = faulty, len(logged)
+        ask = bring(robin, tone(0.06), "fault.flac")
+        songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
+        assert (ask.status, err(ask)) == (500, guest_api.SORRY) and len(logged) == n_log + 1 and logged[-1].endswith("(POST /api/upload): KeyError") and here() == files, (ask.status, logged[-1:])
         # the song is what this PC made of the file, never the bytes sent: a FLAC whatever the name said, with none of the file's own tags
         buf = io.BytesIO()
         with sf.SoundFile(buf, "w", 44100, 1, format="FLAC") as f_:
@@ -22851,6 +22858,7 @@ def _guest_make():
         server.RemoteHandler(ask).run()
         assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and here() == files and len(logged) == n_log and storage._WRITES["n"] == 0
         # a song that is here already (the owner's): the guest comes to hold it under their own name, and reads nobody else's
+        guest._SPENT.pop((ROBIN, "uploads"), None)   # (a new hour)
         o_bytes = tone(0.08)
         (path("cache_dir") / "o.flac").parent.mkdir(parents=True, exist_ok=True)
         (path("cache_dir") / "o.flac").write_bytes(o_bytes)
