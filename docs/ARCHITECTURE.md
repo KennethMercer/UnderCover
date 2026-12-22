@@ -385,7 +385,13 @@ before the body is read; then its first bytes must be an audio container's (`cor
 over an mp3's tag and holds what follows to the same rule) before any decoder opens it, and its length as decoded
 a guest's song's before the library sees it. Every voice a cover names (the lead, a backing voice, a second
 singer; for a cover made again, its own) is found by `guest_api.voice` first. A guest's cover stops only their own
-song preparations. A check lists the routes still to build; the list must be empty before sharing is switched on.
+song preparations. A guest's search and a song they fetch go out from the owner's address (`_search`, `_fetch`): each
+is counted by the hour before anything goes out, one of each at a time for a person, and no address a guest gives is
+ever fetched. A song is asked for by a YouTube video's id (a search result's, or read out of a YouTube link by
+`_video_id`); its name and length are asked of YouTube (`songs.video`), never taken from the request; a video longer
+than a guest's song, or with no length, is refused before the download, and the download and its decode are bounded to
+the same length (`songs.download(upto=)`); the Doctor's log has a line with who asked and which video. A check lists
+the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and

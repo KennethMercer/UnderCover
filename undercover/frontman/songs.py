@@ -166,6 +166,29 @@ def from_link(url: str) -> SongResult:
                       channel=ch, duration=float(e.get("duration") or 0))
 
 
+def video(video_id) -> SongResult:
+    """A YouTube video by its id, as YouTube describes it now (its title, channel and length), for a request whose
+    own words about it aren't taken (a guest's). Its address is made here. A video with no length yet (one that is
+    live) has length 0."""
+    if not (isinstance(video_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id)):
+        raise ModelError("That isn't a YouTube video. Search again.")
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    with _ydl(skip_download=True, noplaylist=True) as ydl:
+        try:
+            e = ydl.extract_info(url, download=False)
+        except Exception as ex:
+            raise ModelError(f"Couldn't read that video ({_short(ex)}).")
+    e = e if isinstance(e, dict) else {}
+    ch = e.get("channel") or e.get("uploader") or ""
+    live = bool(e.get("is_live")) or e.get("live_status") in ("is_live", "is_upcoming", "post_live")
+    try:
+        seconds = 0.0 if live else float(e.get("duration") or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    return SongResult(id=video_id, url=url, raw_title=str(e.get("title") or "song"), title=_display_title(str(e.get("title") or "song"), str(ch)),
+                      channel=str(ch), duration=seconds)
+
+
 def _known() -> dict:
     f = path("cache_dir") / "youtube_songs.json"
     try:
@@ -180,14 +203,16 @@ def known_song(video_id: str) -> str | None:
     return sid if sid and (path("uploads_dir") / f"{sid}.json").exists() else None
 
 
-def download(r: SongResult, register, progress=None) -> dict:
+def download(r: SongResult, register, progress=None, upto: float | None = None) -> dict:
     """Fetch the audio and hand it to `register(tmp_path, name, None, extra)` (server.register_song).
-    Returns the song metadata. Videos fetched before are reused."""
+    Returns the song metadata. Videos fetched before are reused. upto: a shorter bound than a song's own (a guest's
+    song), in seconds."""
+    upto = MAX_SONG_S if upto is None else min(upto, MAX_SONG_S)   # (the song rule is read now: never bound at import)
     sid = known_song(r.id)
     if sid:
         return hold(sid, r.title)   # (a guest who fetches a video that is here comes to hold its song)
-    if r.duration and r.duration > MAX_SONG_S:
-        raise ModelError(f"'{r.title}' is {round(r.duration / 60)} minutes long. Pick a single song (under 20 minutes).")
+    if r.duration and r.duration > upto:
+        raise ModelError(f"'{r.title}' is {round(r.duration / 60)} minutes long. Pick a single song (under {round(upto / 60)} minutes).")
     work = path("cache_dir") / f"yt_{uuid.uuid4().hex[:8]}"
     work.mkdir(parents=True)
     try:
@@ -195,7 +220,7 @@ def download(r: SongResult, register, progress=None) -> dict:
         # second past the song rule, so audio that reaches it is known to run longer
         opts = {"format": "bestaudio/best", "outtmpl": str(work / "song.%(ext)s"), "noplaylist": True,
                 "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "flac"}],
-                "postprocessor_args": {"extractaudio": ["-t", str(MAX_SONG_S + 1)]}}
+                "postprocessor_args": {"extractaudio": ["-t", str(upto + 1)]}}
         if progress:
             def hook(d):
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
@@ -218,9 +243,9 @@ def download(r: SongResult, register, progress=None) -> dict:
         # decoded once more by ffmpeg itself, to the bound: a file that came as FLAC skips yt-dlp's conversion (and its
         # -t), and its own header may say less than it holds; the length is judged from what ffmpeg wrote
         f = work / "bounded.flac"
-        _bounded(got, f, MAX_SONG_S + 1)
-        if sf.info(str(f)).duration > MAX_SONG_S + 0.5:   # it ran to the bound: longer than a song, whatever it said
-            raise ModelError(f"'{r.title}' runs longer than 20 minutes. Pick a single song (under 20 minutes).")
+        _bounded(got, f, upto + 1)
+        if sf.info(str(f)).duration > upto + 0.5:   # it ran to the bound: longer than a song, whatever it said
+            raise ModelError(f"'{r.title}' runs longer than {round(upto / 60)} minutes. Pick a single song (under {round(upto / 60)} minutes).")
         name = re.sub(r'[<>:"/\\|?*]+', "_", r.title).strip() + ".flac"
         meta = register(f, name, None, {"title": r.title, "source_url": r.url, "youtube_id": r.id})
         k = _known()
