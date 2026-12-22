@@ -404,6 +404,12 @@ and the kept file carries the same tag of theirs as a brought song's, so the son
 the same whoever else has the video. Only a video they fetched themselves and still hold alone is given again
 without a fetch. What goes out to YouTube from the owner's address also has one total for all guests together, by
 the hour (`guest.TOGETHER`: searches and fetches), because YouTube's own limit is on that address whoever asked.
+A guest's speech (`guest_api._spoken`, `_speak`) is asked of SpeakEasy's own route with a body made by the gate, never
+the guest's: the text held to a guest's length before anything is planned, the voice found by `guest_api.voice`, the
+numbers held to their ranges, a Reader and a pace only by SpeakEasy's own names. The job is the guest's own, under the
+person's cap, with their room asked right before it is made (`before`, as a cover's). The answer goes by its keys and
+never says how much is waiting on the PC. Opening SpeakEasy warms nothing for a guest: their first speech starts the
+engine, and its estimate says so.
 A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).

@@ -337,6 +337,7 @@ PLAN_KEYS = ("voice", "mode", "reader", "auto", "reader_label", "reader_hz", "ta
 NO_VOICE = "That voice isn't on this PC."
 NUDGE = 12.0   # semitones either way a guest may move a reading's pitch
 ESTIMATE_KEYS = ("estimate", "audio_seconds", "sentences", "mode", "first_s", "first_why")
+SPOKEN_KEYS = ("job", "sentences", "estimate", "audio_seconds")   # a speech started (its plan goes by PLAN_KEYS; never how much waits on this PC)
 KEY_KEYS = ("tonic", "mode", "name", "confidence")
 SORRY = "That didn't work on this PC. Try again in a while."
 
@@ -388,14 +389,28 @@ def speak_plan(q: dict) -> dict:
                             False if q.get("cadence") in ("0", "false") else None, q.get("pace"), r["v"]), PLAN_KEYS)
 
 
-def speak_estimate(q: dict, own=None) -> dict:
-    """How long a speech would take. The text is held to a guest's length first: nothing is planned for more."""
-    from ..speakeasy import api as speakeasy_api
+def _spoken(q: dict, own=None) -> dict:
+    """What a guest asks a speech to be, as the owner's route is handed it: a body of our making, never theirs. The
+    text held to a guest's length first (nothing is planned for more); the voice theirs to name (voice()); its
+    numbers in their ranges; a Reader and a pace only as one of SpeakEasy's own, by name (anything else is the usual
+    one); and the three switches as what they are (with the voice's cadence or not, read again, the Reader's plan)."""
+    from ..speakeasy import tts
     text = q.get("text") if isinstance(q.get("text"), str) else ""
     guest.check("speech_chars", len(text.strip()), own)
     r = _reading(q)
-    return _ours(speakeasy_api._estimate({**q, "text": text, "voice": r["v"].name, "speed": r["speed"], "nudge": r["nudge"]}),
-                 ESTIMATE_KEYS, ("first_why",))
+    reader, pace, cadence = q.get("reader"), q.get("pace"), q.get("cadence")
+    return {"text": text, "voice": r["v"].name, "speed": r["speed"], "nudge": r["nudge"],
+            "reader": reader if isinstance(reader, str) and reader in tts.READERS else "auto",
+            "pace": pace if isinstance(pace, str) and pace in speak.PACES else None,
+            "cadence": False if cadence is False or cadence in ("0", "false") else None,
+            **({"mode": "reader"} if q.get("mode") == "reader" else {}),
+            **({"reseed": True} if q.get("reseed") is True else {})}
+
+
+def speak_estimate(q: dict, own=None) -> dict:
+    """How long a speech would take, asked in the page's address or in a body (a long text)."""
+    from ..speakeasy import api as speakeasy_api
+    return _ours(speakeasy_api._estimate(_spoken(q, own)), ESTIMATE_KEYS, ("first_why",))
 
 
 def song_key(mark, song_id) -> dict:
@@ -584,6 +599,29 @@ def _cover_again(h, mark, item_id):
     return _asked(h, ("job",), frontman_api._cover_again, item_id, h._body(), it=it, find=_to_use(mark), before=lambda: check_room(mark))
 
 
+def _speak_estimate(h, mark):
+    return h._json(speak_estimate(h._body()))
+
+
+def _speak_warm(h, mark):
+    """POST /api/speak/warm for a guest: nothing. The owner's page warms the speech engine when SpeakEasy is opened;
+    a guest opening it loads nothing on this PC. Their first speech starts the engine, and its estimate says so."""
+    h._body()   # (read what the page sent, or it's taken for the start of its next request on the same connection)
+    return h._json({"queued": False})
+
+
+def _speak(h, mark):
+    """A speech: the guest's own job. The owner's route is handed a body made here (_spoken) and asked for their room
+    right before the job is made; what it answers is given by its keys, its plan by a plan's."""
+    from ..speakeasy import api as speakeasy_api
+    kept = _Kept(h)
+    speakeasy_api._start(kept, _spoken(h._body()), before=lambda: check_room(mark))
+    out = kept.out if isinstance(kept.out, dict) and kept.status == 200 else None
+    if out is None or not isinstance(out.get("plan"), dict):
+        return h._error(SORRY, 500)
+    return h._json({**_ours(out, SPOKEN_KEYS), "plan": _ours(out["plan"], PLAN_KEYS)})
+
+
 # -- what a guest asks of YouTube ---------------------------------------------------------------------------------------
 # A search and a song from a link go out from the owner's address, so: each is counted by the hour before anything
 # goes out, one of each at a time for a person, and a guest never names an address. A song is asked for by a YouTube
@@ -744,6 +782,9 @@ ANSWERS = [
     ("POST", r"/api/covers", _cover),
     ("POST", r"/api/history/([0-9a-f]{10})/again", _cover_again),
     ("POST", r"/api/songs/([0-9a-f]{16})/presep", _prepare),
+    ("POST", r"/api/speak/estimate", _speak_estimate),
+    ("POST", r"/api/speak/warm", _speak_warm),
+    ("POST", r"/api/speak", _speak),
     ("GET", r"/api/songs/search", _search),
     ("POST", r"/api/songs/youtube", _fetch),
     ("GET", r"(/api/themes)", _themes),
