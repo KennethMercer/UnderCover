@@ -31,8 +31,10 @@
 // - Pushed status, shell to frame: {t:"state", status, jobs, fresh, ask}. For fresh ms after one (10 s if it has no
 //   fresh; 0 drops it), a GET of exactly /api/status or /api/jobs is answered from it with no traffic. A part that is
 //   undefined isn't known: while the state is fresh, that GET reaches the PC once and its answer is given again until
-//   the part is named in ask (the PC's "it changed, too large to push"), which lets one more through. Nothing else
-//   polls while the state is fresh: the PC says when something changed.
+//   the part is named in ask (the PC's "it changed, too large to push"), which lets one more through: at most one
+//   every ASK_FLOOR (15 s) a part, counted from that part's last fetch; an ask sooner is put off to then, never dropped
+//   (the page is given the last answer meanwhile). Nothing else polls while the state is fresh: the PC says when
+//   something changed. The seed's "polls" may set "ask" too.
 // - Polls: without a fresh pushed state, those two GETs still reach the PC only now and then (every relay message
 //   counts against the account's day): /api/jobs every POLL_JOBS_BUSY while the last answer shows a job running or
 //   queued and every POLL_JOBS_IDLE otherwise, /api/status every POLL_STATUS, and never while the page is hidden
@@ -47,12 +49,84 @@
 "use strict";
 (function () {
   const W = window, D = document;
+  // WebRTC is outside every policy the frame has (connect-src doesn't govern it; Chrome doesn't enforce webrtc
+  // 'block'): its constructors go before any page script runs, and the frame can make no other window to find them
+  // in (the maintainers' notes, CounterIntelligence, CI-107)
+  for (const k of Object.getOwnPropertyNames(W)) {
+    if (!/^(webkit)?RTC/.test(k)) continue;
+    try { delete W[k]; } catch (e) { /* kept below */ }
+    if (k in W) try { Object.defineProperty(W, k, { value: undefined, writable: false, configurable: false }); } catch (e) { /* none left to try */ }
+  }
+  // Resource hints are outside it too: a <link rel=preconnect> (or dns-prefetch) reaches its host whatever the policy
+  // says. So HTML text the page puts into a document is parsed first in an inert template, where nothing is fetched,
+  // and every <link> whose rel isn't one the page itself uses (stylesheet, icon) is taken out before the nodes go in;
+  // a document parsed from text (DOMParser, parseHTMLUnsafe) is cleaned the same way before the page gets it (CI-107).
+  // Text without "<link" (in any case) passes untouched. Links built by script aren't covered: no script of a PC's
+  // runs here, and the page's own code never sets a rel (tests/smoke.py checks that).
+  // ---- markup cleaning begins (the one place the shim touches HTML text; tests/smoke.py reads it apart)
+  (function () {
+    const KEEP = new Set(["stylesheet", "icon"]);
+    const own = (o, k) => o && Object.getOwnPropertyDescriptor(o, k);
+    const inner = own(Element.prototype, "innerHTML");
+    function scrub(root) {   // root: a fragment or a document, never the live page
+      for (const l of root.querySelectorAll("link")) {
+        const rel = (l.getAttribute("rel") || "").toLowerCase().split(/[\t\n\f\r ]+/).filter(Boolean);
+        if (!rel.length || !rel.every(r => KEEP.has(r))) l.remove();
+      }
+      for (const t of root.querySelectorAll("template")) scrub(t.content);
+    }
+    function clean(html) {
+      const s = String(html);
+      if (!/<link/i.test(s)) return s;
+      const t = D.createElement("template");
+      inner.set.call(t, s);
+      scrub(t.content);
+      return inner.get.call(t);
+    }
+    const setter = (proto, k) => {
+      const d = own(proto, k);
+      if (d && d.set) Object.defineProperty(proto, k, Object.assign({}, d, { set(v) { d.set.call(this, clean(v)); } }));
+    };
+    const method = (proto, k, at, how) => {
+      const d = own(proto, k);
+      if (d && typeof d.value === "function") {
+        const f = d.value;
+        Object.defineProperty(proto, k, Object.assign({}, d, { value: how || function () { const a = [...arguments]; if (a.length > at) a[at] = clean(a[at]); return f.apply(this, a); } }));
+      }
+    };
+    setter(Element.prototype, "innerHTML");
+    setter(Element.prototype, "outerHTML");
+    method(Element.prototype, "insertAdjacentHTML", 1);
+    method(Element.prototype, "setHTMLUnsafe", 0);
+    if (W.ShadowRoot) { setter(ShadowRoot.prototype, "innerHTML"); method(ShadowRoot.prototype, "setHTMLUnsafe", 0); }
+    method(Range.prototype, "createContextualFragment", 0);
+    for (const k of ["write", "writeln"]) {
+      const d = own(Document.prototype, k);
+      if (d) Object.defineProperty(Document.prototype, k, Object.assign({}, d, { value: function () { return d.value.apply(this, [...arguments].map(clean)); } }));
+    }
+    const ec = own(Document.prototype, "execCommand");
+    if (ec) Object.defineProperty(Document.prototype, "execCommand", Object.assign({}, ec, { value: function (cmd, ui, v) {
+      return ec.value.call(this, cmd, ui, String(cmd).toLowerCase() === "inserthtml" ? clean(v) : v);
+    } }));
+    const pfs = own(DOMParser.prototype, "parseFromString");
+    if (pfs) Object.defineProperty(DOMParser.prototype, "parseFromString", Object.assign({}, pfs, { value: function () {
+      const doc = pfs.value.apply(this, arguments);
+      scrub(doc);
+      return doc;
+    } }));
+    if (typeof Document.parseHTMLUnsafe === "function") {
+      const f = Document.parseHTMLUnsafe;
+      Object.defineProperty(Document, "parseHTMLUnsafe", { value: function () { const doc = f.apply(this, arguments); scrub(doc); return doc; }, writable: true, configurable: true });
+    }
+  })();
+  // ---- markup cleaning ends
   const CHUNK = 65536, FIRST_GRANT = 1 << 20, STORE_CAP = 256 * 1024, BLOB_CAP = 200 * 1024 * 1024;
   const BODY_CAP = 2 * 1024 * 1024 * 1024, XHR_CAP = 256 * 1024 * 1024, ES_CAP = 4 * 1024 * 1024, CSS_CAP = 2 * 1024 * 1024;
   const SEED_CAP = 1024 * 1024, STATE_FRESH = 10000, STATE_MAX = 3615000;
   const ES_FLOOR = 3000, ES_SHORT = 10000, ES_QUICK = 5;   // an EventSource waits at least 3 s; 5 streams under 10 s in a row end it
   const POLL_JOBS_BUSY = 15000, POLL_JOBS_IDLE = 60000, POLL_STATUS = 60000;   // ms between polls that reach the PC
   const POLL_FLOOR = 50, POLL_CEILING = 3600000, POLL_CAP = 4 * 1024 * 1024;   // a seed's intervals are held inside these
+  const ASK_FLOOR = 15000;   // a pushed part named in ask reaches the PC at most this often (the maintainers' notes, CounterIntelligence, CI-115)
   const WRITES = new Set(["POST", "PUT", "DELETE", "PATCH"]);
   const METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"]);
   const PASS = new Set(["content-type", "range", "if-none-match", "x-filename", "x-name"]);
@@ -108,7 +182,7 @@
       if (typeof store[k] === "string") local._put(k, store[k]);   // what doesn't fit is dropped
     }
   }
-  const every = { jobs_busy: POLL_JOBS_BUSY, jobs_idle: POLL_JOBS_IDLE, status: POLL_STATUS, feed: ES_FLOOR };
+  const every = { jobs_busy: POLL_JOBS_BUSY, jobs_idle: POLL_JOBS_IDLE, status: POLL_STATUS, feed: ES_FLOOR, ask: ASK_FLOOR };
   function pollTimes(o) {
     if (!o || typeof o !== "object") return;
     for (const k of Object.keys(every)) {
@@ -268,7 +342,7 @@
 
   // ------------------------------------------------------------ polls: /api/status and /api/jobs, kept and throttled
   const polls = new Map([["/api/status", {}], ["/api/jobs", {}]]);
-  const ASK = new Map([["status", "/api/status"], ["jobs", "/api/jobs"]]);   // a pushed part's name -> its poll (never a path built from it)   // path -> {last: {s, h, body}, at, job, dirty, busy}
+  const ASK = new Map([["status", "/api/status"], ["jobs", "/api/jobs"]]);   // a pushed part's name -> its poll (never a path built from it)
   const running = j => !!j && typeof j === "object" && !j.final && !["done", "error", "cancelled", "paused", "lost"].includes(j.state);
   function busyIn(bytes) {   // the jobs answer shows one running or queued (jobs.js's isRunning)
     try {
@@ -281,7 +355,12 @@
   function pushed() { return !!state && Date.now() - state.at < state.fresh; }   // the PC tells us when things change
   function due(p) {
     const q = polls.get(p);
-    if (!q.last || q.asked) return true;
+    if (!q.last) return true;
+    if (q.asked) {   // the PC said it changed: once the floor since this part's last fetch is up
+      const wait = q.at + every.ask - Date.now();
+      if (wait <= 0) return true;
+      later(p, wait);
+    }
     if (pushed()) return false;   // (a write of the page's own is pushed within a second: no poll needed for it)
     if (q.dirty) return true;
     if (D.hidden) return false;
@@ -293,14 +372,25 @@
     q.dirty = q.asked = false; q.at = at;
     const job = collect({ m: "GET", p, h: {}, raw: true }, POLL_CAP).then(r => {
       const last = { s: r.s, h: r.h, body: concat(r.chunks), at };
-      if (!q.last || q.last.at <= at) { q.last = last; q.busy = p === "/api/jobs" && busyIn(last.body); }
-      if (asked && r.s !== 200) q.asked = true;   // (an asked part that didn't come is asked for again at the next poll)
+      const keep = asked && r.s !== 200 && q.last && q.last.s === 200;   // (a good answer isn't replaced by an asked one that failed)
+      if (!keep && (!q.last || q.last.at <= at)) { q.last = last; q.busy = p === "/api/jobs" && busyIn(last.body); }
+      if (asked && r.s !== 200) q.asked = true;   // (an asked part that didn't come is asked for again, after the floor)
       return last;
     }, e => { if (asked) q.asked = true; throw e; });
     q.job = job;
     const done = () => { if (q.job === job) q.job = null; };
     job.then(done, done);
     return job;
+  }
+  function later(p, wait) {   // an ask inside the floor: one fetch a part waits for the floor, then goes by itself
+    const q = polls.get(p);
+    if (q.later) return;
+    q.later = setTimeout(() => {
+      q.later = null;
+      if (!q.asked) return;
+      if (q.job) return void q.job.then(() => later(p, 0), () => later(p, 0));
+      if (due(p)) go(p).catch(() => {});
+    }, Math.max(wait, 0));
   }
   function poll(p, c) {
     const q = polls.get(p);

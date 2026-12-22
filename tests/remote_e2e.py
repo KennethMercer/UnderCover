@@ -166,6 +166,8 @@ class World:
         self.served: list[tuple[str, str, int]] = []  # (method, path, status) the stand-in PC answered
         self.requests: list[tuple[str, str, str]] = []  # (host, method, path) every HTTP request this server saw
         self.ws_refused = 0
+        self.sni: list[str] = []        # every TLS server name asked of this server (a preconnect sends no request)
+        self.udp: list[tuple] = []      # every UDP packet to the stand-in STUN server (WebRTC)
         self.errors: list[str] = []
         self.wav = tone_wav()
         self.started = time.time()
@@ -786,6 +788,7 @@ def start_server(world: World, cert: Path, key: Path) -> tuple[http.server.Threa
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert, key)
     ctx.set_alpn_protocols(["http/1.1"])
+    ctx.sni_callback = lambda sock, name, c: world.sni.append(name or "")
     # the TLS handshake happens in each request's thread, not in the accepting one
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -920,7 +923,8 @@ def find_chrome() -> str | None:
 
 
 def launch_chrome(exe: str, profile: Path, port: int, headed: bool) -> tuple[subprocess.Popen, Cdp]:
-    rules = ", ".join([f"MAP {h} 127.0.0.1:{port}" for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST, OFF_HOST)] + ["MAP * ~NOTFOUND"])
+    rules = ", ".join([f"MAP {h} 127.0.0.1:{port}" for h in (SITE_HOST, SUPA_HOST, LEAVE_HOST, OFF_HOST)]
+                      + [f"MAP *.{LEAVE_HOST} 127.0.0.1:{port}", "MAP * ~NOTFOUND"])
     args = [exe, f"--user-data-dir={profile}", "--remote-debugging-port=0", f"--host-resolver-rules={rules}",
             "--ignore-certificate-errors", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
             "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync",
@@ -985,6 +989,11 @@ SHELL_STATE = "(() => { const b = document.getElementById('pc-bar'); return b &&
 def link_and_open(run: Run, page: Page, w: World):
     """The link, Continue, the sign-in round trip, then the shell on its own: register, assert, ticket, the socket,
     the handshake, ENROL, HELLO and the sealed frame."""
+    if not w.registered:   # a browser that knows nothing yet: the sign-in is offered on the plain page (LIVE)
+        page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
+        page.until("(() => { const s = document.getElementById('signed-out'); return !!s && !s.hidden; })()",
+                   "a first visit offers the sign-in (LIVE)")
+        run.ok(page.js(SHOWN.format("sign-in")), "the Sign in button is on screen on a first visit")
     page.cdp.call("Page.navigate", {"url": w.link}, session=page.s)
     page.until("(() => { const l = document.getElementById('linking'); return !!l && !l.hidden; })()", "the shell shows the pending link")
     run.ok(page.js("location.pathname + location.hash") == "/", "the link's code leaves the address bar at once")
@@ -1011,7 +1020,8 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
     run.ok(dev is not None and [c for c, _ in w.asserts] == [b64u(dev)], "the assertion was asked for this browser's device key")
     run.ok(page.js("document.body.classList.contains('in-pc')"), "body has in-pc")
     run.ok(page.js("document.getElementById('pc-state').textContent") == "Connected", "#pc-state says Connected")
-    run.ok(page.js("document.getElementById('pc-name').textContent") == "TESTPC", "the bar shows the PC's name from its hello")
+    run.ok(page.js("document.getElementById('pc-name').textContent") == "\u201cTESTPC\u201d",
+           "the bar shows the PC's own name for itself as its words, in quotes (CI-106)")
     run.ok(page.js(SHOWN.format("pc-retry")) is False and page.js(SHOWN.format("pc-gone")) is False,
            "no Try again and no ended panel while connected (on screen, not just the attribute)")
     frames = page.js("[...document.querySelectorAll('iframe')].map(f => f.getAttribute('sandbox'))")
@@ -1047,6 +1057,7 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
     pushed = page.js("fetch('/api/status').then(r => r.json()).then(j => j.pushed === true && j.client === 'remote')", ctx)
     run.ok(pushed is True and polls() == before, "the frame's GET /api/status was answered from the pushed state, with no traffic",
            (pushed, before, polls()))
+    leaks(run, page, w, ctx)
     if shots:
         time.sleep(1.0)
         png = base64.b64decode(page.cdp.call("Page.captureScreenshot", {"format": "png"}, session=page.s)["data"])
@@ -1075,6 +1086,73 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
            "nothing ever asked for example.invalid")
 
 
+def leaks(run: Run, page: Page, w: World, ctx):
+    """What the frame's "no network" must also cover (the maintainers' notes, CounterIntelligence, CI-107): resource
+    hints and WebRTC, tried from script inside the frame as a taken-over page would. Every name points at this server
+    (*.example.invalid) or at a UDP port of ours, so anything that leaves is seen here."""
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
+    udp.settimeout(0.2)
+    uport = udp.getsockname()[1]
+    stop = threading.Event()
+
+    def listen():
+        while not stop.is_set():
+            try:
+                w.udp.append(udp.recvfrom(2048))
+            except OSError:
+                pass
+    threading.Thread(target=listen, daemon=True).start()
+    try:
+        made = page.js("""(() => {
+            // markup, as data from the PC put into the page's HTML would make it: every way the page can parse HTML text
+            const link = (rel, host) => `<LINK rel=" ${rel} " href="https://${host}.example.invalid/x.js" as="script">`;
+            const box = document.createElement("div");
+            document.body.appendChild(box);
+            box.innerHTML = "<b>x</b>" + link("preconnect", "pre") + link("dns-prefetch", "dns") + link("prefetch", "fetch") + link("preload", "load");
+            box.insertAdjacentHTML("beforeend", link("Preconnect", "pre2"));
+            box.appendChild(document.createRange().createContextualFragment(link("preconnect", "pre3")));
+            const d = document.createElement("div"); box.appendChild(d); d.outerHTML = link("preconnect stylesheet", "pre4");
+            box.append(...new DOMParser().parseFromString(link("preconnect", "pre5"), "text/html").head.childNodes);
+            box.insertAdjacentHTML("beforeend", '<link rel="pre&#99;onnect" href="https://pre6.example.invalid/">');   // an entity in the rel
+            box.insertAdjacentHTML("beforeend", '<template><link rel="preconnect" href="https://pre7.example.invalid/"></template>');
+            box.appendChild(box.lastChild.content.cloneNode(true));   // a template's contents, carried in
+            const host = document.createElement("div"); box.appendChild(host);
+            host.attachShadow({ mode: "open" }).innerHTML = link("preconnect", "pre8");
+            if (typeof Document.parseHTMLUnsafe === "function") box.append(...Document.parseHTMLUnsafe(link("preconnect", "pre9")).head.childNodes);
+            let made = "none", realm = "none";
+            try {   // a second realm to find WebRTC in: a nested frame's about:blank (frame-src doesn't stop that document)
+              const f = document.createElement("iframe");
+              document.body.appendChild(f);
+              const R = f.contentWindow && f.contentWindow.RTCPeerConnection;
+              if (R) { const pc = new R({ iceServers: [{ urls: "stun:127.0.0.1:%d" }] }); pc.createDataChannel("y"); pc.createOffer().then(o => pc.setLocalDescription(o)).catch(() => {}); realm = "made"; }
+              else realm = f.contentWindow ? "no RTC" : "no window";
+            } catch (e) { realm = "refused: " + e.name; }
+            try {
+              const P = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+              if (P) {
+                const pc = new P({ iceServers: [{ urls: "stun:127.0.0.1:%d" }] });
+                pc.createDataChannel("x");
+                pc.createOffer().then(o => pc.setLocalDescription(o)).catch(() => {});
+                made = "made";
+              }
+            } catch (e) { made = "refused: " + e.name; }
+            return made + " / " + realm;
+        })()""" % (uport, uport), ctx)
+        time.sleep(3.0)
+    finally:
+        stop.set()
+        time.sleep(0.3)
+        udp.close()
+    hinted = sorted({n for n in w.sni if n.endswith("." + LEAVE_HOST)} | {h for h, _, _ in w.requests if h.endswith("." + LEAVE_HOST)})
+    run.ok(made == "none / refused: SecurityError" and not w.udp,
+           "the frame's WebRTC is gone before any page script and stays gone: no constructor, none in a nested frame's realm, "
+           "and a STUN server of ours heard no packet", (made, len(w.udp)))
+    rtc = page.js("Object.getOwnPropertyNames(window).filter(k => /RTC/.test(k)).concat(typeof RTCPeerConnection)", ctx)
+    run.ok(rtc == ["undefined"], "no RTC name is left on the frame's window", rtc)
+    run.ok(not hinted, "the frame's resource hints (dns-prefetch, preconnect, prefetch, preload) reached no other host", hinted)
+
+
 def forget(run: Run, page: Page, w: World):
     """Forget on this browser, for a PC linked to Discord from here: unlinked at the relay too."""
     page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
@@ -1092,6 +1170,8 @@ def second_visit(run: Run, page: Page, w: World):
     page.until("document.querySelectorAll('#pcs .pc').length === 1 && !document.getElementById('signed-in').hidden",
                "the second visit lists the PC")
     run.ok(page.js("document.querySelectorAll('#pcs .pc').length") == 1, "a second visit lists the one PC")
+    row = page.js("[document.querySelector('#pcs .pc b').textContent, document.querySelector('#pcs .pc .pc-meta').textContent]")
+    run.ok(row[0] == "\u201cTESTPC\u201d" and "named by the PC" in row[1], "the list gives the PC's own name as its words (CI-106)", row)
     page.js("document.querySelector('#pcs .pc button.primary').click()")
     page.until("document.body.classList.contains('in-pc') && document.getElementById('pc-state').textContent === 'Connected'",
                "the known PC opens", timeout=30, stop=SHELL_STATE)
@@ -1182,7 +1262,7 @@ def stills(page: Page, w: World, folder: Path):
     page.js("document.querySelector('#pcs .pc details.pc-more').open = false")
     # 2 connecting: the PC holds its HELLO a few seconds
     w.hold_hello = 6.0
-    open_row(page, "TESTPC")
+    open_row(page, "\u201cTESTPC\u201d")
     page.until("document.getElementById('pc-state').textContent === 'Connecting…'", "connecting", stop=SHELL_STATE)
     shoot(page, folder, "connecting")
     page.until(connected, "connected after the held hello", timeout=20, stop=SHELL_STATE)
@@ -1191,7 +1271,7 @@ def stills(page: Page, w: World, folder: Path):
     page.until("!document.body.classList.contains('in-pc')", "back to the list")
     # 6 offline: the relay closes the socket with 4001, the PC last seen three hours ago
     w.offline = 1
-    open_row(page, "TESTPC")
+    open_row(page, "\u201cTESTPC\u201d")
     page.until(SHOWN.format("pc-gone-retry") + " && document.getElementById('pc-state').textContent.includes('off')", "the offline state")
     shoot(page, folder, "offline")
     page.js("document.getElementById('pc-back').click()")

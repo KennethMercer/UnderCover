@@ -14564,6 +14564,14 @@ def u_landing_page():
     assert rules == want, {k: (rules.get(k), want.get(k)) for k in set(rules) | set(want) if rules.get(k) != want.get(k)}
     assert '<script type="module" src="remote.js"></script>' in html, "the shell's entry"
     shell = {f.name: f.read_text(encoding="utf-8") for f in web.glob("*.js") if f.name not in ("site.js",)}
+    # the frame's shim wraps the page's HTML sinks to clean them (CI-107): that block is read apart, and the only HTML it
+    # writes itself goes into an inert template
+    sm = re.search(r"// ---- markup cleaning begins.*?// ---- markup cleaning ends", shell["shim.js"], re.S)
+    assert sm, "shim.js's markup cleaning block"
+    block = sm.group(0)
+    assert re.findall(r"inner\.set\.call\((\w+), ", block) == ["t"] and 'const t = D.createElement("template");' in block, "the cleaning writes HTML only into a template"
+    assert not re.search(r"\beval\(|new Function\(|\.(innerHTML|outerHTML)\s*=", block), "the cleaning block runs text or writes markup"
+    shell["shim.js"] = shell["shim.js"].replace(block, "")
     for name, src in shell.items():
         assert not re.search(r"\.(innerHTML|outerHTML)\s*=|insertAdjacentHTML|document\.write|\beval\(|new Function\(", src), f"{name} writes markup or runs text"
         for url in re.findall(r"""["'`](https?://[^"'`/$]+|wss://[^"'`/$]+)""", src):
@@ -14653,6 +14661,12 @@ def u_remote_page_release():
             assert u.startswith("data:") or os.path.normpath(os.path.join(here, u)).replace("\\", "/") in files, f"{r}: url({u[:60]})"
     assert "data:font/woff2;base64," in body["app.css"].decode("utf-8"), "app.css's fonts aren't inlined"
     size = sum(len(b) for b in body.values())
+    # what the frame's shim leaves out of its cleaning (CI-107): the page itself never sets a rel, never writes a <link>
+    # into HTML text and never parses a document from text
+    for js in sorted((ROOT / "undercover" / "web").glob("*.js")):
+        src = js.read_text(encoding="utf-8")
+        hit = re.search(r"\.rel\b|relList|[\"']rel[\"']|<link|DOMParser|parseHTMLUnsafe|execCommand", src, re.I)
+        assert not hit, f"{js.name} sets a rel or parses links from text ({hit.group(0)}): the frame's shim cleans only HTML text"
     return f"{version} -> v/{h}: {len(files)} files, {size / 1e6:.2f} MB, {len(local)} page refs, {urls} CSS urls; min {vj['min']}; {len(named)} folder(s) kept"
 
 

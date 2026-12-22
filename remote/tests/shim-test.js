@@ -26,7 +26,7 @@
       `connect-src 'none'`, `frame-src 'none'`, `form-action 'none'`, `base-uri ${origin}${dir}`].join("; ");
     const attr = s => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const seed = JSON.stringify({ store: SEED, client: "remote", person: "Tester", owner: true, version: "0.0.0",
-      polls: { jobs_busy: 150, jobs_idle: 600, status: 600, feed: 100 } });
+      polls: { jobs_busy: 150, jobs_idle: 600, status: 600, feed: 100, ask: 400 } });
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-forms allow-downloads");
     frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">` +
@@ -188,7 +188,7 @@
       const by = p => order.filter(r => r.p === p);
       const polled = by("/api/status").concat(by("/api/jobs"));
       ok(clearAt && polled.every(r => r.at >= clearAt), "a status or jobs poll went to the PC despite a fresh pushed state");
-      ok(statusN === 4 && jobsN === 8 && jobFails === 1, `polls that reached the PC: status ${statusN} (want 4: the last one in the same tick as the jobs), jobs ${jobsN} (want 8), failed ${jobFails} (want 1)`);
+      ok(statusN === 4 && jobsN === 9 && jobFails === 1, `polls that reached the PC: status ${statusN} (want 4: the last one in the same tick as the jobs), jobs ${jobsN} (want 9), failed ${jobFails} (want 1)`);
       const s1 = by("/api/status")[0], j1 = by("/api/jobs")[0];
       ok(s1 && j1 && Math.abs(s1.id - j1.id) === 1 && Math.abs(s1.at - j1.at) < 20, "the two due polls didn't go in the same tick");
       ok(by("/api/status?x=1").length === 1, "a status poll with a query didn't go to the PC");
@@ -314,30 +314,40 @@
       hid = false;
       ok((await getj("/api/status")).n === 3 && (await getj("/api/jobs"))[0].n === 4, "a visible page didn't poll again when due");
 
-      // pushed, with the jobs too large to push: they reach the PC once per ask, never on a timer or after a write,
-      // two at once share one; when the push goes stale, the polls take over again
+      // pushed, with the jobs too large to push: they reach the PC once per ask (at most once per floor, seeded 400 ms,
+      // an ask sooner put off, never dropped), never on a timer or after a write; two at once share one; when the push
+      // goes stale, the polls take over again
+      ok(typeof RTCPeerConnection === "undefined" && !("webkitRTCPeerConnection" in window), "WebRTC is gone from the frame (CI-107)");
       const push = state => window.parent.postMessage({ t: "push", state }, "*");
       push({ status: { pushed: 2 }, fresh: 3000, ask: ["jobs"] });
-      await sleep(50);
+      await sleep(450);   // past the floor since the last fetch
       ok((await getj("/api/status")).pushed === 2 && (await getj("/api/jobs"))[0].n === 5, "an asked part reaches the PC");
       await sleep(700);   // past every poll interval
       ok((await fetch("/api/jobs/j1/cancel", { method: "POST" })).ok && (await getj("/api/jobs"))[0].n === 5 && (await getj("/api/status")).pushed === 2,
          "while pushed, a timer or a write polled the PC");
-      push({ status: { pushed: 3 }, fresh: 400, ask: ["jobs"] });
+      push({ status: { pushed: 3 }, fresh: 3000, ask: ["jobs"] });
       await sleep(50);
       const both = await Promise.all([getj("/api/jobs"), getj("/api/jobs")]);
       ok(both[0][0].n === 6 && both[1][0].n === 6 && (await getj("/api/status")).pushed === 3, `asked again: one poll for two GETs (${both[0][0].n}, ${both[1][0].n})`);
-      window.parent.postMessage({ t: "fail-jobs" }, "*");   // an asked part that fails to come is asked for again at the next poll, once
+      const soon = [];
+      for (let i = 0; i < 3; i++) { push({ fresh: 3000, ask: ["jobs"] }); await sleep(30); soon.push((await getj("/api/jobs"))[0].n); }
+      await sleep(500);   // the floor is up: the one put-off fetch has gone by itself
+      const after = (await getj("/api/jobs"))[0].n;
+      ok(soon.join() === "6,6,6" && after === 7, `asks inside the floor: the last answer meanwhile (${soon}), then one fetch (${after})`);
+      window.parent.postMessage({ t: "fail-jobs" }, "*");
+      await sleep(450);
       push({ status: { pushed: 3 }, fresh: 3000, ask: ["jobs"] });
-      await sleep(50);
-      const f1 = await fetch("/api/jobs"), f2 = (await getj("/api/jobs"))[0].n, f3 = (await getj("/api/jobs"))[0].n;
-      ok(f1.status === 503 && f2 === 7 && f3 === 7, `a failed asked part: ${f1.status}, then ${f2}, then kept ${f3}`);
+      await sleep(30);
+      const f1 = await fetch("/api/jobs"), f2 = (await getj("/api/jobs"))[0].n;
+      await sleep(450);
+      const f3 = (await getj("/api/jobs"))[0].n;
+      ok(f1.status === 503 && f2 === 7 && f3 === 8, `a failed asked part: ${f1.status}, the good answer kept (${f2}), asked again after the floor (${f3})`);
       push({ status: { pushed: 3 }, fresh: 400 });
       await sleep(700);   // the push is stale now, and the idle interval has passed
-      ok((await getj("/api/jobs"))[0].n === 8, "a stale push still held the polls back");
+      ok((await getj("/api/jobs"))[0].n === 9, "a stale push still held the polls back");
       push({ status: { pushed: 4 }, jobs: [{ id: "j1", pushed: true }], fresh: 0 });
       await sleep(50);
-      ok((await getj("/api/jobs"))[0].n === 8, "a push with fresh 0 was used");
+      ok((await getj("/api/jobs"))[0].n === 9, "a push with fresh 0 was used");
 
       // cancel: during the body, and before the answer
       const ctl = new AbortController();

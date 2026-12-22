@@ -47,7 +47,7 @@ export function frameCsp(hash) {
   const dir = `${SITE}/v/${hash}/`;
   return [`default-src 'none'`, `script-src ${dir} ${SITE}/shim.js`, `style-src ${dir} 'unsafe-inline'`, `img-src ${dir} blob: data:`,
           `media-src blob:`, `font-src data:`, `connect-src 'none'`, `frame-src 'none'`, `child-src 'none'`, `worker-src 'none'`,
-          `object-src 'none'`, `form-action 'none'`, `base-uri ${dir}`].join("; ");
+          `object-src 'none'`, `form-action 'none'`, `base-uri ${dir}`, `webrtc 'block'`].join("; ");
 }
 
 // The srcdoc: the released page with the policy, the base, the seed and the shim put first in its head. The seed is
@@ -59,6 +59,7 @@ export function buildSrcdoc(page, hash, seed = {}) {
   if (!m) throw new FrameError("The page for this version is unreadable.");
   const esc = s => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const first = `<meta http-equiv="Content-Security-Policy" content="${esc(frameCsp(hash))}">` +
+                `<meta http-equiv="x-dns-prefetch-control" content="off">` +
                 `<base href="/v/${hash}/"><meta name="uc-seed" content="${esc(JSON.stringify(seed))}">` +
                 `<script src="${SITE}/shim.js"></script>`;
   return page.slice(0, m.index + m[0].length) + first + page.slice(m.index + m[0].length);
