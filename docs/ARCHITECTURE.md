@@ -367,8 +367,15 @@ phone's rules, never as the PC's own, and only from the guest's own table (`app/
 the first line after the gate in `do_GET`, `do_POST` and `do_DELETE`): nothing in the owner's routes is reached for
 a guest, and a guest's route with no line there answers "not yet". Built so far: the page and its files, status,
 their jobs, a job's live progress, Cancel, and the themes that come with UnderCover (never the owner's own; a
-guest's read tidies nothing in the owner's themes folder). A check lists the routes still to build; the list must be
-empty before sharing is switched on.
+guest's read tidies nothing in the owner's themes folder); and what a guest reads: the covers page's data as
+shipped, their own recent covers and speech and their own library, a song they hold and its key, a file whose
+real path is one of theirs (`_file(may=)`: resolved once, asked, and that path opened), every voice on the PC by a
+list of keys (`VOICE_KEYS`: never its source, the owner's thumbs or its training), SpeakEasy's voices, Readers,
+plan and estimate by their keys (never where a voice's pitch was measured from: the engine words that with the
+person's name). A voice a guest names is found by `guest_api.voice`: by its name as the lists give it, among the
+voices people pick from, so one no list shows answers as one that isn't there; a reading's speed and nudge are
+held to finite numbers in range first. A refusal of the engine's is said to a guest only when it names nothing of the
+PC's. A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and
