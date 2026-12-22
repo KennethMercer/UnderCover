@@ -22239,10 +22239,11 @@ def _guest_gate():
         assert built == {"the page (a token everywhere since 1.2.1)", "home-screen manifest and icons", "the page's scripts, styles, fonts", "status", "jobs",
                          "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview",
                          "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
-                         "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover", "a short preview of a cover",
-                         "make a cover again (the ear's fix)", "two octaves of a cover, for a quick blind pick", "prepare a song"}, sorted(built)
+                         "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover",
+                         "make a cover again (the ear's fix)", "prepare a song"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
-        assert not_yet == {"Retry", "song search", "fetch a song from a link", "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
+        assert not_yet == {"Retry", "song search", "fetch a song from a link", "a short preview of a cover", "two octaves of a cover, for a quick blind pick",
+                           "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
                            "rename / keep speech", "download covers", "rename / keep"}, sorted(not_yet)
         for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
             src = inspect.getsource(getattr(server.Handler, n))
@@ -22543,10 +22544,10 @@ def _guest_reads():
 
 @check("sharing, the gate for a guest, what they make, its first part (app/guest_api._bring, _asked, _Kept; core/guest.audio_kind): a song a guest "
        "brings is held to its name's ending, its size, their songs and bytes this hour and their room before its body is read, then to an audio "
-       "container's first bytes and a guest's length before the library sees it, and nothing that fails is left behind; an estimate, a cover, a preview, "
-       "again, octaves and prepare are made only from a song they hold and a cover of theirs, as their own job, their room asked last and the person's "
+       "container's first bytes and a guest's length before the library sees it, and nothing that fails is left behind; an estimate, a cover, a cover "
+       "made again and a song prepared are made only from a song they hold and a cover of theirs, as their own job, their room asked last and the person's "
        "cap kept; the owner's route answers into a stand-in, so a guest gets a list of keys, a refusal only when it names nothing of the PC's, and one "
-       "fixed sentence for a fault; a guest's cover stops only their own preparations")
+       "fixed sentence for a fault; a guest's cover stops only their own preparations; a preview is not a guest's yet")
 def u_guest_make():
     with isolated_data():
         return _guest_make()
@@ -22571,8 +22572,7 @@ def _guest_make():
     robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
     sam = {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
     real = (remote.SHARING, remote.current_marks, remote.touch, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), jobs.JOBS, server.JOBS,
-            F.JOBS, F.GPU_QUEUE, voices.get_voice, pipeline.estimate, pipeline.preview_estimate, doctor.log, guest_api.disk, songs.seconds_upto,
-            songs.register_song, F._options)
+            F.JOBS, F.GPU_QUEUE, voices.get_voice, pipeline.estimate, doctor.log, guest_api.disk, songs.seconds_upto, songs.register_song, F._options)
     real_bounds, real_spent, real_made = dict(guest.BOUNDS), dict(guest._SPENT), dict(jobs._MADE)
     remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
     J, Q, logged, asked_room, room, decoded = jobs._Jobs(), queue.Queue(), [], [], [0], []
@@ -22586,10 +22586,9 @@ def _guest_make():
     voices.get_voice = get_voice
     pipeline.estimate = lambda song, opts: {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "stems_cached": True, "song_seconds": 1.0,
                                             "backing_quiet": None, "where": "C:\\Users\\someone\\cache"}
-    pipeline.preview_estimate = lambda song, opts, n, seconds=15.0: {"separating": 1.0, "rendering": 2.0, "total": 3.0}
     guest_api.disk = lambda mark: (asked_room.append(mark), room[0])[1]
-    songs.seconds_upto = lambda p_, upto: (decoded.append("length"), real[14](p_, upto))[1]
-    songs.register_song = lambda *a, **kw: (decoded.append("library"), real[15](*a, **kw))[1]
+    songs.seconds_upto = lambda p_, upto: (decoded.append("length"), real[13](p_, upto))[1]
+    songs.register_song = lambda *a, **kw: (decoded.append("library"), real[14](*a, **kw))[1]
     guest._SPENT.clear()
     jobs._MADE.clear()
 
@@ -22627,6 +22626,13 @@ def _guest_make():
         rid = r_song["id"]
         assert [m["id"] for m in songs.held(ROBIN)] == [rid] and songs.held(DANA) == [] and here() == sorted([f"{rid}.flac", f"{rid}.json"]), here()
         assert (spent(ROBIN, "uploads"), spent(ROBIN, "upload_bytes")) == (1, len(song)) and asked_room == [ROBIN] and decoded == ["length", "library"]
+        # the order of a guest's upload, as written: the cheap refusals, the hour's count, their room, and only then the body; its
+        # first bytes before any decoder, its length before the library
+        import inspect
+        src = inspect.getsource(guest_api._bring)
+        order = [src.index(x) for x in ("not in AUDIO_EXT", "if not n:", "max_upload_mb", "guest.spend(", "check_room(mark)", "storage.start_writing()",
+                                        "_take_body(", "guest.audio_kind(", "songs.seconds_upto(", "songs.register_song(")]
+        assert order == sorted(order), order
         # refused before the body is read, cheapest first: nothing counted, their room not asked, no decoder
         was, files = (spent(ROBIN, "uploads"), len(asked_room), len(decoded)), here()
         room[0] = guest.BOUNDS["disk"]   # (their room is full, and nobody is asked: the name and the size come first)
@@ -22685,12 +22691,20 @@ def _guest_make():
         guest.BOUNDS.update(real_bounds)
         ask = bring(robin, tone(0.06), "short.flac", said=len(tone(0.06)) + 10)   # (it ended early)
         assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and decoded == ["length"] and here() == files
+        from undercover.core import remotelink
+        ask, n_log = _RemoteAsk(robin, "POST", "/api/upload", song, {"X-Filename": "stalled.flac"}), len(logged)
+
+        def stops(n_):
+            raise remotelink.Gone("the upload stopped")
+        ask.read = stops   # (the page stopped sending partway)
+        server.RemoteHandler(ask).run()
+        assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and here() == files and len(logged) == n_log and storage._WRITES["n"] == 0
         # a song that is here already (the owner's): the guest comes to hold it under their own name, and reads nobody else's
         o_bytes = tone(0.08)
         (path("cache_dir") / "o.flac").parent.mkdir(parents=True, exist_ok=True)
         (path("cache_dir") / "o.flac").write_bytes(o_bytes)
         jobs.ORIGIN.h = None
-        own_song = real[15](path("cache_dir") / "o.flac", "The owner's name for it.flac")
+        own_song = real[14](path("cache_dir") / "o.flac", "The owner's name for it.flac")
         d_song = bring(dana, tone(0.07), "Dana's.flac").json()
         assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER}
         ask = bring(robin, o_bytes, "Mine.flac")
@@ -22704,7 +22718,7 @@ def _guest_make():
         # -- what a cover would take: from a song they hold, by a list of keys
         est = run(robin, "POST", "/api/estimate", {"song": rid, "voice": "zz"})
         assert est.status == 200 and est.json() == {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "song_seconds": 1.0, "backing_quiet": None}, est.json()
-        for route, body in (("/api/estimate", {}), ("/api/covers", {}), ("/api/preview", {"variants": [{"octave": 1}]}), (f"/api/songs/{d_song['id']}/presep", {})):
+        for route, body in (("/api/estimate", {}), ("/api/covers", {}), (f"/api/songs/{d_song['id']}/presep", {})):
             alike = set()
             for s_ in (d_song["id"], "0" * 16, "", ["x"], None, rid.upper()):
                 ask = run(robin, "POST", route, {**body, "song": s_, "voice": "zz"})
@@ -22727,19 +22741,17 @@ def _guest_make():
                                    ({"song": rid, "voice": "zz", "options": {"duet_voice": "zz-next"}}, 404, guest_api.NO_VOICE),
                                    ({"song": rid, "voice": "zz", "options": {"key": 99}}, 400, "One of the cover's settings (key) is a number from -12 to 12."),
                                    ({"song": rid, "voice": "zz", "options": "x"}, 400, "Those cover settings aren't ones UnderCover makes.")):
-            for route in ("/api/covers", "/api/preview", "/api/estimate") if said == guest_api.NO_VOICE else ("/api/covers",):
-                ask = run(robin, "POST", route, {**body, "variants": [{"octave": 1}]} if route == "/api/preview" else body)
+            for route in ("/api/covers", "/api/estimate") if said == guest_api.NO_VOICE else ("/api/covers",):
+                ask = run(robin, "POST", route, body)
                 assert (ask.status, err(ask)) == (status, said) and len(J) == n_jobs and len(asked_room) == n_room, (route, body, ask.status, err(ask))
         guest.BOUNDS["song_s"] = 0.5   # a song they hold that is longer than a guest's work may be (it was the owner's first)
-        for route in ("/api/estimate", "/api/covers", "/api/preview", f"/api/songs/{rid}/presep"):
-            ask = run(robin, "POST", route, {"song": rid, "voice": "zz", "variants": [{"octave": 1}]})
+        for route in ("/api/estimate", "/api/covers", f"/api/songs/{rid}/presep"):
+            ask = run(robin, "POST", route, {"song": rid, "voice": "zz"})
             assert ask.status == 429 and err(ask) == str(guest._over("song_s")) and len(J) == n_jobs and len(asked_room) == n_room, route
         guest.BOUNDS.update(real_bounds)
         # their room is full: asked once everything else is right, and no job is made
-        for route in ("/api/covers", "/api/preview"):
-            ask = run(robin, "POST", route, {"song": rid, "voice": "zz", "variants": [{"octave": 1}]})
-            assert ask.status == 429 and err(ask) == str(guest._over("disk")) and len(J) == n_jobs and Q.qsize() == 2, route
-        assert len(asked_room) == n_room + 2
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert ask.status == 429 and err(ask) == str(guest._over("disk")) and len(J) == n_jobs and Q.qsize() == 2 and len(asked_room) == n_room + 1
         room[0] = 0
         # the owner's sentence is a guest's only when it names nothing of the PC's; a fault is one sentence, and a line for the owner
         def bad_voice(name):
@@ -22753,7 +22765,12 @@ def _guest_make():
         voices.get_voice = broken
         ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz", "options": {"<b>": "<b>"}})
         assert (ask.status, err(ask)) == (500, guest_api.SORRY) and b"secret" not in bytes(ask.out), bytes(ask.out)
-        assert logged and "RuntimeError" in logged[-1] and "/api/(covers|preview)" in logged[-1] and "secret" not in logged[-1] and "<b>" not in logged[-1], logged[-1:]
+        assert logged and "RuntimeError" in logged[-1] and "POST /api/covers" in logged[-1] and "secret" not in logged[-1] and "<b>" not in logged[-1], logged[-1:]
+        def left(name):
+            raise remotelink.Gone("the session ended")
+        voices.get_voice, n_log = left, len(logged)   # a page that went away is no fault of the PC's: no line for the owner
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert (ask.status, err(ask)) == (500, guest_api.SORRY) and len(logged) == n_log
         voices.get_voice = get_voice
 
         def refuses(body, duration=None):
@@ -22761,20 +22778,23 @@ def _guest_make():
         F._options = refuses   # (the owner's route answers this one itself, into the stand-in)
         ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz"})
         assert (ask.status, err(ask)) == (400, guest_api.SORRY) and len(J) == n_jobs
-        F._options = real[16]
+        F._options = real[15]
         kept = guest_api._Kept(SimpleNamespace(_body=lambda: {"a": 1}))
         assert sorted(n for n in dir(kept) if not n.startswith("__")) == ["_body", "_error", "_h", "_json", "out", "status"] and kept._body() == {"a": 1}
         assert not any(hasattr(kept, n) for n in ("rfile", "wfile", "headers", "path", "_file", "_static", "_sse", "send_response", "guest", "afar"))
-        # -- a short preview, and the person's cap on jobs: three waiting or running, whichever of their devices asked
-        pv = run(robin, "POST", "/api/preview", {"song": rid, "voice": "zz", "variants": [{"octave": 1}, {"octave": 0, "label": "as it is"}]})
-        assert pv.status == 200 and set(pv.json()) == {"job"} and (J[pv.json()["job"]].by, J[pv.json()["job"]].title) == (ROBIN, "Preview: My song · zz")
-        for route in ("/api/covers", "/api/preview"):
-            ask = run({**robin, "id": "eeeeeeeeeeee", "name": "Robin's laptop"}, "POST", route, {"song": rid, "voice": "zz", "variants": [{"octave": 1}]})
-            assert (ask.status, err(ask)) == (429, f"You have {jobs.PHONE_JOBS} jobs waiting or running already. Wait for one to finish."), (route, ask.status, err(ask))
+        # -- a short preview and two octaves of a cover aren't a guest's yet (their files have no place in a guest's own): no line, nothing started
+        for p_, body in (("/api/preview", {"song": rid, "voice": "zz", "variants": [{"octave": 1}]}), ("/api/history/0123456789/octaves", {"variants": [{"octave": 0}, {"octave": 1}]})):
+            ask = run(robin, "POST", p_, body)
+            assert (ask.status, err(ask)) == (404, guest_api.NOT_YET) and len(J) == n_jobs, (p_, ask.status, err(ask))
+        # -- the person's cap on jobs: three waiting or running, whichever of their devices asked
+        third = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz", "options": {"key": 2}})
+        assert third.status == 200 and J[third.json()["job"]].by == ROBIN
+        ask = run({**robin, "id": "eeeeeeeeeeee", "name": "Robin's laptop"}, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert (ask.status, err(ask)) == (429, f"You have {jobs.PHONE_JOBS} jobs waiting or running already. Wait for one to finish."), (ask.status, err(ask))
         assert len(J) == n_jobs + 1 and sum(j.by == ROBIN for j in J.values()) == 3
         dc = run(dana, "POST", "/api/covers", {"song": d_song["id"], "voice": "zz"})
         assert dc.status == 200 and J[dc.json()["job"]].by == DANA
-        # -- again and octaves: a cover of theirs, from a song they still hold
+        # -- again: a cover of theirs, from a song they still hold
         J.clear()
         jobs._MADE.clear()
         cover = lambda who, i, song_file: made_by(who, lambda: H.record({**_fake_cover(i, "m"), "song": str(up / song_file), "voice": "zz", "options": {"octave": 0, "voice": "zz"}}))
@@ -22784,10 +22804,8 @@ def _guest_make():
                for i, o in enumerate(({"voice": "zz-next"}, {"voice": "zz", "backing_voice": "zz-next"}, {"voice": "zz", "duet_voice": "zz-next"}))]
         ag = run(robin, "POST", f"/api/history/{r_cover['id']}/again", {"options": {"octave": -1, "voice": "nope", "quality": "max"}})
         assert ag.status == 200 and set(ag.json()) == {"job"} and (J[ag.json()["job"]].by, J[ag.json()["job"]].title) == (ROBIN, "My song · zz"), ag.json()
-        oc = run(robin, "POST", f"/api/history/{r_cover['id']}/octaves", {"variants": [{"octave": 0}, {"octave": 1}]})
-        assert oc.status == 200 and set(oc.json()) == {"job"} and J[oc.json()["job"]].title == "Preview: My song · zz"
         n_jobs = len(J)
-        for what, body in (("again", {}), ("octaves", {"variants": [{"octave": 0}, {"octave": 1}]})):
+        for what, body in (("again", {}),):
             alike = {(a_.status, bytes(a_.out)) for a_ in (run(robin, "POST", f"/api/history/{i}/{what}", body) for i in (o_cover["id"], d_cover["id"], "0123456789"))}
             assert len(alike) == 1 and next(iter(alike))[0] == 404, (what, alike)
             ask = run(robin, "POST", f"/api/history/{lost['id']}/{what}", body)
@@ -22830,7 +22848,7 @@ def _guest_make():
         assert [bool(j.cancel) for j in (mine, kept_one, owners, danas)] == [True, False, True, True]
     finally:
         (remote.SHARING, remote.current_marks, remote.touch, jobs.ORIGIN.h, jobs.RUNNING.job, jobs.JOBS, server.JOBS, F.JOBS, F.GPU_QUEUE, voices.get_voice,
-         pipeline.estimate, pipeline.preview_estimate, doctor.log, guest_api.disk, songs.seconds_upto, songs.register_song, F._options) = real
+         pipeline.estimate, doctor.log, guest_api.disk, songs.seconds_upto, songs.register_song, F._options) = real
         guest.BOUNDS.clear()
         guest.BOUNDS.update(real_bounds)
         guest._SPENT.clear()

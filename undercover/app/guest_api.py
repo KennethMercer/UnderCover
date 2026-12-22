@@ -9,7 +9,7 @@ import time
 
 from pathlib import Path
 
-from ..core import config, guest, jobs, trash, worklist
+from ..core import config, guest, jobs, remotelink, trash, worklist
 from ..frontman import history, pipeline, songs
 from ..frontman.api import _ui_defaults
 from ..safehouse import library
@@ -520,7 +520,10 @@ def _bring(h, mark):
         return h._error(BUSY, 409)
     tmp = config.path("uploads_dir") / f"upload_{uuid.uuid4().hex}.part"
     try:
-        sha = frontman_api._take_body(h, n, tmp)
+        try:
+            sha = frontman_api._take_body(h, n, tmp)
+        except remotelink.Gone:   # (the page stopped sending)
+            sha = None
         if sha is None:
             return h._error(CUT_SHORT)
         h.close_connection = was
@@ -556,22 +559,19 @@ def _cover_estimate(h, mark):
     return _asked(h, COVER_ESTIMATE_KEYS, frontman_api._estimate, h._body(), find=_to_use(mark))
 
 
-def _cover(h, mark, what):
-    """A cover, or a short preview of one: the guest's own job, made from a song they hold."""
+def _cover(h, mark):
+    """A cover: the guest's own job, made from a song they hold."""
     from ..frontman import api as frontman_api
-    route = frontman_api._start_cover if what == "covers" else frontman_api._start_preview
     _voices_named(h._body())
-    return _asked(h, ("job",), route, h._body(), find=_to_use(mark), before=lambda: check_room(mark))
+    return _asked(h, ("job",), frontman_api._start_cover, h._body(), find=_to_use(mark), before=lambda: check_room(mark))
 
 
-def _cover_again(h, mark, item_id, what):
-    """A cover of theirs made again, or two octaves of it to pick from: the cover looked up as theirs first, and its
-    song as one they still hold."""
+def _cover_again(h, mark, item_id):
+    """A cover of theirs made again: the cover looked up as theirs first, and its song as one they still hold."""
     from ..frontman import api as frontman_api
     it = pipeline.cover_for(mark, item_id)
     _voices_named({}, it)
-    route = frontman_api._cover_again if what == "again" else frontman_api._cover_octaves
-    return _asked(h, ("job",), route, item_id, h._body(), it=it, find=_to_use(mark), before=lambda: check_room(mark))
+    return _asked(h, ("job",), frontman_api._cover_again, item_id, h._body(), it=it, find=_to_use(mark), before=lambda: check_room(mark))
 
 
 def _prepare(h, mark, song_id):
@@ -610,8 +610,8 @@ ANSWERS = [
     ("GET", r"(/files/.+)", _files),
     ("POST", r"/api/upload", _bring),
     ("POST", r"/api/estimate", _cover_estimate),
-    ("POST", r"/api/(covers|preview)", _cover),
-    ("POST", r"/api/history/([0-9a-f]{10})/(again|octaves)", _cover_again),
+    ("POST", r"/api/covers", _cover),
+    ("POST", r"/api/history/([0-9a-f]{10})/again", _cover_again),
     ("POST", r"/api/songs/([0-9a-f]{16})/presep", _prepare),
     ("GET", r"(/api/themes)", _themes),
     ("GET", rf"(/api/themes/({_ID})/(?:theme\.css|preview\.png|fonts/[^/]+))", _themes),
@@ -644,6 +644,8 @@ def answer(h, method: str, p: str):
                 return h._error(str(e) if type(e) is LookupError and not _pcs(str(e)) else "Not found", 404)
             except (ModelError, speak.SpeakError) as e:   # the engine's own refusal, written for the owner: said only when
                 return h._error(SORRY if _pcs(str(e)) else str(e))   # it names nothing of the PC's
+            except remotelink.Gone:   # the page went away or stopped: no fault of the PC's, and no line for the owner
+                return h._error(SORRY, 500)   # (said if it still listens; if not, this raises the same again, as it would have)
             except Exception as e:   # noqa: BLE001 - a fault is never worded for a guest by the owner's rules (which name
                 # files and folders): one sentence for them, and a line for the owner that carries nothing they typed
                 doctor.log(f"A guest's request failed on this PC ({method} {rx.pattern}): {type(e).__name__}")

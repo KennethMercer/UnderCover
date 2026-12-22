@@ -261,11 +261,11 @@ def _signed(v) -> str:
         return "+0"
 
 
-def _cover_octaves(h, item_id: str, body: dict, it=None, find=None, before=None):
+def _cover_octaves(h, item_id: str, body: dict):
     """Short previews of a finished cover at two octave / key settings (phase 22: when two octaves fit a voice about as
     well, the user picks by ear). Only octave and key change; the backing follows the lead's octave as in /again."""
     from .history import get
-    it = it or get(item_id)
+    it = get(item_id)
     variants = []
     old = _stored_options(it)
     from ..core.voices import ModelError
@@ -283,7 +283,7 @@ def _cover_octaves(h, item_id: str, body: dict, it=None, find=None, before=None)
         return h._error("Give the two octave / key settings to compare.")
     opts = {k: v for k, v in old.items() if k != "voice"}
     _start_preview(h, {"song": Path(it.get("song") or "").stem, "voice": old.get("voice") or it.get("voice"),
-                       "options": opts, "variants": variants}, find, before)
+                       "options": opts, "variants": variants})
 
 
 def _edit(h, item_id: str, what: str | None, body: dict):
@@ -614,9 +614,9 @@ def _start_auto(h, body: dict):
     h._json({"job": job.id, "position": GPU_QUEUE.qsize()})
 
 
-def _start_preview(h, body: dict, find=None, before=None):
+def _start_preview(h, body: dict):
     from ..core.voices import get_voice
-    meta = (find or song_meta)(body.get("song", ""))
+    meta = song_meta(body.get("song", ""))
     opts = _checked_options(h, body, meta.get("duration"))
     if opts is None:
         return
@@ -629,8 +629,6 @@ def _start_preview(h, body: dict, find=None, before=None):
         variants = _preview_variants(body, variants, meta.get("duration"))   # the checked values, not the request's
     except ModelError as e:
         return h._error(str(e))
-    if before is not None:
-        before()
     song = path("uploads_dir") / meta["file"]
     job = Job("cover", title=f"Preview: {meta['title']} · {label_of(opts.voice)}")  # same GPU queue as covers
     job.voices = {v for v in (opts.voice, opts.backing_voice) if v}
