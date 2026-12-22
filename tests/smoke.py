@@ -24851,7 +24851,7 @@ def u_remote_sites():
     return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
-@check("Remote's staging switch (core/remote.chosen_host): a test copy whose config says [remote] host = '<profile file>' links to that host and may reach that one relay on the internet; nothing named, the default host; refused and nothing changed: a path that isn't full or is a network share's (never opened), a file that's missing, too big or not a profile, one naming the live host or its earlier address; outside test mode the key is never read; a release pins only the live key")
+@check("Remote's staging switch (core/remote.chosen_host): a test copy whose config says [remote] host = '<profile file>' links to that host and may reach that one relay on the internet; nothing named, the default host; refused and nothing changed: a path that isn't full or is a network share's (never opened), a file that's missing, too big or not a profile, one naming the live host or its earlier address, as its site or its relay; outside test mode the key is never read; a release pins only the live key")
 def u_remote_staging():
     import tempfile
     from types import SimpleNamespace
@@ -24897,7 +24897,10 @@ def u_remote_staging():
                                ("an http relay", json.dumps({**stage, "relay": "http://staging.example/relay"})),
                                ("the live host", json.dumps({**stage, "site": "https://goundercover.app"})),
                                ("the live host, spelled otherwise", json.dumps({**stage, "site": "https://GoUnderCover.app:443/"})),
-                               ("the live host's earlier address", json.dumps({**stage, "site": remote.RETIRED[0]}))):
+                               ("the live host's earlier address", json.dumps({**stage, "site": remote.RETIRED[0]})),
+                               ("the live relay", json.dumps({**stage, "relay": remote.HOME["relay"]})),
+                               ("the live relay, spelled otherwise", json.dumps({**stage, "relay": "https://GOUNDERCOVER.app:443/relay/"})),
+                               ("the live host's earlier relay", json.dumps({**stage, "relay": remote.RETIRED[0] + "/relay"}))):
                 one = Path(t) / f"{len(odd)}.json"
                 one.write_text(body, encoding="utf-8")
                 odd[name] = str(one)

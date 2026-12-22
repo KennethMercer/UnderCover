@@ -264,7 +264,10 @@ def chosen_host() -> dict | None:
         data = None
     if not isinstance(data, dict):
         raise RemoteError("The staging switch's profile file can't be read.")
-    if _address(data.get("site"), site=True) in (HOME["site"], *RETIRED):
+    live = {urlsplit(a).hostname for a in (HOME["site"], HOME["relay"], *RETIRED)}
+    relay = _address(data.get("relay"), site=False)
+    if _address(data.get("site"), site=True) in (HOME["site"], *RETIRED) or (relay and urlsplit(relay).hostname in live):
+        # (its site or its relay: a test copy never reaches the live relay, whatever a profile file says)
         raise RemoteError("The staging switch names the live host; it is only for another one.")
     return clean_profile(data)
 
