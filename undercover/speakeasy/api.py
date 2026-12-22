@@ -109,7 +109,9 @@ def _seed(body: dict) -> int:
     return speak.SEED
 
 
-def _start(h, body: dict):
+def _start(h, body: dict, before=None):
+    """before: how the route is asked on someone else's behalf (a guest: app/guest_api.py). It is called once the
+    request is known to be one UnderCover would start, right before its job is made, and refuses by raising."""
     text = (body.get("text") or "").strip()
     if not text:
         raise speak.SpeakError("Type or paste something to say first.")
@@ -119,6 +121,8 @@ def _start(h, body: dict):
                 speed=_num(body.get("speed"), 1.0), nudge=_num(body.get("nudge"), 0.0),
                 cadence=False if body.get("cadence") is False else None, pace=body.get("pace"), seed=_seed(body))
     p = speak.plan(args["voice"], args["reader"], args["speed"], args["nudge"], args["cadence"], args["pace"])   # a bad voice/Reader fails now
+    if before is not None:
+        before()
     job = Job("speech", title=f"{text[:40].strip()}{'…' if len(text) > 40 else ''} · {label_of(args['voice'])}")
     job.voices = {args["voice"]}
     JOBS[job.id] = job

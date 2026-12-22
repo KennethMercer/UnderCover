@@ -22353,10 +22353,10 @@ def _guest_gate():
                          "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview",
                          "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
                          "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover",
-                         "make a cover again (the ear's fix)", "prepare a song", "song search", "fetch a song from a link"}, sorted(built)
+                         "make a cover again (the ear's fix)", "prepare a song", "song search", "fetch a song from a link",
+                         "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
         assert not_yet == {"Retry", "a short preview of a cover", "two octaves of a cover, for a quick blind pick",
-                           "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
                            "rename / keep speech", "download covers", "rename / keep"}, sorted(not_yet)
         for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
             src = inspect.getsource(getattr(server.Handler, n))
@@ -22655,11 +22655,188 @@ def _guest_reads():
     return "a guest's lists, a song and its key, files, voices and SpeakEasy's reads: their own, by their keys"
 
 
+@check("sharing, the gate for a guest, their speech (app/guest_api._spoken, _speak, _speak_estimate, _speak_warm; speakeasy/api._start): how long "
+       "a speech would take and the speech itself are asked of the owner's route with a body made here: the text held to a guest's length, the "
+       "voice one the lists show, numbers in their ranges, a Reader and a pace only by SpeakEasy's own names; the speech is the guest's own job "
+       "under the person's cap, their room asked right before it is made, answered by its keys and never with what waits on the PC; opening "
+       "SpeakEasy warms nothing for a guest")
+def u_guest_speech():
+    with isolated_data():
+        return _guest_speech()
+
+
+def _guest_speech():
+    import inspect
+    import queue
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import doctor, guest, jobs, remote, voices as core_voices
+    from undercover.core.voices import ModelError
+    from undercover.doubleagent import service
+    from undercover.speakeasy import api as S, speak, tts
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
+    robin2, sam = {**robin, "id": "eeeeeeeeeeee", "name": "Robin's laptop"}, {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    real = (remote.SHARING, remote.current_marks, remote.touch, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), jobs.JOBS, server.JOBS,
+            S.JOBS, S.GPU_QUEUE, S.label_of, S._start, doctor.log, guest_api.disk, core_voices.listed_voices, speak.get_voice, speak.plan, speak.eta_seconds,
+            speak.start_cost, speak.make_speech, speak.queue_warm_up, service.speaking_pitch, service.cadence_pack, service.print_vote)
+    real_bounds, real_made = dict(guest.BOUNDS), dict(jobs._MADE)
+    remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
+    J, Q, logged, asked_room, room, handed, planned, warmed, made = jobs._Jobs(), queue.Queue(), [], [], [0], [], [], [], []
+    jobs.JOBS = server.JOBS = S.JOBS = J
+    S.GPU_QUEUE, S.label_of, doctor.log = Q, (lambda name: name), logged.append
+    a_voice, hidden = SimpleNamespace(name="a-voice", extra={"person": "OWNER-SECRET Person"}), SimpleNamespace(name="a-voice-next", extra={"pending_for": "a-voice"})
+    core_voices.listed_voices = lambda: [a_voice]
+
+    def get_voice(name):   # (the owner's lookup: among every voice, a waiting candidate too)
+        if name not in ("a-voice", "a-voice-next"):
+            raise ModelError("There's no voice called that here.")
+        return a_voice if name == "a-voice" else hidden
+    speak.get_voice = get_voice
+    # the engine's own plan answers (no stand-in for it): what it reads of a voice is stood in for
+    service.speaking_pitch = lambda v: {"hz": 120.0, "low": 90.0, "how": "OWNER-SECRET Person's real speech"}
+    service.cadence_pack, service.print_vote = (lambda v: None), (lambda v: None)
+    speak.plan = lambda *a, **kw: (planned.append(a), real[15](*a, **kw))[1]
+    speak.eta_seconds, speak.start_cost = (lambda text, p: 12.0), (lambda p: (20.0, "the speech engine loads first"))
+    speak.queue_warm_up = lambda: warmed.append(1) or True
+    speak.make_speech = lambda job, **kw: made.append(kw) or {"id": "x"}
+    S._start = lambda h, body, **kw: (handed.append((body, kw)), real[10](h, body, **kw))[1]
+    guest_api.disk = lambda mark: (asked_room.append((mark, len(planned))), room[0])[1]
+    jobs._MADE.clear()
+    reader = sorted(tts.READERS)[0]
+
+    def run(who, m, p_, body=None):
+        ask = _RemoteAsk(who, m, p_, json.dumps(body).encode() if body is not None else b"")
+        server.RemoteHandler(ask).run()
+        return ask
+    err = lambda ask: ask.json().get("error")
+    say = lambda who, body: run(who, "POST", "/api/speak", body)
+    est = lambda who, body: run(who, "POST", "/api/speak/estimate", body)
+    try:
+        # -- how long it would take, asked in a body: by its keys, never with what waits on this PC
+        got = est(robin, {"text": "Hello there. How are you?", "voice": "a-voice"})
+        assert got.status == 200 and set(got.json()) == set(guest_api.ESTIMATE_KEYS) and got.json()["sentences"] == 2 and "waiting" not in got.json(), got.json()
+        # -- a speech: the guest's own job, from a body made here
+        asked = {"text": "  Hello there. How are you?  ", "voice": "a-voice", "reader": reader, "pace": "slower", "nudge": 2, "cadence": False, "reseed": True,
+                 "seed": 7, "save": False, "v": "x", "job": "y", "title": "<img src=x>", "by": DANA}
+        n_plan = len(planned)
+        got = say(robin, asked)
+        out = got.json()
+        assert got.status == 200 and set(out) == {"job", "sentences", "estimate", "audio_seconds", "plan"} and out["sentences"] == 2, (got.status, out)
+        assert set(out["plan"]) <= set(guest_api.PLAN_KEYS) and out["plan"]["reader"] == reader and out["plan"]["pace"] == "slower" and b"OWNER-SECRET" not in bytes(got.out), out["plan"]
+        body, hooks = handed[-1]
+        assert set(body) == {"text", "voice", "speed", "nudge", "reader", "pace", "cadence", "reseed"} and set(hooks) == {"before"}, sorted(body)
+        assert (body["voice"], body["reader"], body["pace"], body["nudge"], body["cadence"], body["reseed"]) == ("a-voice", reader, "slower", 2.0, False, True), body
+        job = J[out["job"]]
+        assert job.kind == "speech" and job.by == ROBIN and job.voices == {"a-voice"} and Q.qsize() == 1 and Q.queue[0][0] is job
+        assert asked_room == [(ROBIN, n_plan + 1)], asked_room   # (their room: asked once, after the plan, right before the job)
+        src = inspect.getsource(real[10])
+        assert src.index("p = speak.plan(") < src.index("before()") < src.index('job = Job("speech"') and real[10].__defaults__ == (None,)
+        Q.queue[0][1](job)   # (the job itself: what the engine is handed is what was checked, and the reading is drawn again)
+        assert made[-1]["text"] == "Hello there. How are you?" and made[-1]["voice"] == "a-voice" and made[-1]["reader"] == reader and made[-1]["pace"] == "slower"
+        assert made[-1]["cadence"] is False and made[-1]["seed"] != speak.SEED and set(made[-1]) == {"text", "voice", "reader", "speed", "nudge", "cadence", "pace", "seed"}
+        assert job.finished and job.state == "done"
+        # -- whatever else a body holds, the owner's route is handed the usual: no type of theirs reaches the engine
+        n_log, n_jobs = len(logged), len(J)
+        for odd in ({"reader": ["x"], "pace": {"a": 1}}, {"reader": 7, "pace": 7}, {"reader": "nobody's", "pace": "fastest"}, {"reader": None, "pace": None},
+                    {"speed": "nan", "nudge": 1e99}, {"speed": [1], "nudge": {"x": 1}}, {"cadence": "maybe", "reseed": "yes", "mode": 7}, {"cadence": 0}):
+            got = est(robin, {"text": "Hi.", "voice": "a-voice", **odd})
+            assert got.status == 200 and set(got.json()) == set(guest_api.ESTIMATE_KEYS), (odd, got.status, got.json())
+            got = say(robin, {"text": "Hi.", "voice": "a-voice", **odd})
+            body = handed[-1][0]
+            assert got.status == 200 and body["reader"] == "auto" and body["pace"] is None and "reseed" not in body and "mode" not in body, (odd, got.status, body)
+            assert speak.SPEEDS[0] <= body["speed"] <= speak.SPEEDS[1] and -guest_api.NUDGE <= body["nudge"] <= guest_api.NUDGE and body["cadence"] in (None, False), body
+            for j in list(J.values()):   # (the person's cap is its own case below)
+                j.finish("cancelled")
+            jobs._MADE.clear()
+            J.clear()
+        assert guest_api._spoken({"text": "x", "voice": "a-voice", "cadence": "false"})["cadence"] is False and guest_api._spoken({"text": "x", "voice": "a-voice", "mode": "reader"})["mode"] == "reader"
+        assert len(logged) == n_log, logged[n_log:]   # (none of it was a fault: the owner's Doctor heard nothing)
+        # no text, or a text that isn't one: the owner's own sentence; nothing made
+        for none in ({}, {"text": ""}, {"text": "   "}, {"text": 5}, {"text": ["Hello"]}, {"text": None}):
+            got = say(robin, {"voice": "a-voice", **none})
+            assert (got.status, err(got)) == (400, "Type or paste something to say first.") and len(J) == 0, (none, got.status, err(got))
+        # -- a text longer than a guest's speech: refused before anything is planned, for the estimate and the speech
+        n_plan, long = len(planned), "a" * (guest.bound("speech_chars") + 1)
+        for ask in (est, say):
+            got = ask(robin, {"text": long, "voice": "a-voice"})
+            assert got.status == 429 and err(got) == str(guest._over("speech_chars")) and len(planned) == n_plan and len(J) == 0, (got.status, err(got))
+        assert say(robin, {"text": "  " + long[:-1] + "  ", "voice": "a-voice"}).status == 200 and len(J) == 1   # (at the bound, less what isn't text)
+        J.clear()
+        jobs._MADE.clear()
+        # -- the voice is one the lists show: a candidate waiting beside it, one that never was, no name, a name that isn't one
+        n_plan, alike = len(planned), set()
+        for name in ("a-voice-next", "nobody", "", "A-Voice", None, 7, ["a-voice"]):
+            for ask in (est, say):
+                got = ask(robin, {"text": "Hi.", "voice": name})
+                alike.add((got.status, bytes(got.out)))
+        assert alike == {(404, json.dumps({"error": guest_api.NO_VOICE}).encode())} and len(planned) == n_plan and len(J) == 0, alike
+        # -- their room: asked last, and with none left no job is made
+        room[0], n_q, n_plan = guest.bound("disk"), Q.qsize(), len(planned)
+        got = say(robin, {"text": "Hi.", "voice": "a-voice"})
+        assert got.status == 429 and err(got) == str(guest._over("disk")) and len(J) == 0 and Q.qsize() == n_q and len(planned) == n_plan + 1, (got.status, err(got))
+        room[0] = 0
+        # -- the person's cap: three waiting or running, whichever of their devices asked; another person's are their own
+        for who in (robin, robin2, robin):
+            assert say(who, {"text": "Hi.", "voice": "a-voice"}).status == 200
+        got = say(robin2, {"text": "Hi.", "voice": "a-voice"})
+        assert got.status == 429 and err(got).startswith(f"You have {jobs.PHONE_JOBS} jobs waiting or running already") and len(J) == 3, (got.status, err(got))
+        assert say(dana, {"text": "Hi.", "voice": "a-voice"}).status == 200 and sorted(j.by for j in J.values()) == [ROBIN] * 3 + [DANA]
+        assert est(robin, {"text": "Hi.", "voice": "a-voice"}).status == 200   # (asking how long is no job)
+        # -- opening SpeakEasy warms nothing for a guest: no job, nothing queued, whatever is sent
+        n_jobs, n_q = len(J), Q.qsize()
+        for body in (None, {}, {"now": True}):
+            got = run(robin, "POST", "/api/speak/warm", body)
+            assert got.status == 200 and got.json() == {"queued": False}, (got.status, got.json())
+        assert not warmed and len(J) == n_jobs and Q.qsize() == n_q and "queue_warm_up" not in inspect.getsource(guest_api._speak_warm)
+        # -- the engine's refusal: said only when it names nothing of the PC's; a fault is one sentence and a line for the owner
+        def refuse(*a, **kw):
+            raise refuse.what
+        speak.plan = refuse
+        refuse.what = ModelError("No voice folder at D:\\UnderCover\\models\\a-voice")
+        for ask in (est, say):
+            got = ask(dana, {"text": "Hi.", "voice": "a-voice"})
+            assert (got.status, err(got)) == (400, guest_api.SORRY), (got.status, err(got))
+        refuse.what = speak.SpeakError("That voice can't read yet.")
+        assert err(say(dana, {"text": "Hi.", "voice": "a-voice"})) == "That voice can't read yet."
+        refuse.what, n_log = KeyError("C:\\Users\\someone\\models"), len(logged)
+        got = say(dana, {"text": "Hi.", "voice": "a-voice"})
+        assert (got.status, err(got)) == (500, guest_api.SORRY) and len(logged) == n_log + 1 and logged[-1].endswith("(POST /api/speak): KeyError"), (got.status, logged[-1:])
+        speak.plan = lambda *a, **kw: (planned.append(a), real[15](*a, **kw))[1]
+        # an answer of the owner's route that isn't a speech started is never passed on
+        S._start = lambda h, body, **kw: h._json({"job": "x", "position": 4, "where": "C:\\Users\\someone"})
+        got = say(dana, {"text": "Hi.", "voice": "a-voice"})
+        assert (got.status, err(got)) == (500, guest_api.SORRY) and b"someone" not in bytes(got.out)
+        S._start = lambda h, body, **kw: (handed.append((body, kw)), real[10](h, body, **kw))[1]
+        # -- not for a guest who doesn't make, and nothing while sharing is off
+        for m_, p_ in (("POST", "/api/speak"), ("POST", "/api/speak/estimate"), ("POST", "/api/speak/warm")):
+            got = run(sam, m_, p_, {"text": "Hi.", "voice": "a-voice"})
+            assert got.status == 403 and err(got) == guest_api.NOT_A_GUESTS, (p_, got.status)
+        n_jobs = len(J)
+        remote.SHARING = False
+        assert say(robin, {"text": "Hi.", "voice": "a-voice"}).status == 403 and len(J) == n_jobs
+        remote.SHARING = True
+    finally:
+        for j in list(J.values()):
+            if not j.finished:
+                j.finish("cancelled")
+        (remote.SHARING, remote.current_marks, remote.touch, jobs.ORIGIN.h, jobs.RUNNING.job, jobs.JOBS, server.JOBS, S.JOBS, S.GPU_QUEUE, S.label_of, S._start,
+         doctor.log, guest_api.disk, core_voices.listed_voices, speak.get_voice, speak.plan, speak.eta_seconds, speak.start_cost, speak.make_speech,
+         speak.queue_warm_up, service.speaking_pitch, service.cadence_pack, service.print_vote) = real
+        guest.BOUNDS.clear()
+        guest.BOUNDS.update(real_bounds)
+        jobs._MADE.clear()
+        jobs._MADE.update(real_made)
+    return f"{len(handed)} speeches asked of the owner's route, {len(planned)} plans made, nothing warmed"
+
+
 @check("sharing, the gate for a guest, what they ask of YouTube (app/guest_api._search, _fetch, _video_id; frontman/songs.video): a search is one "
        "plain bounded line, counted by the hour, its results by their keys; a song is asked for by a YouTube video's id only (read out of a YouTube "
        "link here, no other address ever fetched), counted and their room asked before anything goes out, its name and length YouTube's own and "
        "never the request's, a long or live one refused before the download and the download bounded to a guest's song; one search and one fetch "
-       "at a time for a person; a video that is here is held, not fetched again; the Doctor has a line with who and which video")
+       "at a time for a person; what anyone else fetched plays no part and the song kept is the asker's alone; one total by the hour for all "
+       "guests; the Doctor has a line with who and which video")
 def u_guest_fetch():
     with isolated_data(), _audio_reads():
         return _guest_fetch()
@@ -26612,7 +26789,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
