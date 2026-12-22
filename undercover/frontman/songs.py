@@ -255,11 +255,17 @@ def _ffprobe(p: Path) -> dict:
             "channels": int(st.get("channels", 0))}
 
 
-def _peaks(p: Path, bins: int = 1200) -> tuple[list[float], float]:
+def seconds_upto(p: Path, upto: float) -> float:
+    """How long an audio file is as decoded, a second past `upto` at most: enough to say it is longer, without
+    decoding hours to learn it. 0 when nothing decodes."""
+    return _peaks(p, 1, upto)[1]
+
+
+def _peaks(p: Path, bins: int = 1200, upto: float = MAX_AUDIO_S) -> tuple[list[float], float]:
     """Waveform overview (peak level per bin) and how long the audio really is (the seconds ffmpeg decoded, a second
-    past MAX_AUDIO_S at most; a file's own header can say less than it holds), decoded via ffmpeg (any format)."""
+    past `upto` at most; a file's own header can say less than it holds), decoded via ffmpeg (any format)."""
     import numpy as np
-    raw = subprocess.run([manifest.ffmpeg(), "-v", "error", "-i", str(p), "-t", str(MAX_AUDIO_S + 1), "-ac", "1", "-ar", "4000", "-f", "f32le", "-"],
+    raw = subprocess.run([manifest.ffmpeg(), "-v", "error", "-i", str(p), "-t", str(upto + 1), "-ac", "1", "-ar", "4000", "-f", "f32le", "-"],
                          capture_output=True, creationflags=platform.NO_WINDOW).stdout
     a = np.abs(np.frombuffer(raw, dtype=np.float32))
     if not len(a):

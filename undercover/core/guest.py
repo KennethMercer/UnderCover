@@ -124,6 +124,44 @@ def _over(name: str, own=None) -> OverBound:
     return OverBound(OVER[name].format(n=_words(name, bound(name, own))), name)
 
 
+# -- a file a guest sends -------------------------------------------------------------------------------------------------
+# A guest's file is a stranger's, read by the PC's decoders: before any of them opens it, its first bytes must be those
+# of one of the audio containers a song comes in. Anything else (a playlist, a script, an archive, a voice file) is
+# never handed to a decoder, whatever its name says. A tag in front of the audio (an mp3's ID3) is stepped over and
+# what follows it is held to the same rule: a decoder steps over it too, and reads what follows as it finds it.
+def _kind(h: bytes) -> str | None:
+    if len(h) > 1 and h[0] == 0xFF and h[1] & 0xE0 == 0xE0:
+        return "mpeg"   # (mp3, or aac as a bare stream)
+    if h[:4] == b"RIFF" and h[8:12] == b"WAVE":
+        return "wav"
+    if h[:4] == b"fLaC":
+        return "flac"
+    if h[:4] == b"OggS":
+        return "ogg"
+    if h[4:8] == b"ftyp":
+        return "mp4"
+    if h[:4] == b"FORM" and h[8:12] in (b"AIFF", b"AIFC"):
+        return "aiff"
+    if h[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm"
+    if h[:8] == b"\x30\x26\xb2\x75\x8e\x66\xcf\x11":
+        return "wma"
+    return None
+
+
+def audio_kind(f) -> str | None:
+    """The audio container a file says it is by its first bytes, or None. f: the file, open for reading bytes."""
+    f.seek(0)
+    h = f.read(16)
+    if h[:3] == b"ID3" and len(h) >= 10:
+        if any(b & 0x80 for b in h[6:10]):   # (a tag's length is four bytes of seven bits each)
+            return None
+        size = (h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9]
+        f.seek(10 + size + (10 if h[5] & 0x10 else 0))
+        h = f.read(4096).lstrip(b"\x00")[:16]   # (some encoders leave a little padding after the tag)
+    return _kind(h)
+
+
 def check(name: str, amount, own=None):
     """Refuse (OverBound) what is past a bound that is a size and not a count by the hour: a song's seconds, a
     speech's characters (at most the bound), or the bytes of everything of theirs on the disk (new work is
