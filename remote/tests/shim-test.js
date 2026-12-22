@@ -26,7 +26,7 @@
       `connect-src 'none'`, `frame-src 'none'`, `form-action 'none'`, `base-uri ${origin}${dir}`].join("; ");
     const attr = s => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const seed = JSON.stringify({ store: SEED, client: "remote", person: "Tester", owner: true, version: "0.0.0",
-      polls: { jobs_busy: 150, jobs_idle: 600, status: 600, feed: 100, ask: 400 } });
+      polls: { jobs_busy: 150, jobs_idle: 600, status: 600, feed: 100, ask: 250 } });
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-forms allow-downloads");
     frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">` +
@@ -52,12 +52,13 @@
     });
     document.body.appendChild(frame);
     const pushState = () => { if (!over) pc.postMessage({ t: "state", status: { client: "remote", pushed: true }, jobs: [{ id: "j1" }] }); };
-    let clearAt = 0, statusN = 0, jobsN = 0, jobFails = 0, failJobs = 0;
+    let clearAt = 0, statusN = 0, jobsN = 0, jobFails = 0, failJobs = 0, dropJobs = 0, jobDrops = 0;
 
     window.addEventListener("message", e => {
       if (e.source !== frame.contentWindow || !e.data) return;
       if (e.data.t === "clear-state") { clearAt = Date.now(); pc.postMessage({ t: "state", fresh: 0 }); return; }   // no pushed state: the polls go by their rules
       if (e.data.t === "fail-jobs") { failJobs = 1; return; }   // the next /api/jobs answers 503
+      if (e.data.t === "drop-jobs") { dropJobs = 1; return; }   // the next /api/jobs never arrives (the tunnel fails)
       if (e.data.t === "push") { pc.postMessage(Object.assign({ t: "state" }, e.data.state)); return; }   // as the shell passes on a STATE
       if (e.data.t !== "page-done") return;
       pageResult = e.data;
@@ -104,7 +105,7 @@
         case "/api/missing": return send(id, 404, { "content-type": "application/json" }, [json({ error: "no" })]);
         case "/api/broken": return pc.postMessage({ t: "err", id, msg: "tunnel down" });
         case "/api/status": return send(id, 200, { "content-type": "application/json" }, [json({ n: ++statusN })]);
-        case "/api/jobs": if (failJobs) { failJobs--; jobFails++; return send(id, 503, { "content-type": "application/json" }, [json({ error: "busy" })]); } jobsN++; return send(id, 200, { "content-type": "application/json" }, [json([{ id: "j1", state: jobsN === 1 ? "running" : "done", n: jobsN }])]);
+        case "/api/jobs": if (dropJobs) { dropJobs--; jobDrops++; return pc.postMessage({ t: "err", id, msg: "tunnel down" }); } if (failJobs) { failJobs--; jobFails++; return send(id, 503, { "content-type": "application/json" }, [json({ error: "busy" })]); } jobsN++; return send(id, 200, { "content-type": "application/json" }, [json([{ id: "j1", state: jobsN === 1 ? "running" : "done", n: jobsN }])]);
         case "/api/jobs/j1/cancel": return send(id, 200, { "content-type": "application/json" }, [json({ ok: true })]);
         case "/api/status?x=1": return send(id, 200, { "content-type": "application/json" }, [json({ from: "pc" })]);
         case "/api/slow": return send(id, 200, { "content-type": "text/plain" }, [te.encode("first")], { open: true });
@@ -188,7 +189,7 @@
       const by = p => order.filter(r => r.p === p);
       const polled = by("/api/status").concat(by("/api/jobs"));
       ok(clearAt && polled.every(r => r.at >= clearAt), "a status or jobs poll went to the PC despite a fresh pushed state");
-      ok(statusN === 4 && jobsN === 9 && jobFails === 1, `polls that reached the PC: status ${statusN} (want 4: the last one in the same tick as the jobs), jobs ${jobsN} (want 9), failed ${jobFails} (want 1)`);
+      ok(statusN === 4 && jobsN === 9 && jobFails === 1 && jobDrops === 1, `polls that reached the PC: status ${statusN} (want 4: the last one in the same tick as the jobs), jobs ${jobsN} (want 9), failed ${jobFails} (want 1), dropped ${jobDrops} (want 1)`);
       const s1 = by("/api/status")[0], j1 = by("/api/jobs")[0];
       ok(s1 && j1 && Math.abs(s1.id - j1.id) === 1 && Math.abs(s1.at - j1.at) < 20, "the two due polls didn't go in the same tick");
       ok(by("/api/status?x=1").length === 1, "a status poll with a query didn't go to the PC");
@@ -298,6 +299,12 @@
         x.open("GET", "/api/jobs"); x.responseType = "json";
         x.onload = () => res(x.response && x.response[0]); x.onerror = () => res(null); x.send();
       });
+      // a part that never arrived: tried again once the floor (seeded 250 ms) since the last try is up, one fetch for all (CI-115)
+      window.parent.postMessage({ t: "drop-jobs" }, "*");
+      await sleep(30);
+      const lost = await fetch("/api/jobs").then(() => "came", e => e.name), d0 = Date.now();
+      const back = await Promise.all([getj("/api/jobs"), getj("/api/jobs")]), waited = Date.now() - d0;
+      ok(lost === "TypeError" && back[0][0].n === 1 && back[1][0].n === 1 && waited >= 200, `a part that never came: ${lost}, then one fetch after ${waited} ms (${back[0][0].n}, ${back[1][0].n})`);
       let st1 = await getj("/api/status"), st2 = await getj("/api/status"), jb = await xjobs();
       ok(st1.n === 1 && st2.n === 1 && jb && jb.n === 1 && jb.state === "running", `a second poll within the interval: status ${st1.n},${st2.n}, jobs ${jb && jb.n}`);
       await sleep(200);   // past the busy interval
@@ -314,7 +321,7 @@
       hid = false;
       ok((await getj("/api/status")).n === 3 && (await getj("/api/jobs"))[0].n === 4, "a visible page didn't poll again when due");
 
-      // pushed, with the jobs too large to push: they reach the PC once per ask (at most once per floor, seeded 400 ms,
+      // pushed, with the jobs too large to push: they reach the PC once per ask (at most once per floor, seeded 250 ms,
       // an ask sooner put off, never dropped), never on a timer or after a write; two at once share one; when the push
       // goes stale, the polls take over again
       ok(typeof RTCPeerConnection === "undefined" && !("webkitRTCPeerConnection" in window), "WebRTC is gone from the frame (CI-107)");

@@ -1122,6 +1122,19 @@ def leaks(run: Run, page: Page, w: World, ctx):
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); box.appendChild(svg);
             svg.innerHTML = '<foreignObject><link rel=preconnect href=https://tw4.example.invalid/></foreignObject><desc><link rel=preconnect href=https://tw5.example.invalid/></desc>';
             box.lastChild.insertAdjacentHTML("afterend", '<noscript><style></noscript><link rel=preconnect href=https://tw6.example.invalid/></style></noscript>');
+            // nested documents, objects, a refresh, and a fragment's child (CounterIntelligence's, report 76 re-test)
+            const H = n => `https://ci-${n}.example.invalid/`;
+            const set = s => { const d = document.createElement("div"); box.appendChild(d); d.innerHTML = s; return d; };
+            set(`<iframe src="${H("iframe-src")}"></iframe><FRAME src="${H("frame")}">`);
+            set(`<iframe srcdoc="hello &lt;link rel=preconnect href=${H("srcdoc-link")}&gt;&lt;img src=${H("srcdoc-img")}x.png&gt;"></iframe>`);
+            set(`<iframe srcdoc="&lt;meta http-equiv=refresh content=&quot;0;url=${H("srcdoc-refresh")}&quot;&gt;"></iframe>`);
+            set(`<object data="${H("object")}x"></object><embed src="${H("embed")}x">`);
+            set(`<template><iframe src="${H("tpl-iframe")}"></iframe></template>`);
+            box.appendChild(box.lastChild.firstChild.content.cloneNode(true));
+            const fr = document.createDocumentFragment(), fc = document.createElement("div"); fr.appendChild(fc);
+            fc.insertAdjacentHTML("afterend", `<link rel=preconnect href="${H("fragment-sibling")}"><iframe src="${H("fragment-iframe")}"></iframe>`); box.appendChild(fr);
+            set(`<meta http-equiv="refresh" content="0;url=${H("refresh")}"><meta name="x" content="kept">`);
+            window.__nested = [box.querySelectorAll("iframe, frame, object, embed, meta[http-equiv]").length, box.querySelectorAll("meta[name=x]").length];
             // every other way to parse HTML text, or to make a shadow root, is refused in the frame
             const refused = [];
             for (const [what, f] of [["outerHTML", () => { const d = document.createElement("div"); box.appendChild(d); d.outerHTML = link("preconnect", "x1"); }],
@@ -1166,9 +1179,13 @@ def leaks(run: Run, page: Page, w: World, ctx):
     refused = page.js("window.__refused", ctx)
     run.ok(refused == ["outerHTML", "createContextualFragment", "DOMParser", "parseHTMLUnsafe", "setHTMLUnsafe", "attachShadow", "write", "execCommand"],
            "every other way to parse HTML text, and shadow roots, are refused in the frame", refused)
+    nested = page.js("[window.__nested, location.href.startsWith('about:srcdoc'), window.length]", ctx)
+    run.ok(nested == [[0, 1], True, 1], "no frame, object, embed or <meta http-equiv> got into the page from HTML text (a plain meta kept), "
+           "the frame is still on its own document, and only the check's own nested frame exists", nested)
     rtc = page.js("Object.getOwnPropertyNames(window).filter(k => /RTC/.test(k)).concat(typeof RTCPeerConnection)", ctx)
     run.ok(rtc == ["undefined"], "no RTC name is left on the frame's window", rtc)
-    run.ok(not hinted, "the frame's resource hints (dns-prefetch, preconnect, prefetch, preload) reached no other host", hinted)
+    run.ok(not hinted, "the frame's resource hints (dns-prefetch, preconnect, prefetch, preload), nested frames, objects and "
+           "refreshes reached no other host", hinted)
 
 
 def forget(run: Run, page: Page, w: World):

@@ -61,11 +61,15 @@
   // Resource hints are outside it too: a <link rel=preconnect> (or dns-prefetch) reaches its host whatever the policy
   // says. The page puts HTML text into itself only with innerHTML and insertAdjacentHTML (tests/smoke.py checks that);
   // both are parsed once, into a detached copy of the context element (same document, same name: the same parse), every
-  // <link> whose rel isn't one the page uses (stylesheet, icon) is taken out of that tree, and the nodes are moved in.
-  // Text is never written back and parsed twice. Every other way to parse HTML text, and shadow roots, throw here
-  // (the maintainers' notes, CounterIntelligence, CI-107). Text without "<link" (in any case) passes as before.
+  // <link> whose rel isn't one the page uses (stylesheet, icon), every frame, object or embed (a nested document the shim
+  // isn't in, and a connection before frame-src refuses it) and every <meta http-equiv> (a refresh leaves the page) is
+  // taken out of that tree, and the nodes are moved in. Text is never written back and parsed twice. Every other way to
+  // parse HTML text, and shadow roots, throw here (the maintainers' notes, CounterIntelligence, CI-107). Text that names
+  // none of those elements (in any case) passes as before.
   (function () {
     const KEEP = new Set(["stylesheet", "icon"]);
+    const RISKY = /<(link|i?frame|object|embed|meta)/i;   // text that could make one of them (a tag name is never an entity)
+    const GONE = "iframe, frame, frameset, object, embed, meta[http-equiv]";
     const own = (o, k) => o && Object.getOwnPropertyDescriptor(o, k);
     const inner = own(Element.prototype, "innerHTML"), adjacent = own(Element.prototype, "insertAdjacentHTML").value;
     function scrub(root) {   // root: a detached element or fragment, never the live page
@@ -73,6 +77,7 @@
         const rel = (l.getAttribute("rel") || "").toLowerCase().split(/[\t\n\f\r ]+/).filter(Boolean);
         if (!rel.length || !rel.every(r => KEEP.has(r))) l.remove();
       }
+      for (const e of root.querySelectorAll(GONE)) e.remove();
       for (const e of root.querySelectorAll("*")) {
         if (e.content instanceof DocumentFragment) scrub(e.content);   // a template's contents
         if (e.shadowRoot) scrub(e.shadowRoot);
@@ -89,18 +94,18 @@
     }
     Object.defineProperty(Element.prototype, "innerHTML", Object.assign({}, inner, { set(v) {
       const s = String(v);
-      if (!/<link/i.test(s)) return inner.set.call(this, s);
+      if (!RISKY.test(s)) return inner.set.call(this, s);
       const frag = parsed(this, s);
       if (this instanceof HTMLTemplateElement) this.content.replaceChildren(frag); else this.replaceChildren(frag);
     } }));
     Object.defineProperty(Element.prototype, "insertAdjacentHTML", { value: function (where, v) {
       const s = String(v), w = String(where).toLowerCase();
       const out = w === "beforebegin" || w === "afterend";
-      if (!/<link/i.test(s) || !["beforebegin", "afterbegin", "beforeend", "afterend"].includes(w) || (out && !(this.parentNode instanceof Element))) {
-        return adjacent.call(this, where, s);   // (as before: no link, or the browser's own error)
+      if (!RISKY.test(s) || !["beforebegin", "afterbegin", "beforeend", "afterend"].includes(w) || (out && (!this.parentNode || this.parentNode.nodeType === 9))) {
+        return adjacent.call(this, where, s);   // (as before: nothing risky, or the browser's own error)
       }
-      let ctx = out ? this.parentNode : this;
-      if (ctx.localName === "html" && ctx.namespaceURI === "http://www.w3.org/1999/xhtml") ctx = D.createElement("body");
+      let ctx = out ? this.parentNode : this;   // (a fragment's child, or the html element: parsed under a body, as the browser does)
+      if (!(ctx instanceof Element) || (ctx.localName === "html" && ctx.namespaceURI === "http://www.w3.org/1999/xhtml")) ctx = this.ownerDocument.createElement("body");
       const frag = parsed(ctx, s);
       if (w === "beforebegin") this.before(frag); else if (w === "afterbegin") this.prepend(frag);
       else if (w === "beforeend") this.append(frag); else this.after(frag);
@@ -358,12 +363,13 @@
   function pushed() { return !!state && Date.now() - state.at < state.fresh; }   // the PC tells us when things change
   function due(p) {
     const q = polls.get(p);
-    if (!q.last) return true;
+    if (!q.last && !q.at) return true;   // never tried
     if (q.asked) {   // the PC said it changed: once the floor since this part's last fetch is up
       const wait = q.at + every.ask - Date.now();
       if (wait <= 0) return true;
       later(p, wait);
     }
+    if (!q.last) return Date.now() - q.at >= every.ask;   // tried, never arrived: once a floor (the maintainers' notes, CounterIntelligence, CI-115)
     if (pushed()) return false;   // (a write of the page's own is pushed within a second: no poll needed for it)
     if (q.dirty) return true;
     if (D.hidden) return false;
@@ -395,14 +401,24 @@
       if (due(p)) go(p).catch(() => {});
     }, Math.max(wait, 0));
   }
+  function retry(p) {   // a part that never arrived (it failed, ended or overfilled): the next try waits out the floor, shared
+    const q = polls.get(p), wait = q.at + every.ask - Date.now();
+    const job = new Promise(r => setTimeout(r, Math.max(wait, 0))).then(() => q.job || go(p));
+    q.retry = job;
+    const done = () => { if (q.retry === job) q.retry = null; };
+    job.then(done, done);
+    return job;
+  }
   function poll(p, c) {
     const q = polls.get(p);
     let job;
     if (q.job && (!q.dirty || pushed())) job = q.job;   // one is on its way: share it (pushed, one at a time even if asked again)
+    else if (q.retry) job = q.retry;
     else if (due(p)) {
       job = go(p);
       if (!pushed()) for (const o of polls.keys()) if (o !== p && !polls.get(o).job && due(o)) go(o).catch(() => {});   // the other, in the same tick
-    } else job = Promise.resolve(q.last);
+    } else if (!q.last) job = retry(p);
+    else job = Promise.resolve(q.last);
     job.then(r => answer(c, r.s, r.h, r.body), e => fail(c, (e && e.message) || "network error", false));
   }
 
