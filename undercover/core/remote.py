@@ -123,7 +123,7 @@ def clean_name(name, fallback: str = "") -> str:
 # ------------------------------------------------------------------------------------------------ the file
 OFFERED = True    # Remote's card and Link. A release that hides them flips this, with its check (u_remote_card): a PC
 #                   that is linked already keeps its card then; a test copy always has it (it only ever reaches a relay
-#                   on its own machine).
+#                   on its own machine, or its staging switch's: chosen_host).
 NOT_OFFERED_WHY = "UnderCover Remote isn't part of this release yet."
 
 
