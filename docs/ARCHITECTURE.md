@@ -394,8 +394,14 @@ ever fetched. A song is asked for by a YouTube video's id (a search result's, or
 `_video_id`); its name and length are asked of YouTube (`songs.video`), never taken from the request; a video longer
 than a guest's song, or with no length, is refused before the download, and the download and its decode are bounded to
 the same length (`songs.download(upto=)`); what was fetched is then read once more as a song a guest brings is
-(`songs.remade`), and only that is kept; the Doctor's log has a line with who asked and which video. A check lists
-the routes still to build; the list must be empty before sharing is switched on.
+(`songs.remade`), and only that is kept; the Doctor's log has a line with who asked and which video. What anyone
+else has fetched plays no part in a guest's fetch: which videos are here is never asked for them
+(`songs.download(known=False)`), their fetch is remembered for nobody (`youtube_songs.json` is the owner's alone),
+and the kept file carries one tag of theirs (a hash, not their mark), so the song is theirs alone and the answer is
+the same whoever else has the video. Only a video they fetched themselves and still hold alone is given again
+without a fetch. What goes out to YouTube from the owner's address also has one total for all guests together, by
+the hour (`guest.TOGETHER`: searches and fetches), because YouTube's own limit is on that address whoever asked.
+A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and

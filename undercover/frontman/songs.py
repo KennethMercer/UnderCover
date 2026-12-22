@@ -177,6 +177,8 @@ def video(video_id) -> SongResult:
         try:
             e = ydl.extract_info(url, download=False)
         except Exception as ex:
+            from ..core.youtube import check_blocked
+            check_blocked(ex)   # (YouTube's bot check is said as itself)
             raise ModelError(f"Couldn't read that video ({_short(ex)}).")
     e = e if isinstance(e, dict) else {}
     ch = e.get("channel") or e.get("uploader") or ""
@@ -203,15 +205,16 @@ def known_song(video_id: str) -> str | None:
     return sid if sid and (path("uploads_dir") / f"{sid}.json").exists() else None
 
 
-def download(r: SongResult, register, progress=None, upto: float | None = None) -> dict:
+def download(r: SongResult, register, progress=None, upto: float | None = None, known: bool = True) -> dict:
     """Fetch the audio and hand it to `register(tmp_path, name, None, extra)` (server.register_song).
     Returns the song metadata. Videos fetched before are reused. upto: a shorter bound than a song's own (a guest's
-    song), in seconds."""
+    song), in seconds. known False (a guest's fetch): which videos are here is neither asked nor added to, so a
+    fetch tells its asker nothing of what anyone else fetched, and leaves no mark on anyone else's song."""
     upto = MAX_SONG_S if upto is None else min(upto, MAX_SONG_S)   # (the song rule is read now: never bound at import)
     under = "20 minutes" if upto == MAX_SONG_S else f"{round(upto / 60)} minutes"   # (the song rule's own words, or the shorter bound's)
-    sid = known_song(r.id)
+    sid = known_song(r.id) if known else None
     if sid:
-        return hold(sid, r.title)   # (a guest who fetches a video that is here comes to hold its song)
+        return hold(sid, r.title)   # (the owner's own, fetched before)
     if r.duration and r.duration > upto:
         raise ModelError(f"'{r.title}' is {round(r.duration / 60)} minutes long. Pick a single song (under {under}).")
     work = path("cache_dir") / f"yt_{uuid.uuid4().hex[:8]}"
@@ -249,9 +252,10 @@ def download(r: SongResult, register, progress=None, upto: float | None = None) 
             raise ModelError(f"'{r.title}' runs longer than {under}. Pick a single song (under {under}).")
         name = re.sub(r'[<>:"/\\|?*]+', "_", r.title).strip() + ".flac"
         meta = register(f, name, None, {"title": r.title, "source_url": r.url, "youtube_id": r.id})
-        k = _known()
-        k[r.id] = meta["id"]
-        (path("cache_dir") / "youtube_songs.json").write_text(json.dumps(k, indent=1), encoding="utf-8")
+        if known:
+            k = _known()
+            k[r.id] = meta["id"]
+            (path("cache_dir") / "youtube_songs.json").write_text(json.dumps(k, indent=1), encoding="utf-8")
         return meta
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -289,14 +293,18 @@ STRANGER_SOUND = "aformat=sample_fmts=s16|s32:sample_rates=8000|11025|12000|1600
 REMAKE_S = 120.0   # the longest the one read may take
 
 
-def remade(src: Path, dst: Path, seconds: float) -> float:
+def remade(src: Path, dst: Path, seconds: float, own: str | None = None) -> float:
     """src, a stranger's file, written again as dst, a FLAC of this PC's making: read only by a reader on the list,
     from the file itself, its first sound, at most `seconds` of it, in mono or stereo at an ordinary rate, with none
-    of its tags. -> how long dst is. ValueError when it isn't such a file, nothing in it decodes, or it took too long."""
+    of its tags. -> how long dst is. ValueError when it isn't such a file, nothing in it decodes, or it took too long.
+    own: sixteen hex written into dst as its one tag, so the file is like nobody else's writing of the same sound (a
+    song is named by its content: with it, the song is its asker's alone)."""
+    if own is not None and not re.fullmatch(r"[0-9a-f]{16}", own):
+        raise ValueError("own")
     try:
         r = subprocess.run([manifest.ffmpeg(), "-v", "error", "-nostdin", "-y", "-format_whitelist", STRANGER_FORMATS, "-protocol_whitelist", "file",
                             "-i", str(src), "-t", str(seconds), "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-                            "-af", STRANGER_SOUND, "-c:a", "flac", "-f", "flac", str(dst)],
+                            *(("-metadata", f"comment={own}") if own else ()), "-af", STRANGER_SOUND, "-c:a", "flac", "-f", "flac", str(dst)],
                            capture_output=True, timeout=REMAKE_S, creationflags=platform.NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise ValueError("it took too long to read")

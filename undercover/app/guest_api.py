@@ -3,6 +3,7 @@ guest's things live in. Their views: each built for a guest from a list of the k
 with keys taken out, so a key added for the owner tomorrow is not a guest's by default. Their routes: answer(), the
 one table a guest's request is answered from (the gate sends it here and nowhere else), so a route is a guest's only
 once it has a line there."""
+import hashlib
 import os
 import re
 import threading
@@ -657,13 +658,20 @@ def _search(h, mark):
 def _fetch(h, mark):
     """POST /api/songs/youtube for a guest: a YouTube video by its id, fetched as a song they hold. Counted and their
     room asked before anything goes out; the video's name and length asked of YouTube and held to a guest's song;
-    the download and its decode bounded by the same length. A video that is here already is held, not fetched."""
+    the download and its decode bounded by the same length. What anyone else has fetched plays no part: which videos
+    are here is never asked for a guest, a guest's fetch is remembered for nobody, and the song kept is their own
+    writing of it, so it is theirs alone and its answer is the same whoever else has the video. Only a video they
+    fetched themselves and still hold alone is given again without a fetch."""
     from ..core import doctor, remote, storage
+    from ..core.voices import ModelError
     vid = _video_id(h._body())
     if vid is None:
         return h._error(NOT_A_VIDEO)
 
     def ask():
+        mine = next((m for m in songs.held(mark) if m.get("youtube_id") == vid and songs.holders(m) == {mark}), None)
+        if mine is not None:   # (their own, fetched before: nothing goes out again, and nothing is counted)
+            return h._json(songs.for_guest(mine, mark))
         guest.spend(mark, {"fetches": 1})
         check_room(mark)
         who = h.afar if isinstance(getattr(h, "afar", None), dict) else {}
@@ -672,17 +680,19 @@ def _fetch(h, mark):
         guest.check("song_s", r.duration or None)   # (no length: a video that is live, or one YouTube won't measure)
         if storage.start_writing():   # (the owner is moving UnderCover's folders: nothing is written meanwhile)
             return h._error(BUSY, 409)
+        own = hashlib.sha256(f"kept for {mark}".encode("ascii")).hexdigest()[:16]   # (not their mark itself: the file is theirs to take away)
+
         def kept(f, name, sha, extra):   # what was fetched is read once more as a song a guest brings is, and only that is kept
             made = Path(f).with_name("kept.flac")
             try:
-                songs.remade(Path(f), made, guest.bound("song_s") + 1)
+                songs.remade(Path(f), made, guest.bound("song_s") + 1, own)
                 return songs.register_song(made, name, None, extra)
             except ValueError:
                 raise ModelError("Downloaded the song but couldn't read it as audio.") from None
             finally:
                 made.unlink(missing_ok=True)
         try:
-            meta = songs.download(r, kept, upto=guest.bound("song_s"))
+            meta = songs.download(r, kept, upto=guest.bound("song_s"), known=False)
         finally:
             storage.done_writing()
         return h._json(songs.for_guest(meta, mark))
