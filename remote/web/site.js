@@ -8,6 +8,7 @@ function notWindows() {
   const windows = /win/.test(p) && !/darwin|mac/.test(p);
   const phone = /android|iphone|ipad|mobile/.test((navigator.userAgent || "").toLowerCase());
   document.getElementById("not-windows").hidden = windows && !phone;
+  document.getElementById("unsigned").hidden = !(windows && !phone);   // (the warning is noise where there's nothing to download)
 }
 
 notWindows();

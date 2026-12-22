@@ -13,6 +13,13 @@ is said on the PC about things done from afar. core/remote.py is the record, cor
     POST /api/remote/remove-device   {id, cascade}: cascade also removes every device and person it added
     POST /api/remote/remove-person   {sub}
     POST /api/remote/may-add         {sub, on}: may this person add their own devices
+    POST /api/remote/invite          {label}: a link that makes whoever opens it and signs in a guest here, for a day,
+                                     once (the PC, or the owner from afar with full rights). Refused until sharing
+                                     is part of a release (core/remote.SHARING)
+    POST /api/remote/cancel-invite   {id}: an invite that is still out, or all of them with no id
+    POST /api/remote/site            {site}: which of the relay's sites this PC's links lead to (PC only)
+    POST /api/remote/name            {name}: what this PC is called on its people's screens (nothing: the machine's
+                                     name); the PC, or the owner from afar
 
 Nothing done from afar can take the PC's own control away: at the PC every route here works with no device key.
 """
@@ -20,12 +27,14 @@ import threading
 import time
 from collections import deque
 
-from ..core import qr, remote, remotelink
+from ..core import jobs, qr, remote, remotelink
 from ..core.doctor import log as doctor_log
 from ..core.remote import RemoteError
 
 LINK: list = [None]            # the connector (core/remotelink.Link), once setup() has run
 NOTICES: deque = deque(maxlen=30)   # what was done from afar, newest last: {at, who, device, what}
+SAID = [0]                     # how many there have been since UnderCover started (the tray and the page say new ones)
+SINCE = time.time()            # ... and when that was: a count from another run starts over
 _LOCK = threading.Lock()
 
 
@@ -42,7 +51,12 @@ def setup(answer, version: str = ""):
 def _heard(kind: str, info: dict):
     if kind == "enrolled":
         what = "became this PC's owner from afar (Link to Discord)" if info.get("new_owner") else "was added as a device"
+        if info.get("new_guest"):   # (what the account calls itself, which is whatever its holder wants: said, never a check)
+            theirs = f"their account calls itself {info['account']}" if info.get("account") else "their account gave no name"
+            what = f"came in as a guest with an invite ({theirs})"
         announce(info, what)
+    elif kind == "sites":
+        doctor_log(f"Remote: the relay's site list wasn't taken ({info.get('why')}). The one this PC has stays.")
 
 
 def announce(who: dict, what: str):
@@ -51,6 +65,14 @@ def announce(who: dict, what: str):
     doctor_log(f"From afar: {label}'s {device}: {what}.")
     with _LOCK:
         NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what})
+        SAID[0] += 1
+
+
+def said() -> dict:
+    """For the PC's own status (the tray icon, the page in any room): how many things were done from afar since
+    UnderCover started, and the newest."""
+    with _LOCK:
+        return {"n": SAID[0], "since": SINCE, "last": dict(NOTICES[-1]) if NOTICES else None}
 
 
 def state() -> dict:
@@ -71,6 +93,19 @@ def _poke(start: bool = False):
     link.poke()
 
 
+def _drop_work():
+    """After anything that may have changed who is a person here (a person removed, a device removed with everyone
+    it invited, the PC unlinked), with Remote's lock let go: the jobs made for anyone who is no longer a person here
+    are asked to stop. What they finished stays on the PC, the owner's to keep or delete."""
+    gone = jobs.drop_strays()
+    if gone:
+        try:   # (it runs after the route has answered: a log that can't be written must not follow that answer with an error)
+            doctor_log(f"Remote: {len(gone)} job{'s' if len(gone) != 1 else ''} of someone no longer on this PC "
+                       f"{'were' if len(gone) != 1 else 'was'} stopped ({', '.join(gone)}).")
+        except Exception:   # noqa: BLE001 - the jobs were asked; only the line about it is lost
+            pass
+
+
 def handle(h, method: str, p: str) -> bool:
     if p != "/api/remote" and not p.startswith("/api/remote/"):
         return False
@@ -78,6 +113,9 @@ def handle(h, method: str, p: str) -> bool:
         _route(h, method, p)
     except RemoteError as e:
         h._error(str(e), e.status)
+    finally:
+        if method == "POST":   # whichever it was, and however it ended: one place, so a new way to lose a person can't forget it
+            _drop_work()
     return True
 
 
@@ -154,6 +192,38 @@ def _route(h, method: str, p: str):
         else:
             doctor_log("Remote: a person was removed at the PC.")
         return h._json({**state(), "removed": gone})
+    if p == "/api/remote/site":
+        if afar is not None:
+            raise RemoteError("The site is chosen at the PC.", 403)
+        remote.set_site(b.get("site") if isinstance(b.get("site"), str) and b.get("site") else None)
+        doctor_log(f"Remote: this PC's links lead to {remote.site()}.")
+        return h._json(state())
+    if p == "/api/remote/name":
+        if afar is not None and not afar.get("owner"):
+            raise RemoteError("Only the owner names this PC.", 403)
+        remote.set_name(b.get("name"))
+        if afar is not None:
+            announce(afar, f"named this PC {remote.pc_name()}")
+        else:
+            doctor_log("Remote: this PC was named at the PC.")
+        return h._json(state())
+    if p == "/api/remote/invite":
+        if afar is not None and not afar.get("full"):   # (the gate's rule says so too)
+            raise RemoteError("Inviting people from afar needs the owner's full rights.", 403)
+        groups = b.get("groups") if isinstance(b.get("groups"), list) else ["make"]
+        got = remote.invite_code(b.get("label"), groups, afar["id"] if afar is not None else "pc")
+        if afar is None:
+            doctor_log("Remote: an invite was made at the PC (a day, one use).")
+        return h._json({**state(), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+    if p == "/api/remote/cancel-invite":
+        if afar is not None and not afar.get("owner"):
+            raise RemoteError("Only the owner cancels an invite.", 403)
+        n = remote.cancel_invite(b.get("id"))   # (no id: all of them)
+        if afar is not None:
+            announce(afar, f"cancelled {n} invite{'s' if n != 1 else ''}")
+        else:
+            doctor_log(f"Remote: {n} invite{'s' if n != 1 else ''} cancelled at the PC.")
+        return h._json(state())
     if p == "/api/remote/may-add":
         remote.set_may_add(str(b.get("sub") or ""), bool(b.get("on")))
         if afar is not None:

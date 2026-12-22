@@ -51,13 +51,39 @@ except (AttributeError, ValueError):
     pass
 
 
+STRAY = []   # the kinds of jobs that finished with no test folders set (_jobs_stay_in)
+
+
+def _jobs_stay_in():
+    """A job that finishes "done" writes how long it took under cache_dir (core/jobs._eta_learn). In a check that never
+    entered isolated_data() that is the app's own cache, and from the main checkout the user's: on 2026-12-21 a check
+    that finished a job outside its folders replaced the user's record with a test's three numbers. Run from a worktree
+    nothing showed it. So for every check: such a record is refused and its job's kind kept, and the check fails."""
+    from undercover.core import jobs, storage
+    if getattr(jobs._eta_learn, "real", None) is None:
+        real = jobs._eta_learn
+
+        def learn(job):
+            if storage.ALLOWED_ROOTS is None:
+                if job.state == "done" and job.started:
+                    STRAY.append(job.kind)
+                return
+            return real(job)
+        learn.real = real
+        jobs._eta_learn = learn
+
+
 def check(name):
     def deco(fn):
         def run(*a, **kw):
             t0 = time.time()
             try:
                 _link_on()
+                _jobs_stay_in()
                 note = fn(*a, **kw)
+                if STRAY:
+                    raise AssertionError(f"a job ({', '.join(STRAY)}) finished outside isolated_data(), during this check or in a thread an earlier one "
+                                         "left: its time record would be written to the app's own cache")
                 RESULTS.append((True, name))
                 print(f"  PASS  {name}" + (f"  ({note})" if note else "") + f"  [{time.time() - t0:.1f}s]", flush=True)
             except Exception as e:   # noqa: BLE001 - report and carry on
@@ -65,6 +91,8 @@ def check(name):
                 print(f"  FAIL  {name}: {type(e).__name__}: {e}", flush=True)
                 if "--verbose" in sys.argv:
                     traceback.print_exc()
+            finally:
+                STRAY.clear()
         return run
     return deco
 
@@ -474,7 +502,7 @@ def u_vault():
             # a damaged object is an error, never a quiet bad restore
             victim = next(f for f in (root / "objects").rglob("*.raw"))
             good = victim.read_bytes()
-            victim.write_bytes(b"x" + good[1:])
+            victim.write_bytes(bytes([good[0] ^ 1]) + good[1:])   # (a byte sure to differ: b"x" was already there one run in 256)
             try:
                 vault.get(root / "objects", victim.name.split(".")[0])
                 raise AssertionError("a damaged object restored")
@@ -1010,6 +1038,35 @@ def u_da_mode():
     c.finish("done", message="ready")
     assert (a.snapshot().get("voice"), b.snapshot().get("voice"), c.snapshot().get("voice")) == ("v-auto", "v-queue", None)
     return "mode kept and passed on, refused where it doesn't apply; Checking it at 0.975; voice in the snapshot"
+@check("a job that finishes outside a check's own folders has its time record refused and is named, so its check fails (2026-12-21: one replaced the "
+       "user's record, from the main checkout only); inside them the record is written there")
+def u_jobs_stay_in():
+    from undercover.core import jobs, storage
+
+    def finished():
+        j = jobs.Job("cover")
+        j.push(stage="waiting", message="waiting")
+        j.finish("done")
+    saved = jobs._ETA_FILE, storage.ALLOWED_ROOTS
+    assert not STRAY and getattr(jobs._eta_learn, "real", None) is not None
+    try:
+        jobs._ETA_FILE, storage.ALLOWED_ROOTS = {}, None   # (no test folders: what a check that forgot isolated_data() runs with)
+        finished()
+        assert STRAY == ["cover"] and jobs._ETA_FILE == {}, (STRAY, jobs._ETA_FILE)   # named, and nothing learned or written
+        STRAY.clear()
+        with isolated_data() as t:
+            finished()
+            f = jobs._eta_file()
+            assert not STRAY and storage._inside(f, t) and "waiting" in json.loads(f.read_text(encoding="utf-8"))["cover"]["stages"], f
+    finally:
+        jobs._ETA_FILE, storage.ALLOWED_ROOTS = saved
+        STRAY.clear()
+    # and the decorator turns a named job into a failed check
+    src = Path(__file__).read_text(encoding="utf-8")
+    assert "_jobs_stay_in()\n                note = fn(*a, **kw)\n                if STRAY:\n                    raise AssertionError" in src.replace("\r\n", "\n")
+    return "refused and named with no test folders; written inside them"
+
+
 @check("test mode refuses writes outside the test's folders (the real config.toml, phone.json, anywhere in the app); no module binds the config's path at import")
 def u_write_guard():
     """2026-10-13: a vault check held the real config's path from an import made before its sandbox, and appended to the
@@ -3820,12 +3877,15 @@ DELETERS = {   # every call that can delete a folder or file (u_no_voice_deletes
     "core/voices.py::install::rmtree::work", "core/voices.py::download_and_install::rmtree::dl if dl.is_dir() else dl.parent",
     "core/voices.py::download_staged::rmtree::dl if dl.is_dir() else dl.parent",
     "core/ytdlp.py::stage::rmtree::d", "core/ytdlp.py::stage::rmtree::dl", "core/ytdlp.py::heal::rmtree::tmp",
-    "doubleagent/cadence.py::train::rmtree::work", "doubleagent/project.py::Project.delete::rmtree::self.dir",
+    "doubleagent/cadence.py::train::rmtree::work", "doubleagent/project.py::Project._rm::rmtree::self.dir",
     "doubleagent/project.py::process_source::rmtree::path('cache_dir') / 'stems' / file_hash(raw)",
     "doubleagent/sources.py::download::rmtree::work", "frontman/remix.py::remix::rmtree::tmp",
-    "frontman/songs.py::download::rmtree::work", "frontman/songs.py::remove_song::rmtree::path('cache_dir') / 'stems' / sid",
+    "frontman/songs.py::download::rmtree::work", "frontman/songs.py::_rm_song::rmtree::path('cache_dir') / 'stems' / sid",
+    "frontman/songs.py::_bin_song::rmtree::stems",   # (from afar: the song goes to the trash; its stems are re-made, named to the mark first),
     "speakeasy/speak.py::make_speech::rmtree::pdir", "speakeasy/speak.py::_make_cadence::rmtree::pdir",
-    "speakeasy/speak.py::delete_speech::rmtree::parts_dir(m['job'])",
+    "speakeasy/speak.py::_rm_speech::rmtree::parts_dir(m['job'])",
+    "speakeasy/speak.py::_bin_speech::rmtree::d",    # (from afar: the speech goes to the trash; its sentences are re-made, named to the mark first)
+    "core/trash.py::_forget::remove_files", "core/trash.py::empty::remove_files",   # the trash: its own item file; emptying, at the PC by hand,
     # core.storage itself (allow-lists, test-mode refusals) and its guarded callers
     "core/storage.py::remove_tree::rmtree::p", "core/storage.py::remove_tree::rmtree::child",
     "core/storage.py::remove_files::rmtree::p", "core/storage.py::move::rmtree::c",
@@ -3836,7 +3896,7 @@ DELETERS = {   # every call that can delete a folder or file (u_no_voice_deletes
     "core/themes.py::_drop::remove_files", "core/vault.py::prune::remove_files", "core/ytdlp.py::_drop::remove_files",
     "doubleagent/improved.py::_drop_samples::remove_files", "frontman/history.py::roll_off::remove_files",
     "frontman/edits.py::_drop::remove_files", "frontman/edits.py::clear_strays::remove_files", "frontman/edits.py::keep::remove_files",
-    "safehouse/api.py::_route::remove_files",
+    "safehouse/api.py::_rm_cover::remove_files",
     "safehouse/smaller.py::keep_voice::remove_files", "safehouse/smaller.py::_drop_readings::remove_files",
     "safehouse/smaller.py::undo_voice::remove_files", "safehouse/smaller.py::keep_project::remove_files",
     "safehouse/smaller.py::undo_project::remove_files", "safehouse/smaller.py::restore_full_index::remove_files",
@@ -9700,10 +9760,10 @@ def u_rolloff_covers():
     # only what Make smaller itself set aside or made, and three more for a new voice's kept full index: put back, and (improved.py) an improved voice's listening copies;
     # expired after its 30 days); a one-shot's candidates that weren't chosen (rc-fix7: only inside voices/.staging); a cover's
     # edit list (three in edits.py: its own snippets, takes and result, what a Keep that failed had copied, and Clean up's
-    # strays, only inside the lists' folder; one with the cover's delete, the list's folder only); a new caller must be added
-    # here on purpose
+    # strays, only inside the lists' folder; one with the cover's delete, the list's folder only); the trash's (two: an
+    # item's own record file, and emptying, by hand at the PC, only inside a .trash); a new caller must be added here on purpose
     assert sorted(c.split(":")[0] for c in calls["remove_files("]) == ["app/firstrun.py", "core/doctor.py", "core/tailnet.py",
-                                                                        "core/tailnet.py", "core/tailnet.py", "core/themes.py",   # (forget: the hidden link's too)
+                                                                        "core/tailnet.py", "core/tailnet.py", "core/themes.py", "core/trash.py", "core/trash.py",   # (forget: the hidden link's too)
                                                                         "core/vault.py", "core/vault.py", "core/voices.py", "core/ytdlp.py", "doubleagent/improved.py",
                                                                         "frontman/edits.py", "frontman/edits.py", "frontman/edits.py",
                                                                         "frontman/history.py", "safehouse/api.py", "safehouse/library.py", *["safehouse/smaller.py"] * 10,
@@ -10464,7 +10524,9 @@ def u_edits():
                 raise AssertionError("kept twice")
             except ModelError as e:
                 assert "already kept" in str(e)
-            assert H.record({**H.get(it["id"]), "output": str(out)}, spare=(it["id"],)) and H.get(it["id"])
+            another = out.with_name("another cover.flac")   # (its own file: one path is one cover's)
+            shutil.copyfile(out, another)
+            assert H.record({**H.get(it["id"]), "output": str(another)}, spare=(it["id"],)) and H.get(it["id"])
             # each version once, however the list moves between them
             E.mix = stand_in
             E.step(engine, it, 1)
@@ -10523,7 +10585,9 @@ def u_edits():
             real_heard, real_voice = E.duets.heard_words, E.get_voice
             E.duets.heard_words, E.get_voice = (lambda *a, **k: []), (lambda n: n)
             try:
-                plain = H.record({"output": str(out), "song": str(song), "voice": "mj", "stems": {k: str(v) for k, v in st.items()}, "converted_vocal": str(a),
+                plain_out = out.with_name("a plain cover.flac")   # (its own file: one path is one cover's)
+                shutil.copyfile(out, plain_out)
+                plain = H.record({"output": str(plain_out), "song": str(song), "voice": "mj", "stems": {k: str(v) for k, v in st.items()}, "converted_vocal": str(a),
                                   "converted_backing": str(b), "title": "T", "options": {"voice": "mj", "key": -5, "octave": 0}})
                 E.folder(plain["id"]).mkdir(parents=True)
                 (E.folder(plain["id"]) / "edit.json").write_text("not ours", encoding="utf-8")
@@ -12511,6 +12575,33 @@ def u_likeness_word():
             w = {r[key]: r.get("likeness_word", "missing") for r in rows}
             assert w.get("zz-t2") == "good" and w.get("zz-c4") == "poor" and w.get("zz-c6", None) is None, (api, w)
     return "trained 0.50 fair / 0.70 good / 0.80 great; checked 0.35 fair / 0.50 good / 0.60 great / -0.02 poor; on all four voice APIs"
+
+
+@check("SpeakEasy's voice list plans each voice from the voice in hand, never by name (each by name re-listed every voice: "
+       "3.9 s at 160 voices); the list is the same either way")
+def u_speak_voices_once():
+    from undercover.speakeasy import speak
+    with isolated_data():
+        for i in range(6):
+            _fake_voice(f"zz-s{i}", "trained" if i % 2 else "https://x/y", {"trained": True, "likeness": 0.7} if i % 2 else {})
+        real_plan, real_get, asked = speak.plan, speak.get_voice, []
+
+        def by_name(voice, *a, v=None, **k):   # the old way: the voice looked up again by its name
+            return real_plan(voice, *a, **k)
+
+        def counted(name):
+            asked.append(name)
+            return real_get(name)
+        try:
+            speak.plan = by_name
+            before = speak.voices()
+            speak.plan, speak.get_voice = real_plan, counted
+            after = speak.voices()
+        finally:
+            speak.plan, speak.get_voice = real_plan, real_get
+        assert after == before and len(after) >= 6, (len(before), len(after))
+        assert not asked, f"plan looked voices up by name: {asked}"
+    return f"{len(after)} voices listed the same; no voice looked up by name"
 
 
 @check("yield: long videos in spread stretches, the hiss rule per voice (real hiss still out), music under speech when the clip came out clean, the names check of a character's voice")
@@ -14836,7 +14927,9 @@ def _tpl_exprs(src: str) -> list:
 # names a page sets itself (markup it built from escaped parts, labels it wrote, numbers, ids) or plain-text templates that are
 # escaped where they're drawn (from, to, part, what); everything else in a ${...} must be esc(...) or a number
 _TEXT_OK = {"chips", "head", "st", "h", "cls", "lab", "part", "from", "to", "id", "what", "i", "c", "live.length", "SH.id", "SH.heard",
-            "SH.doc.result", "e.t0", "e.t1", "SH.said.k", "land.k", "bl.k", "d.words[a][1]", "d.words[b][2]"}
+            "SH.doc.result", "e.t0", "e.t1", "SH.said.k", "land.k", "bl.k", "d.words[a][1]", "d.words[b][2]",
+            # the bands (shBands): numbers (n, k, the wave's path), and parts built from templates this lint reads too
+            "bandsN", "bandsK", "bandsPath", "bandsWave", "bandsQuiet", "bandsPick", "bandsEdges", "bandsTicks"}
 
 
 def _text_ok(x: str) -> bool:
@@ -14845,7 +14938,7 @@ def _text_ok(x: str) -> bool:
         return True
     if x.startswith("esc(") and x.endswith(")") and _balanced(x[3:]):
         return True
-    if re.match(r"^(?:shClock|shLand|vinitial|vname|row|shBar)\(", x) and x.endswith(")") and _balanced(x[x.index("("):]):
+    if re.match(r"^(?:shClock|shLand|vinitial|vname|row|shBar|shPct|shBandRow)\(", x) and x.endswith(")") and _balanced(x[x.index("("):]):
         return True
     if re.match(r"^(?:Math\.(?:abs|floor|round)\(|String\(Math\.)", x) or re.fullmatch(r"[\w.\[\]]+\.(?:length|indexOf\(\w+\))", x):
         return True
@@ -14983,6 +15076,185 @@ def u_shape_keys():
             p = self.path.split("?")[0]
             if p == "/hold":
                 said.wait(100)   # (the page says when it's done; this only ends the wait if it never does)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return got.replace(" | ", "; ")
+
+
+@check("the duet bands (Shape it, Deep Cover): the lead's take drawn as 0-99 peaks kept beside the list and made again for a new list; in headless Chrome the bands follow the plan, a band picks its words, an edge let go away from any pause springs back and says so, one let go at a pause sends the stretch to the singer it grew into, the arrow keys walk an edge from pause to pause, the backing's row only when it differs (skipped in Chrome's part when there is no Chrome)")
+def u_shape_bands():
+    import html, http.server, subprocess, tempfile, threading
+    import numpy as np
+    from undercover.frontman import edits as ED
+    pk = ED.peaks(np.concatenate([np.zeros(1000, np.float32), np.full(1000, 0.5, np.float32)]), n=10)
+    assert len(pk) == 10 and pk[:5] == [0] * 5 and all(v == 89 for v in pk[5:])   # (-6 dB: 54 of 60), pk
+    assert ED.peaks(np.zeros(0, np.float32)) == [] and len(ED.peaks(np.ones((50000, 2), np.float32))) == ED.PEAKS_N
+    src = (ROOT / "undercover" / "frontman" / "edits.py").read_text(encoding="utf-8")
+    assert '(d / "peaks.json").unlink(missing_ok=True)' in src and src.count("save(doc, new=True)") == 2   # (a new list: drawn again)
+    assert "if (moved) shDropEdge(k" in (ROOT / "undercover" / "web" / "shape.js").read_text(encoding="utf-8")   # (a click on an edge sends nothing)
+    assert '"peaks": peaks_ or []' in src and "edits.view(doc, pk)" in (ROOT / "undercover" / "frontman" / "api.py").read_text(encoding="utf-8")
+    exe = _chrome()
+    if not exe:
+        return "peaks; no Chrome here: the page skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const words = [["la", 1, 1.5], ["la", 1.6, 2], ["line", 2.1, 2.3], ["one", 2.4, 2.9], ["la", 3, 3.5], ["line", 6, 6.2], ["two", 6.3, 6.7], ["la", 6.8, 7.2]];
+    const doc = { cover: "bbbbbbbbbb", duration: 10, words, words_hash: "h", sections: [], plan: [[0, 4.5, "A"], [4.5, 10, "B"]], backing_plan: [[0, 4.5, "A"], [4.5, 10, "B"]],
+      octaves: { A: 0, B: 0 }, points: { lead: [[4.3, 4.7]], backing: [], dips: [2.05] }, duet: true, backing: true, edits: [], cursor: 0,
+      compiled: { lead: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]], backing: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]] },
+      peaks: [0, 40, 80, 99, 10, 0, 50, 60, 0, 0], result: "/wav", keep_as: "T (edited)" };
+    const item = { id: "bbbbbbbbbb", title: "T", voice: "a-uc", duet_voice: "b-uc", output: "/wav", created: "2026-12-21 10:00:00" };
+    HIST.length = 0; HIST.push(item);
+    const sent = [];
+    window.api = async (u, o) => {
+      if (/edits\/price$/.test(u)) return { edit: { t0: 0, t1: 4.5, words: o.json.words }, fit: null };
+      if (/\/edits$/.test(u) && o) { sent.push(o.json); return { job: "j1", edit: {}, fit: null }; }
+      if (/\/edits$/.test(u) && !o) return doc;
+      throw new Error("stub");
+    };
+    window.watchJob = () => () => {};
+    shapeOpen("bbbbbbbbbb"); await wait(100);
+    const box = $("#shape");
+    ok("two lead bands, singer A then B", $$('[data-band^="lead:"]', box).map(b => b.className).join(",") === "sh-band a,sh-band b");
+    ok("one edge, at the hand-over", $$("[data-edge]", box).length === 1 && parseFloat($('[data-edge="0"]', box).style.left) === 45);
+    ok("the waveform is drawn", !!$(".sh-wave path", box));
+    ok("the backing follows the lead: no row, a Show", !$(".sh-bands.back", box) && !!$('[data-sh="showback"]', box));
+    $('[data-sh="showback"]', box).click(); await wait(20);
+    ok("Show brings the backing's row", $$('[data-band^="backing:"]', box).length === 2);
+    $('[data-band="lead:1"]', box).click(); await wait(50);
+    ok("a band picks its words", JSON.stringify(SH.pick) === "[5,7]" && !!$(".sh-pickbox", box));
+    $('[data-sh="unpick"]', box)?.click(); await wait(20);
+    await shDropEdge(0, 8.6); await wait(20);
+    ok("no pause near: it springs back and says so", sent.length === 0 && /No pause near there/.test($(".sh-bandsbox", box).textContent));
+    ok("a pause within reach beats a nearer dip, as edits.snap() does", Math.abs(shSnap(2.6) - 4.32) < 1e-9 && shSnap(1.0) === 2.05);
+    await shDropEdge(0, 1.0); await wait(20);
+    const s0 = sent[0] || {};
+    ok("at a pause: the stretch goes to the singer it grew into", sent.length === 1 && s0.who === "B" && s0.part === "lead" && s0.t0 === 2.05 && s0.t1 === 4.5);
+    SH.busy = null; shDraw();
+    const edge = $('[data-edge="0"]', box);
+    edge.focus(); edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); await wait(20);
+    ok("ArrowLeft walks the edge to the pause before", SH.drag?.t === 2.05);
+    $('[data-edge="0"]', box).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(20);
+    ok("Escape puts it back", SH.drag === null);
+    shapeClose();
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace('<script src="/static/shape.js"></script>',
+                                                                   '<script src="/static/shape.js"></script><script src="/selftest.js"></script><img src="/hold" alt="">')
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)
+                body, ctype = b"", "image/gif"
+            elif p == "/said":
+                said.set(); body, ctype = b"ok", "text/plain"
+            elif p == "/selftest.js":
+                body, ctype = test.encode("utf-8"), "text/javascript"
+            elif p == "/":
+                body, ctype = page.encode("utf-8"), "text/html"
+            elif p.startswith("/static/") and (web / p[8:]).is_file():
+                f = web / p[8:]
+                body, ctype = f.read_bytes(), {".js": "text/javascript", ".css": "text/css", ".json": "application/json"}.get(f.suffix, "application/octet-stream")
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as prof:
+            r = subprocess.run([exe, "--headless=new", "--disable-gpu", "--mute-audio", f"--user-data-dir={prof}", "--window-size=1200,900",
+                                "--dump-dom", f"http://127.0.0.1:{srv.server_address[1]}/"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+    finally:
+        srv.shutdown()
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    got = html.unescape(m.group(1)) if m else ""
+    assert got.startswith("ok ") and "BAD" not in got, f"the page's own checks: {got[:900] or r.stdout[-300:]}"
+    return "peaks; " + got.replace(" | ", "; ")
+
+
+@check("the work strip in headless Chrome, the drill-in and the update together: a running job's strip opens its steps (the ›) and ends \" · then the update\" when one waits for the work; with nothing running and an update ready it goes to SafeHouse, with no Running button (skipped when there is no Chrome)")
+def u_strip_update():
+    import html, http.server, subprocess, tempfile, threading
+    exe = _chrome()
+    if not exe:
+        return "no Chrome here: skipped"
+    web = ROOT / "undercover" / "web"
+    test = r"""
+(async () => {
+  const out = [], ok = (name, cond) => out.push((cond ? "ok " : "BAD ") + name);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(1200);
+  try {
+    const m = $("#wb-main");
+    W.last = null; W.work = {};
+    JF.list = [{ id: "j1", kind: "cover", title: "A cover", message: "Singing", state: "running" }];
+    UP.st = { version: "1.3.0", offer: { version: "9.9.9", notes: "https://x" }, armed: true, can_install: true };
+    renderBar();
+    ok("a running job opens its steps", m.dataset.jsheet === "j1" && !("goto" in m.dataset) && m.getAttribute("aria-label") === "Show the steps of A cover");
+    ok("the line ends: then the update", $("#wb-text").textContent.includes("Singing · then the update") && !!$("#wb-text .wb-go"));
+    ok("the Running button stays", !$("#wb-open").hidden);
+    JF.list = [];
+    UP.st = { version: "1.3.0", offer: { version: "9.9.9", notes: "https://x" }, armed: false, can_install: true };
+    renderBar();
+    ok("nothing running, an update ready: SafeHouse", $("#workbar").dataset.state === "update" && m.dataset.goto === "safehouse" && !("jsheet" in m.dataset));
+    ok("named SafeHouse, no Running button", m.getAttribute("aria-label") === "Open SafeHouse" && $("#wb-open").hidden && $("#wb-text").textContent.includes("9.9.9 is ready"));
+  } catch (e) { out.push("BAD threw " + e); }
+  document.title = out.join(" | ");
+  fetch("/said");
+})();
+"""
+    page = (web / "index.html").read_text(encoding="utf-8").replace("</body>", '<script src="/selftest.js"></script><img src="/hold" alt=""></body>', 1)
+    assert "/selftest.js" in page and 'src="/static/update.js' in page
+    said = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/hold":
+                said.wait(100)
                 body, ctype = b"", "image/gif"
             elif p == "/said":
                 said.set(); body, ctype = b"ok", "text/plain"
@@ -15793,7 +16065,7 @@ def u_page_rules():
     assert "x.id === h.edited_from" in app and "{ t: `from ${coverTitle(x)}` }" in app   # a kept version names its cover (facts esc()s t)
     import inspect as _ins
     from undercover.frontman import pipeline as _pl
-    assert 'hstore.ID.fullmatch(h["edited_from"])' in _ins.getsource(_pl.history_items)   # (an id, read from the history as data)
+    assert 'hstore.ID.fullmatch(h["edited_from"])' in _ins.getsource(_pl._page_item)   # (an id, read from the history as data; the item both lists are made of)
     return "tutorial reset, Replay briefing, Compare sets, display names, phone rows"
 
 
@@ -16083,6 +16355,17 @@ def u_tray():
     assert tray.icon_state(idle, [], doctor_bad=True)[0] == "problem"
     finished = {**cover, "state": "done", "final": {"state": "done"}}
     assert tray.icon_state(idle, [finished]) == ("idle", None)
+    # things done from afar are said once each: nothing old at the first look, the newest with how many more, and
+    # everything a restarted server lists
+    did = lambda n, what="removed 1 device", since=7.0: {"from_afar": {"n": n, "since": since, "last": {"who": "Sam", "device": "Phone", "what": what, "at": 1.0}}}
+    assert tray.afar_notice(None, did(3)) == ((7.0, 3), None) and tray.afar_notice((7.0, 3), did(3)) == ((7.0, 3), None)
+    assert tray.afar_notice((7.0, 3), did(4)) == ((7.0, 4), "From afar: Sam (Phone) removed 1 device.")
+    assert tray.afar_notice((7.0, 3), did(6)) == ((7.0, 6), "From afar: Sam (Phone) removed 1 device. And 2 more: SafeHouse's Settings lists them.")
+    assert tray.afar_notice((7.0, 6), did(1, "asked for Restart", 9.0)) == ((9.0, 1), "From afar: Sam (Phone) asked for Restart.")
+    assert tray.afar_notice((7.0, 3), did(3, since=9.0))[1].endswith("And 2 more: SafeHouse's Settings lists them."), "a restart with as many again said nothing"
+    for nothing in (None, {}, {"from_afar": None}, {"from_afar": {"n": "4"}}, {"from_afar": {"n": True}}, {"from_afar": {"n": -1}}):
+        assert tray.afar_notice((7.0, 3), nothing) == ((7.0, 3), None), nothing
+    assert tray.afar_notice((7.0, 0), {"from_afar": {"n": 0, "since": 7.0, "last": None}}) == ((7.0, 0), None)
     # the icon leaves with UnderCover after any stop on purpose, stays through a restart or a crash
     assert [tray.leaves_with_server(r) for r in ("quit", "window closed", "", "log off", "restart", None)] == \
         [True, True, True, True, False, False]
@@ -16824,6 +17107,66 @@ def _static_over_http(server, page, body):
         srv.server_close()
 
 
+@check("hardening: a page file's or a library file's path is checked as text before anything touches the disk: one that "
+       "names another computer (\\\\host\\share, doubled slashes, backslashes, either spelling), a drive, a pipe, a device, "
+       "'.' or '..' is a 404 and never reaches realpath; ordinary names (spaces, brackets, accents) still play")
+def u_paths_before_disk():
+    import http.client
+    import ntpath
+    import threading
+    from urllib.parse import quote as q
+    from undercover.app import server
+    asked = []
+    real = os.path.realpath
+
+    def watched(pth, *a, **k):   # writes the path down; one that names another computer is never opened
+        asked.append(os.fspath(pth))
+        s = os.fspath(pth)
+        if s.startswith(("\\\\", "//")) or "ci-nowhere" in s:
+            raise OSError("not opened here: " + s)
+        return real(pth, *a, **k)
+    with isolated_data() as t:
+        out = t / "app" / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        song = "My Song (live) \u00e9 #1.mp3"
+        (out / song).write_bytes(b"ID3" + b"\0" * 64)
+        srv = server.ExclusiveServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        os.path.realpath = ntpath.realpath = watched
+        try:
+            def get(pth):
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                try:
+                    conn.request("GET", pth)
+                    r = conn.getresponse()
+                    return r.status, r.read()
+                finally:
+                    conn.close()
+            bad = ["/static///ci-nowhere.invalid/share/app.js", "/static/\\\\ci-nowhere.invalid\\share\\app.js",
+                   "/static/%5C%5Cci-nowhere.invalid%5Cshare%5Capp.js", "/static/C:/Windows/win.ini", "/static/../config.toml",
+                   "/static/./app.js", "/static/fonts//x.woff2", "/static/CON", "/static/app.js.", "/static/\\\\.\\pipe\\x",
+                   "/files/output///ci-nowhere.invalid/share/song.mp3", "/files/output/%5C%5Cci-nowhere.invalid%5Cshare%5Csong.mp3",
+                   "/files/output/%2F%2Fci-nowhere.invalid%2Fshare%2Fsong.mp3", "/files/output/C:%5Cx.mp3",
+                   "/files/output/..%2F..%2Fconfig.toml", "/files/output/%5C%5C.%5Cpipe%5Cx", "/files/output/nul.mp3",
+                   "/files/output/a%00b.mp3", "/files/output/song.mp3%20"]
+            for b in bad:
+                st, _ = get(b)
+                assert st == 404, (b, st)
+            reached = [a for a in asked if a.startswith(("\\\\", "//")) or "ci-nowhere" in a or "pipe" in a]
+            assert not reached, f"these reached realpath: {reached}"
+            st, body = get("/static/app.js")
+            assert st == 200 and body == (server.WEB / "app.js").read_bytes(), st
+            st, body = get("/files/output/" + q(song))
+            assert st == 200 and body.startswith(b"ID3"), st
+            assert server._inside(server.WEB, "fonts/a-b_c.woff2", strict=True) is not None
+            assert server._inside(server.WEB, "a b.js", strict=True) is None and server._inside(out, "a b.js") is not None
+        finally:
+            os.path.realpath = ntpath.realpath = real
+            srv.shutdown()
+            srv.server_close()
+    return f"{len(bad)} paths refused before the disk; a page file and a song with spaces, brackets and an accent still served"
+
+
 class _CountingModels:
     """Stand-ins for RMVPE, HuBERT, the converter and the speaker embedder that count their calls (perf2's checks)."""
 
@@ -17139,7 +17482,11 @@ PHONE_SAMPLES = [
     ("GET", "/api/train/voices/some-voice/improved"), ("POST", "/api/train/voices/some-voice/improved/keep"),
     ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
-    ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"),
+    ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"), ("POST", "/api/remote/name"),
+    ("POST", "/api/remote/invite"), ("POST", "/api/remote/cancel-invite"),
+    ("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty"),
+    ("GET", "/api/update"), ("POST", "/api/update/check"), ("POST", "/api/update/settings"), ("POST", "/api/update/install"),
+    ("POST", "/api/update/cancel"),
 ]
 
 
@@ -19486,6 +19833,359 @@ def u_body_close():
     return "an unread body ends the connection; a read one keeps it; a dropped upload during a move says the move; no method twice"
 
 
+@check("updates (1.3): a release file counts only with UnderCover's signature over the context line and its exact bytes; no downgrade, nothing older than seen, addresses only this repository's; the installer capped at its signed size and hashed; both hosts asked when the first has nothing new for a week; only an installed copy installs, tests and sandboxes never check; the routes are the PC's; deletes by built names only")
+def u_updater():
+    import base64, io, json, sys, tempfile
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from undercover.core import update as U
+    from undercover.app import phone_api
+    sys.path.insert(0, str(ROOT / "installer"))
+    try:
+        import release_key as RK
+        import sign_release as SR
+    finally:
+        sys.path.remove(str(ROOT / "installer"))
+    assert SR.CONTEXT == U.CONTEXT
+    k, other = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    b64 = lambda key: base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    keys = {"test": b64(k)}
+    tmp = Path(tempfile.mkdtemp(prefix="uc-update-"))
+    exe = tmp / "UnderCover-Setup-9.9.9.exe"
+    exe.write_bytes(b"x" * 1000)
+    data = SR.release_file(exe, "9.9.9")
+    sig = SR.sign(k, data)
+
+    def refused(fn, *a):
+        try:
+            fn(*a)
+        except U.UpdateError:
+            return True
+        return False
+    assert U.verify(data, sig, keys)["version"] == "9.9.9"
+    assert refused(U.verify, data, sig, {"other": b64(other)}), "another key"
+    # two keys pinned (the main one and the spare, kept apart): a release signed by either verifies, whichever is
+    # listed first; a release signed by a key that a later release dropped doesn't
+    both = {"main": b64(other), "spare": b64(k)}
+    assert U.verify(data, sig, both)["version"] == "9.9.9"
+    assert U.verify(data, SR.sign(other, data), both)["version"] == "9.9.9"
+    assert U.verify(data, SR.sign(other, data), dict(reversed(both.items())))["version"] == "9.9.9"
+    assert refused(U.verify, data, SR.sign(other, data), {"spare": b64(k)}), "a dropped key"
+    assert refused(U.verify, data, SR.sign(Ed25519PrivateKey.generate(), data), both), "a third key"
+    assert refused(U.verify, data, sig, {}), "no key pinned"
+    assert refused(U.verify, data.replace(b"9.9.9", b"9.9.8", 1), sig, keys), "a changed byte"
+    assert refused(U.verify, data, base64.b64encode(k.sign(data)), keys), "signed without the context line"
+    assert refused(U.verify, data, b"not base64!", keys)
+    resign = lambda d: (json.dumps(d).encode(), SR.sign(k, json.dumps(d).encode()))
+    d = json.loads(data)
+    for bad in ({**d, "url": "https://example.com/UnderCover-Setup-9.9.9.exe"}, {**d, "url": d["url"].replace("v9.9.9", "v9.9.8")},
+                {**d, "notes": "https://example.com/"}, {**d, "exe": "x.exe"}, {**d, "size": -1}, {**d, "sha256": "AB" * 32},
+                {**d, "app": "Other"}, {**d, "v": 2}, {**d, "version": "9.9"}):
+        assert refused(U.verify, *resign(bad), keys), bad
+    assert U.newer(data, sig, keys, "1.3.0") and U.newer(data, sig, keys, "9.9.9") is None   # no downgrade, no same
+    assert U.newer(data, sig, keys, "1.3.0", seen="10.0.0") is None                         # older than seen: no news
+    assert U.same(data, sig, keys, "9.9.9") and refused(U.same, data, sig, keys, "9.9.8")   # rollback: that version only
+    # the check: the first host, then GitHub when it has nothing new and GitHub wasn't asked for a week, or it failed
+    asked = []
+
+    def host(answers):
+        def get(url, cap, follow):
+            asked.append((url.removesuffix(".sig"), follow))
+            a = answers.get(url.removesuffix(".sig"))
+            if a is None:
+                raise U.UpdateError("unreachable")
+            return a[1] if url.endswith(".sig") else a[0]
+        return get
+    home = tmp / "home"
+    o = U.check(keys, host({U.FIRST_URL: (data, sig), U.LATEST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9)
+    assert o["version"] == "9.9.9" and U.load(home)["seen"] == "9.9.9" and asked[:2] == [(U.FIRST_URL, False)] * 2, asked
+    assert (U.LATEST_URL, True) in asked, asked                                        # (GitHub weekly, whatever the site said)
+    asked.clear()
+    U.check(keys, host({U.FIRST_URL: (data, sig)}), running="1.3.0", home=home, now=1e9 + 3600)
+    assert asked == [(U.FIRST_URL, False)] * 2, asked                                  # (and then not again that week)
+    asked.clear()
+    stale = {**d, "version": "1.3.0", "exe": "UnderCover-Setup-1.3.0.exe",
+             "url": d["url"].replace("9.9.9", "1.3.0"), "notes": d["notes"].replace("9.9.9", "1.3.0")}
+    home2 = tmp / "home2"
+    o = U.check(keys, host({U.FIRST_URL: resign(stale), U.LATEST_URL: (data, sig)}), running="1.3.0", home=home2, now=1e9)
+    assert o and o["version"] == "9.9.9" and (U.LATEST_URL, True) in asked, asked   # an old answer can't hide a new one
+    asked.clear()
+    U.check(keys, host({U.FIRST_URL: resign(stale)}), running="1.3.0", home=home2, now=1e9 + 3600)
+    assert (U.LATEST_URL, True) not in asked                                           # (GitHub asked this week already)
+    newer_there = {**d, "version": "9.9.10", "exe": "UnderCover-Setup-9.9.10.exe",
+                   "url": d["url"].replace("9.9.9", "9.9.10"), "notes": d["notes"].replace("9.9.9", "9.9.10")}
+    o = U.check(keys, host({U.FIRST_URL: (data, sig), U.LATEST_URL: resign(newer_there)}), running="1.3.0", home=home2,
+                now=1e9 + 8 * U.DAY_S)
+    assert o["version"] == "9.9.10", o   # a first host offering an older release still lets GitHub's newer one through, weekly
+    assert U.FIRST_URL == "https://goundercover.app/release.json"
+    # the signing tool checks what it signed with the app's own verify, against the pins, before writing
+    SR.check_pinned(data, sig, "9.9.9", keys)
+    for bad in (lambda: SR.check_pinned(data, sig, "9.9.9", {}), lambda: SR.check_pinned(data, sig, "9.9.8", keys)):
+        try:
+            bad()
+            raise AssertionError("sign_release wrote what the app wouldn't take")
+        except SystemExit:
+            pass
+    o = U.check(keys, host({U.LATEST_URL: (data, sig)}), running="1.3.0", home=tmp / "home3", now=1e9)
+    assert o["version"] == "9.9.9"                                                     # the first host down: GitHub
+    assert refused(U.check, keys, host({}), "1.3.0", tmp / "home4", 1e9)               # nobody answers: said
+    # GitHub's redirects: https to its own hosts only
+    red = U._Redirects()
+    for url in ("http://objects.githubusercontent.com/x", "https://evil.example/x", "https://github.com.evil.example/x"):
+        assert refused(red.redirect_request, None, None, 302, "", {}, url), url
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+    r = U.verify(data, sig, keys)
+    got = U.download(r, home, opener=lambda u: Resp(b"x" * 1000))
+    assert got.name == "UnderCover-Setup-9.9.9.exe" and U.sha256_file(got) == r["sha256"]
+    got.unlink()
+    assert refused(U.download, r, home, lambda u: Resp(b"x" * 1001)), "over the signed size"
+    assert refused(U.download, r, home, lambda u: Resp(b"y" * 1000)), "another file"
+    assert not list(home.glob("UnderCover-Setup-*")), list(home.iterdir())               # nothing left behind
+    # deletes by the names built from a version, inside the folder: nothing else
+    for n in ("UnderCover-Setup-9.9.9.exe", "UnderCover-Setup-9.9.8.exe.part", "pending.json", "keep.exe", "UnderCover-Setup-x.exe"):
+        (home / n).write_bytes(b"1")
+    U.clean(home)
+    assert sorted(x.name for x in home.iterdir()) == ["UnderCover-Setup-x.exe", "keep.exe", "state.json"], list(home.iterdir())
+    # who may: tests and sandboxes never check; a source checkout never installs; the routes are the PC's, never from afar
+    from undercover.core import storage as ST
+    assert not U.may_check(7860, 7860)[0] or (ST.ALLOWED_ROOTS is None and U.RELEASE_KEYS)   # (test mode, no key: never)
+    if not U.RELEASE_KEYS:
+        assert U.check_now(force=True) is None and not U.may_check(7860, 7860)[0]   # (nothing asked without a key)
+    # after an update: the helper's result (with Windows PowerShell's byte-order mark) is read; the installers stay
+    # until the helper has said how it ended, since it may still need the running version's to put it back
+    ah = tmp / "after"
+    ah.mkdir()
+    (ah / "pending.json").write_text(json.dumps({"from": "1.3.0", "to": "9.9.9"}), encoding="utf-8")
+    (ah / "UnderCover-Setup-1.3.0.exe").write_bytes(b"1")
+    got = U.after_start(ah, wait_s=60)
+    assert got and not got["ok"] and (ah / "UnderCover-Setup-1.3.0.exe").exists(), got   # (no result yet: kept)
+    (ah / "result.json").write_bytes(b'\xef\xbb\xbf{"ok":false,"rolled_back":true,"why":"The new version did not start."}')
+    t0 = time.time()
+    while (ah / "UnderCover-Setup-1.3.0.exe").exists() and time.time() - t0 < 15:
+        time.sleep(0.5)
+    assert not (ah / "UnderCover-Setup-1.3.0.exe").exists() and not (ah / "pending.json").exists()
+    (ah / "pending.json").write_text(json.dumps({"from": "1.3.0", "to": "9.9.9"}), encoding="utf-8")
+    (ah / "result.json").write_bytes(b'\xef\xbb\xbf{"ok":false,"rolled_back":true,"why":"The new version did not start."}')
+    got = U.after_start(ah)
+    assert got["rolled_back"] and got["why"] == "The new version did not start." and not (ah / "result.json").exists(), got
+    assert not U.may_check(7862, 7860)[0]
+    assert not U.can_install(ROOT)[0]   # (this checkout: git)
+    for m, p in (("GET", "/api/update"), ("POST", "/api/update/install"), ("POST", "/api/update/check")):
+        assert phone_api.policy(m, p)[0] == "pc" and phone_api.remote_policy(m, p)[0] == "never", p
+    src = (ROOT / "undercover" / "core" / "update.py").read_text(encoding="utf-8")
+    assert "environ" not in src and "CONFIG" not in src, "no setting or variable adds a release key"
+    api = (ROOT / "undercover" / "app" / "update_api.py").read_text(encoding="utf-8")
+    assert 'b.get("when")' in api and api.count("b.get(") == 2   # (install reads only when; settings only auto)
+    helper = (ROOT / "installer" / "update-helper.ps1").read_text(encoding="utf-8")
+    assert "$env:UC_SHA256" in helper and "Invoke-Expression" not in helper and "accept" not in helper.lower()
+    assert "[IO.FileShare]::Read)" in helper   # (held so nothing can change it between the hash and the run)
+    assert 'Source: "update-helper.ps1"' in (ROOT / "installer" / "UnderCover.iss").read_text(encoding="utf-8")
+    plat = (ROOT / "undercover" / "core" / "platform.py").read_text(encoding="utf-8")
+    assert "env=_ps_values(**values)" in plat
+    # the words (the maintainers' notes, updater-copy): the page's last line before the server goes, what an armed update
+    # waits for, the helper's whys naming the version
+    st = U.state()
+    assert st["handing"] is None and st["waiting_for"] == "", st
+    assert "to=p[\"to\"]" in src and "$env:UC_TO) didn't start." in helper and "The installer stopped partway." in helper
+    assert "is still being made." in api and "Something new started first." in api
+    js = (ROOT / "undercover" / "web" / "update.js").read_text(encoding="utf-8")
+    assert "Back in about a minute." in js and "Update when it's done" in js and "Don't update" in js and "is back, as it was." in js
+    assert "updateStrip()" in (ROOT / "undercover" / "web" / "work.js").read_text(encoding="utf-8")
+    # the key file: sealed with the passphrase, opened only with it
+    sealed = tmp / "k.uckey"
+    raw = Ed25519PrivateKey.generate()
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+    sealed.write_text(json.dumps(RK.seal(raw.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()), "a long test passphrase!")), encoding="utf-8")
+    assert RK.open_key(sealed, "a long test passphrase!")[1]["public"] == b64(raw)
+    try:
+        RK.open_key(sealed, "wrong")
+        raise AssertionError("a wrong passphrase opened the key")
+    except SystemExit:
+        pass
+    shutil.rmtree(tmp, ignore_errors=True)
+    return "signature, 9 field refusals, downgrade/seen, both hosts, redirects, size and hash, built-name deletes, routes, the key file"
+
+@check("the Doctor's graphics, tools and model checks with fixed inputs: the server's own GPU status (a problem with the processor offered, the processor, a card, still starting) and a driver changed since setup; ffmpeg without ffprobe, found, missing (deno only a warning); a model file gone that was there, one never fetched, empty, cut short, a wrong checksum, and the count")
+def u_doctor_fixed():
+    from types import SimpleNamespace
+    from undercover.core import doctor as D
+    saved = (D.manifest.gpu_driver, D.manifest.tool, D.setup_models.PINNED, D._cpu_fallback_ok)
+    try:
+        # the graphics card, from the running server's status (no torch here: the full probe is never reached with a status)
+        D._cpu_fallback_ok = lambda st: True
+        D.manifest.gpu_driver = lambda: None
+        row = lambda st, full=False: D.c_gpu({"status": st, "full": full, "manifest": {}})
+        r = row({"gpu_problem": "The card stopped answering."})[0]
+        assert r["state"] == "bad" and r["say"] == "The card stopped answering." and r["fix"]["id"] == "cpu", r
+        D._cpu_fallback_ok = lambda st: False
+        assert row({"gpu_problem": "x"})[0]["fix"] is None   # (no processor to fall back on: no button)
+        assert row({"cpu_mode": True, "backend": "cpu"})[0]["state"] == "info"
+        r = row({"gpu": "Radeon RX 7900 XTX", "vram_gb": 24, "backend": "rocm"})[0]
+        assert r["state"] == "ok" and r["say"] == "Radeon RX 7900 XTX · 24 GB", r
+        assert "Still checking" in row({})[0]["say"]
+        assert row({"gpu": "x", "vram_gb": 1}, full=False)[1:] == []   # (the driver only in full checks)
+        D.manifest.gpu_driver = lambda: {"name": "AMD", "version": "32.0.1", "date": "2026-11-01"}
+        same = D.c_gpu({"status": {"gpu": "x"}, "full": True, "manifest": {"gpu": {"driver": {"version": "32.0.1"}}}})[1]
+        moved = D.c_gpu({"status": {"gpu": "x"}, "full": True, "manifest": {"gpu": {"driver": {"version": "31.0.0"}}}})[1]
+        assert same["state"] == "ok" and moved["state"] == "info" and "it was 31.0.0" in moved["say"], (same, moved)
+        # ffmpeg and deno: found, ffmpeg without its ffprobe, missing
+        have = {}
+        D.manifest.tool = lambda name, folder=None: have.get(name)
+        rows = {r["id"]: r for r in D.c_tools({})}
+        assert rows["ffmpeg"]["state"] == "bad" and rows["deno"]["state"] == "warn" and rows["ffmpeg"]["fix"], rows
+        have.update(ffmpeg=Path("C:/t/ffmpeg.exe"), deno=Path("C:/t/deno.exe"))
+        rows = {r["id"]: r for r in D.c_tools({})}
+        assert rows["ffmpeg"]["state"] == "bad" and "ffprobe" in rows["ffmpeg"]["say"], rows   # (songs are read with both)
+        have["ffprobe"] = Path("C:/t/ffprobe.exe")
+        rows = {r["id"]: r for r in D.c_tools({})}
+        assert rows["ffmpeg"]["state"] == rows["deno"]["state"] == "ok", rows
+        # model files, in a temp models folder: pinned ones present, gone, never fetched, empty, cut short, damaged
+        with isolated_data():
+            m = D.path("models_dir")
+            m.mkdir(parents=True, exist_ok=True)
+            good, short, empty, damaged = b"good", b"cut", b"", b"evil"
+            for n, b in (("a/good.pt", good), ("a/short.pt", short), ("a/empty.pt", empty), ("a/damaged.pt", damaged)):
+                (m / n).parent.mkdir(parents=True, exist_ok=True)
+                (m / n).write_bytes(b)
+            import hashlib
+            sha = lambda b: hashlib.sha256(b).hexdigest()
+            D.setup_models.PINNED = {
+                "a/good.pt": {"part": "rvc", "size": 4, "sha256": sha(good)},
+                "a/short.pt": {"part": "rvc", "size": 9, "sha256": sha(b"123456789")},
+                "a/empty.pt": {"part": "rvc", "size": 0, "sha256": sha(b"")},
+                "a/damaged.pt": {"part": "rvc", "size": 4, "sha256": sha(b"good")},
+                "a/gone.pt": {"part": "separation", "size": 4, "sha256": sha(good)},
+                "a/later.pt": {"part": "whisper", "size": 4, "sha256": sha(good)}}
+            rec = {"a/gone.pt": {"size": 4, "sha256": sha(good)}}
+            fast = {"manifest": {"models": rec}, "full": False, "hash": lambda p: sha(p.read_bytes())}
+            rows = {r["id"]: r for r in D.c_models(fast)}
+            assert rows["model:a/gone.pt"]["state"] == "bad" and "is gone" in rows["model:a/gone.pt"]["say"], rows
+            assert "model:a/later.pt" not in rows   # (never fetched: it comes the first time it's needed)
+            assert "is empty" in rows["model:a/empty.pt"]["say"] and "not 9" in rows["model:a/short.pt"]["say"]
+            assert "model:a/damaged.pt" not in rows and "model:a/good.pt" not in rows   # (fast: the checksum isn't read)
+            assert rows["models"]["state"] == "bad" and "2 model files present; 1 more download" in rows["models"]["say"], rows["models"]
+            assert sorted(fast["broken_models"]) == ["a/empty.pt", "a/gone.pt", "a/short.pt"], fast["broken_models"]
+            full = {**fast, "full": True}
+            rows = {r["id"]: r for r in D.c_models(full)}
+            assert "checksum" in rows["model:a/damaged.pt"]["say"] and "model:a/good.pt" not in rows
+            assert rows["models"]["say"].startswith("1 model file checked against their checksums"), rows["models"]
+            assert rows["models"]["fix"]["id"] == "models"   # (more than one damaged: one button for all)
+    finally:
+        D.manifest.gpu_driver, D.manifest.tool, D.setup_models.PINNED, D._cpu_fallback_ok = saved
+    return "graphics card 6 ways, tools 3, model files 6 ways fast and full"
+
+
+@check("the voice engine's model on the processor, tiny and seeded: the v2 model with pitch (training's own class) and without turn T frames of HuBERT features into T x hop samples; a streamed part (skip_head, return_length) is that many frames long; the output is finite")
+def u_rvc_units():
+    import torch
+    from undercover.core.engine.rvc.synth import SynthesizerTrnMs768NSFsid, SynthesizerTrnMs768NSFsid_nono
+    from undercover.doubleagent.trainer import SR_CFG, model_config
+    torch.manual_seed(0)
+    sr = 40000
+    c = SR_CFG[sr]
+    hop = c["hop"]
+    real = model_config(sr)
+    assert real[0] == c["n_fft"] // 2 + 1 and real[12] == c["up"] and real[-1] == sr and len(real) == 18   # (the shape training builds)
+    import math
+    assert math.prod(c["up"]) == hop, "the generator's upsampling must make one hop per frame"
+    # the same layout, small: hidden 16, one layer, one resblock
+    tiny = [real[0], real[1], 16, 16, 32, 2, 1, 3, 0, "1", [3], [[1, 3, 5]], c["up"], 32, c["up_k"], 4, 8, sr]
+    T = 24
+    phone = torch.randn(1, T, 768)
+    lengths = torch.tensor([T])
+    pitch = torch.randint(1, 255, (1, T))
+    nsff0 = torch.full((1, T), 220.0)
+    sid = torch.tensor([0])
+    with torch.no_grad():
+        net = SynthesizerTrnMs768NSFsid(*tiny, is_half=False).eval()
+        o, mask, _ = net.infer(phone, lengths, pitch, nsff0, sid)
+        assert tuple(o.shape) == (1, 1, T * hop) and torch.isfinite(o).all(), tuple(o.shape)
+        assert tuple(mask.shape) == (1, 1, T)
+        part = net.infer(phone, lengths, pitch, nsff0, sid, skip_head=8, return_length=10)[0]
+        assert tuple(part.shape) == (1, 1, 10 * hop), tuple(part.shape)
+        nono = SynthesizerTrnMs768NSFsid_nono(*tiny, is_half=False).eval()
+        o2 = nono.infer(phone, lengths, sid)[0]
+        assert tuple(o2.shape) == (1, 1, T * hop) and torch.isfinite(o2).all(), tuple(o2.shape)
+    return f"{T} frames -> {T * hop} samples at {sr} Hz, a streamed part, with and without pitch"
+
+
+@check("Restart (POST /api/restart, the PC's) with the server stubbed: nothing running restarts at once; work that can't stop halfway refuses even with now; a cover refuses with now_ok; with now it stops the cover and restarts; and core/relaunch waits for the old process, logs it, and starts the server with the same arguments")
+def u_restart():
+    import io
+    from types import SimpleNamespace
+    from undercover.app import server as S
+    from undercover.core import relaunch as RL
+    calls = []
+    saved = (S.SERVER, dict(S.JOBS), S._unfinished_work, S.RESTART.is_set())
+
+    def handler(body):
+        h = S.Handler.__new__(S.Handler)
+        h._body = lambda: body
+        h.said = None
+        h._json = lambda obj, status=200: setattr(h, "said", (status, obj))
+        return h
+
+    def job(kind, title):
+        return SimpleNamespace(kind=kind, title=title, finished=False, cancel=False, control=SimpleNamespace(stop=False))
+    import time
+    try:
+        S.SERVER = SimpleNamespace(shutdown=lambda: calls.append("shutdown"))
+        S.JOBS.clear()
+        S._unfinished_work = lambda: [j for j in S.JOBS.values() if not j.finished]
+        from undercover.core import worklist
+        was_active, worklist.active = worklist.active, (lambda: False)
+        try:
+            S.RESTART.clear()
+            h = handler({}); h._restart(); time.sleep(0.2)
+            assert h.said == (200, {"ok": True}) and S.RESTART.is_set() and calls == ["shutdown"], (h.said, calls)
+            S.RESTART.clear(); calls.clear()
+            S.JOBS["m"] = job("move", "Moving the library")
+            h = handler({"now": True}); h._restart()
+            assert h.said[0] == 409 and h.said[1]["busy"] == ["Moving the library"] and not S.RESTART.is_set() and not calls
+            S.JOBS.clear()
+            cover = S.JOBS["c"] = job("cover", "A cover")
+            h = handler({}); h._restart()
+            assert h.said[0] == 409 and h.said[1]["now_ok"] and "A cover is still being made" in h.said[1]["error"] and not S.RESTART.is_set()
+            h = handler({"now": True}); h._restart(); time.sleep(0.2)
+            assert h.said == (200, {"ok": True, "stopped": ["A cover"]}) and cover.cancel and cover.control.stop, h.said
+            assert S.RESTART.is_set() and calls == ["shutdown"]
+        finally:
+            worklist.active = was_active
+    finally:
+        S.SERVER = saved[0]
+        S.JOBS.clear(); S.JOBS.update(saved[1])
+        S._unfinished_work = saved[2]
+        (S.RESTART.set if saved[3] else S.RESTART.clear)()
+    # relaunch: waits for the old pid, says so in the log, starts the server with the arguments it was given
+    import tempfile
+    got = {}
+    old = (RL.ROOT, RL.wait_for_exit, RL.platform.start_detached, RL.platform.console_python, list(sys.argv))
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            RL.ROOT = Path(td)
+            RL.wait_for_exit = lambda pid: got.setdefault("waited", pid) == 4242
+            RL.platform.console_python = lambda: "py.exe"
+            RL.platform.start_detached = lambda cmd, cwd=None, log=None: got.update(cmd=cmd, cwd=cwd, log=bool(log))
+            sys.argv = ["relaunch", "4242", "--no-browser", "--restarted", "--port", "7862"]
+            RL.main()
+            text = (Path(td) / "logs" / "server.log").read_text(encoding="utf-8")
+            assert got["waited"] == 4242 and "old server 4242 exited" in text, (got, text)
+            assert got["cmd"] == ["py.exe", "-m", "undercover.server", "--no-browser", "--restarted", "--port", "7862"] and got["cwd"] == Path(td) and got["log"], got
+            sys.argv = ["relaunch", "0"]
+            RL.main()
+            assert "start: in the background" in (Path(td) / "logs" / "server.log").read_text(encoding="utf-8")
+        finally:
+            RL.ROOT, RL.wait_for_exit, RL.platform.start_detached, RL.platform.console_python = old[:4]
+            sys.argv[:] = old[4]
+    return "4 restart answers, relaunch with and without an old process"
+
+
 @check("drill into a running job: a job says its steps (planned, now, done with their time, skipped, failed), Deep Cover's facts once per change, and a short log whose progress lines fold; /api/jobs carries the log only while a job runs (and for the one that ended last); the page opens the sheet from the strip and says hours over 90 min")
 def u_drill_in():
     from undercover.core import jobs as J
@@ -20108,6 +20808,8 @@ class _FakeRelay:
         self.port = self.sock.getsockname()[1]
         self.registered: dict = {}     # pcid -> sha256 hex of its secret
         self.posts: list = []          # (path, body)
+        self.gets: list = []           # paths asked for with GET (not the PC's WebSocket)
+        self.sites = None              # what GET /relay/sites answers (a JWS); None: 404
         self.tickets: set = set()
         self.refuse = None             # (status, body) to answer every ticket with
         self.redirect = False          # answer every POST with a redirect to /relay/elsewhere
@@ -20167,6 +20869,13 @@ class _FakeRelay:
                 status, out = self._post(path, body, hdr)
                 raw = json.dumps(out).encode()
                 conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
+                return conn.close()
+            if method == "GET" and "upgrade" not in hdr:
+                with self.cv:
+                    self.gets.append(path)
+                    self.cv.notify_all()
+                raw = self.sites.encode() if path == "/relay/sites" and self.sites else b""
+                conn.sendall(f"HTTP/1.1 {200 if raw else 404} X\r\nContent-Type: application/jose\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
                 return conn.close()
             offered = [p.strip() for p in hdr.get("sec-websocket-protocol", "").split(",")]
             ticket = next((p[7:] for p in offered if p.startswith("ticket.")), None)
@@ -20378,6 +21087,797 @@ class _FakeBrowser:
         return self.frame()
 
 
+@check("Remote on the PC, guests and invites (core/remote.py, app/remote_api.py): nothing is invited while sharing is off; an invite is the owner's, "
+       "for a day, once, three an hour, eight people with the invites still out, and gives only what an invite may give, asked again when it is used; "
+       "its guest is a new person under the owner's name for them, with a mark of their own that no one else ever gets, one device and no rights of the "
+       "owner's; the owner's own account and a guest already here are turned away; a refusal leaves the record as it was; Remove and Unlink retire the mark")
+def u_remote_invite():
+    from undercover.app import remote_api, server
+    from undercover.core import noise, remote
+    SUB, ROBIN, DANA = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555", "77777777-2222-3333-4444-555555555555"
+    kid, x, sign = _remote_signer()
+
+    def refused(fn, *a, status=None, **kw):
+        try:
+            fn(*a, **kw)
+        except remote.RemoteError as e:
+            return status is None or e.status == status
+        return False
+
+    was = remote.SHARING
+    with isolated_data():
+        remote.forget_cache()
+        try:
+            host = {"name": "a host", "site": "https://remote.example", "relay": "https://remote.example/relay", "keys": {kid: x}}
+            dev = [noise.public_bytes(noise.private_key()) for _ in range(8)]
+            link = _link_parts(remote.link_code(host)["url"])
+            pcid = remote.identity()["pcid"]
+            proof = lambda key, sub, name="Test Owner": _remote_proof(sign, pcid, key, sub, name)
+            me = remote.enrol(link["code"], proof(dev[0], SUB), dev[0], "My phone")
+            assert me["owner"] and me["full"] and me["pid"] is None and not me["new_guest"], me
+            remote.set_enabled(True)
+            on_disk = lambda: json.loads(remote.state_file().read_text(encoding="utf-8"))
+            # off: no invite is made, and one that is somehow in the file is not taken
+            remote.SHARING = False
+            assert was is False, "sharing is switched on: it opens with its last slice, on MasterPlan's word"
+            assert refused(remote.invite_code, "Robin", status=409) and not remote.public()["sharing"] and not remote.public()["codes"]
+            r = server._Replay("/api/remote/invite", {"label": "Robin"})
+            assert remote_api.handle(r, "POST", "/api/remote/invite") and r.status == 409 and not remote.public()["codes"], r.status
+            remote.SHARING = True
+            planted = _link_parts(remote.invite_code("Robin")["url"])
+            remote.SHARING = False
+            assert refused(remote.enrol, planted["code"], proof(dev[1], ROBIN, "robin_91"), dev[1], status=403) and len(remote.public()["people"]) == 1
+            remote.SHARING = True
+            remote._MINTED.clear()
+            # who may invite, and what an invite may give
+            assert refused(remote.invite_code, "", status=400) and refused(remote.invite_code, "\u202e\x07 ", status=400)
+            for groups in (["library"], ["make", "voices"], ["tidy"], ["owner"], "make", [["make"]], None, [], ()):
+                assert refused(remote.invite_code, "Robin", groups, status=400), groups
+            assert refused(remote.invite_code, "Robin", ["make"], "bbbbbbbbbbbb", status=403), "a device that isn't here invited someone"
+            got = remote.invite_code("  Robin\u202e <b>\n", ["make"])
+            inv = _link_parts(got["url"])
+            assert inv["secret_hash"] is None and inv["pcid"] == pcid and 86390 < got["until"] - time.time() <= 86400
+            card = remote.public()["codes"]
+            assert card == [{"kind": "invite", "until": got["until"], "id": got["id"], "label": "Robin <b>", "groups": ["make"]}], card
+            raw = remote.state_file().read_text(encoding="utf-8")
+            assert inv["code"] not in raw and len(on_disk()["codes"][0]["pid"]) == 16 and "pid" not in json.dumps(remote.public())
+            # the owner's own account is turned away, and the invite is spent
+            assert refused(remote.enrol, inv["code"], proof(dev[1], SUB), dev[1], status=409) and not remote.public()["codes"]
+            assert len(remote.public()["people"]) == 1 and remote.lookup(dev[1]) is None
+            # a guest: the owner's name for them, the account's own name beside it, a mark, one device, nothing of the owner's
+            inv = _link_parts(remote.invite_code("Robin", ["make"], me["id"])["url"])
+            pid = on_disk()["codes"][0]["pid"]
+            assert refused(remote.enrol, inv["code"], proof(dev[1], DANA), dev[2], status=403), "a proof for another key enrolled"
+            assert len(remote.public()["people"]) == 1 and not remote.public()["codes"], "a failed proof left a person, or the invite"
+            inv = _link_parts(remote.invite_code("Robin", ["make"], me["id"])["url"])
+            pid = on_disk()["codes"][0]["pid"]
+            robin = remote.enrol(inv["code"], proof(dev[1], ROBIN, "robin\u202e_91<i>"), dev[1], "Robin's phone")
+            assert robin["new_guest"] and not robin["new_owner"] and not robin["owner"] and not robin["full"] and robin["groups"] == ["make"], robin
+            assert robin["pid"] == pid and robin["label"] == "Robin" and robin["account"] == "robin_91<i>" and robin["sub"] == ROBIN, robin
+            seen = remote.still_valid(robin["id"], dev[1])
+            assert seen["pid"] == pid and not seen["owner"] and not seen["full"] and seen["groups"] == ["make"] and remote.lookup(dev[1])["pid"] == pid
+            assert remote.current_marks() == {pid}, "the marks of who may come in now: the guest's, and the owner has none"
+            person = remote.public()["people"][1]
+            assert person["label"] == "Robin" and person["account"] == "robin_91<i>" and not person["owner"] and not person["may_add"], person
+            assert person["devices"][0]["added_by"] == me["id"] and refused(remote.enrol, inv["code"], proof(dev[2], DANA), dev[2], status=403), "an invite worked twice"
+            assert refused(remote.device_code, ROBIN, robin["id"], status=403), "a guest added a device with nobody's say"
+            assert refused(remote.invite_code, "Dana", ["make"], robin["id"], status=403), "a guest invited someone"
+            # full is the owner's alone, whatever the record says of a guest
+            for p in ({"owner": False, "groups": ["make", "library", "owner"], "pid": pid}, {"owner": "yes", "groups": ["make"], "pid": pid},
+                      {"owner": 1, "groups": [], "pid": None}):
+                g = remote.grant(p, {"full_rights": True})
+                assert g["owner"] is False and g["full"] is False and g["groups"] in (["make"], []), g
+            assert remote.grant({"owner": True, "groups": ["make"], "pid": pid}, {"full_rights": True}) == {"owner": True, "full": True, "groups": [], "pid": None}
+            # three an hour
+            assert refused(remote.invite_code, "Dana", status=429)
+            remote._MINTED.clear()
+            # a guest already here is turned away with their account; the record is as it was
+            inv = _link_parts(remote.invite_code("Robin again")["url"])
+            before = on_disk()["people"]
+            assert refused(remote.enrol, inv["code"], proof(dev[2], ROBIN), dev[2], status=409) and on_disk()["people"] == before and remote.lookup(dev[2]) is None
+            # a refusal after the code was taken changes nothing: a person is only made once every check has passed
+            inv = _link_parts(remote.invite_code("Dana")["url"])
+            real_id = remote.device_id
+            try:
+                remote.device_id = lambda key: robin["id"]   # (as if Dana's key had the same twelve characters as Robin's)
+                assert refused(remote.enrol, inv["code"], proof(dev[3], DANA), dev[3], status=409)
+            finally:
+                remote.device_id = real_id
+            remote.forget_cache()
+            assert [p["sub"] for p in remote.public()["people"]] == [SUB, ROBIN] and on_disk()["people"] == before, "a refused guest stayed in the record"
+            # what an invite gives is asked again when it is used; so is its mark
+            inv = _link_parts(remote.invite_code("Dana")["url"])
+            kept = on_disk()
+            for change in ({"groups": ["make", "voices"]}, {"groups": "make"}, {"groups": []}, {"pid": pid}, {"pid": "short"}, {"label": ""}):
+                time.sleep(0.02)
+                remote.state_file().write_text(json.dumps({**kept, "codes": [{**kept["codes"][0], **change}]}), encoding="utf-8")
+                remote.forget_cache()
+                assert not remote.public()["codes"], f"an invite was read with {change}"
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps(kept), encoding="utf-8")
+            remote.forget_cache()
+            open_groups = remote.OPEN_GROUPS
+            assert len(remote.public()["codes"]) == 1   # (read while "make" is open, so it is enrol's own asking that refuses)
+            try:
+                remote.OPEN_GROUPS = ()   # (as if what an invite may give had been narrowed since it was made)
+                assert refused(remote.enrol, inv["code"], proof(dev[3], DANA), dev[3], status=403) and len(remote.public()["people"]) == 2
+            finally:
+                remote.OPEN_GROUPS = open_groups
+            assert not remote.public()["codes"] and not on_disk()["codes"]
+            # the record: a group that isn't open, a second person under one mark, a retired mark, a mark on the owner
+            kept = on_disk()
+            twin = {"sub": DANA, "label": "Dana", "groups": ["make", "voices", "tidy"], "pid": pid, "devices": [{"key": dev[4].hex(), "name": "Twin"}]}
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps({**kept, "people": [{**kept["people"][0], "pid": "ab" * 8, "groups": ["make"]}, kept["people"][1], twin]}),
+                                           encoding="utf-8")
+            remote.forget_cache()
+            assert remote.lookup(dev[0])["pid"] is None and remote.lookup(dev[0])["groups"] == [] and remote.lookup(dev[1])["pid"] == pid
+            assert remote.lookup(dev[4])["pid"] is None and remote.lookup(dev[4])["groups"] == ["make"], "two people under one mark"
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps({**kept, "retired": [pid, "nonsense", 5]}), encoding="utf-8")
+            remote.forget_cache()
+            assert remote.lookup(dev[1])["pid"] is None and remote.lookup(dev[1])["sub"] == ROBIN, "a retired mark was someone's again"
+            time.sleep(0.02)
+            remote.state_file().write_text(json.dumps(kept), encoding="utf-8")
+            remote.forget_cache()
+            # eight people with the invites still out; a cancelled invite frees its place and works no more
+            remote._MINTED.clear()
+            ids = []
+            for i in range(remote.MAX_PEOPLE - 2):
+                remote._MINTED.clear()
+                ids.append(remote.invite_code(f"Guest {i}"))
+            assert refused(remote.invite_code, "One too many", status=409) and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 2
+            marks = {c["pid"] for c in on_disk()["codes"]}
+            assert len(marks) == remote.MAX_PEOPLE - 2 and pid not in marks
+            r = server._Replay("/api/remote/cancel-invite", {"id": ids[0]["id"]})
+            assert remote_api.handle(r, "POST", "/api/remote/cancel-invite") and r.status == 200 and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 3
+            assert refused(remote.enrol, _link_parts(ids[0]["url"])["code"], proof(dev[5], DANA), dev[5], status=403), "a cancelled invite worked"
+            for odd in (5, True, ["x"], {"id": 1}):   # an id that isn't text cancels nothing
+                r = server._Replay("/api/remote/cancel-invite", {"id": odd})
+                assert remote_api.handle(r, "POST", "/api/remote/cancel-invite") and r.status == 400 and len(remote.public()["codes"]) == remote.MAX_PEOPLE - 3, odd
+            assert remote.cancel_invite("nothing-like-it") == 0 and remote.cancel_invite(None) == remote.MAX_PEOPLE - 3 and not remote.public()["codes"]
+            # at the PC, through the route: a link and its QR; the guest's coming is said with both names
+            remote._MINTED.clear()
+            r = server._Replay("/api/remote/invite", {"label": "Dana"})
+            assert remote_api.handle(r, "POST", "/api/remote/invite") and r.status == 200, r.status
+            got = r.out
+            assert got["url"].startswith("https://remote.example/link#") and got["qr"].startswith("<svg") and got["codes"][0]["label"] == "Dana"
+            dana = remote.enrol(_link_parts(got["url"])["code"], proof(dev[5], DANA, "dana.k"), dev[5], "Laptop")
+            remote_api._heard("enrolled", dana)
+            said = remote_api.NOTICES[-1]
+            assert said["who"] == "Dana" and "guest" in said["what"] and "calls itself dana.k" in said["what"], said
+            assert dana["pid"] not in (None, pid) and dana["pid"] not in marks
+            # an invite made by a device that was removed since dies with it
+            remote._MINTED.clear()
+            add = _link_parts(remote.device_code(SUB, "pc")["url"])
+            two = remote.enrol(add["code"], proof(dev[6], SUB), dev[6], "Second")
+            inv = _link_parts(remote.invite_code("Eve", ["make"], two["id"])["url"])
+            remote.remove_device(two["id"])
+            assert not remote.public()["codes"] and refused(remote.enrol, inv["code"], proof(dev[7], "55555555-2222-3333-4444-555555555555"), dev[7], status=403)
+            # Remove retires the mark: nobody gets it again, and the same account invited again is a new person
+            add = None
+            remote.set_may_add(ROBIN, True)
+            add = _link_parts(remote.device_code(ROBIN, "pc")["url"])
+            gone = remote.remove_person(ROBIN)
+            assert gone == [robin["id"]] and remote.lookup(dev[1]) is None and pid in on_disk()["retired"]
+            assert pid not in remote.current_marks(), "a removed guest's mark is still a person's"
+            assert refused(remote.enrol, add["code"], proof(dev[2], ROBIN), dev[2], status=403), "a code for a removed person still worked"
+            remote._MINTED.clear()
+            inv = _link_parts(remote.invite_code("Robin")["url"])
+            back = remote.enrol(inv["code"], proof(dev[1], ROBIN, "robin_91"), dev[1], "Robin's phone")
+            assert back["pid"] not in (None, pid, dana["pid"]) and back["new_guest"]
+            # Unlink drops everyone and keeps the marks retired, since what they made is still on the disk
+            remote.unlink()
+            retired = on_disk()["retired"]
+            assert {pid, dana["pid"], back["pid"]} <= set(retired) and not remote.public()["people"] and refused(remote.invite_code, "Robin", status=409)
+            assert remote.current_marks() == set()
+            remote.forget_cache()   # (read again from the file, as after a restart, and linked anew: the marks are still retired)
+            link = _link_parts(remote.link_code(host)["url"])
+            assert on_disk()["retired"] == retired, "Unlink and a restart forgot the retired marks"
+            again = remote.enrol(link["code"], _remote_proof(sign, remote.identity()["pcid"], dev[0], SUB), dev[0], "My phone")
+            assert again["new_owner"] and again["pid"] is None and on_disk()["retired"] == retired
+            nameless = {**again, "new_owner": False, "new_guest": True, "label": "Robin", "account": None}
+            remote_api._heard("enrolled", nameless)
+            assert "gave no name" in remote_api.NOTICES[-1]["what"], remote_api.NOTICES[-1]
+        finally:
+            remote.SHARING = was
+            remote.forget_cache()
+    return "off: nothing invited or taken; 7 turned away; a guest's mark is theirs alone, retired on Remove and Unlink"
+
+
+@check("sharing, whose a thing is (core/jobs.mark, frontman/history.record, frontman/songs.register_song): a guest's mark comes from the request being "
+       "answered or the job being run and from nothing else, so the owner's job right after a guest's on one worker has none; work that waits keeps it; "
+       "a cover's line gets it in the same write and never from the record handed in; a song is held by everyone who brought it, and a guest who brings "
+       "one that is here changes nothing of it but that")
+def u_share_marks():
+    import shutil
+    import numpy as np
+    import threading
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.core import jobs
+    from undercover.core.config import path
+    from undercover.frontman import history as H, songs
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    guest = lambda pid: SimpleNamespace(remote=False, device=None, afar={"label": "Robin", "name": "Phone", "owner": False, "pid": pid})
+    owner_afar = SimpleNamespace(remote=False, device=None, afar={"label": "Test Owner", "name": "Phone", "owner": True, "full": True, "pid": None})
+    before = getattr(jobs.ORIGIN, "h", None)
+    with isolated_data():
+        try:
+            # where a mark comes from
+            jobs.ORIGIN.h = None
+            assert jobs.mark() is None and jobs.Job("cover").by is None
+            for bad in ("AB" * 8, "ab" * 7, "ab" * 9, 5, None, ["ab" * 8], "../" + "a" * 13, "ab" * 8 + "\n"):
+                jobs.ORIGIN.h = guest(bad)
+                assert jobs.mark() is None and jobs.Job("cover").by is None and "pid" not in jobs.afar_of_request(), bad
+            jobs.ORIGIN.h = owner_afar
+            assert jobs.mark() is None and jobs.Job("cover").by is None
+            jobs.ORIGIN.h = SimpleNamespace(remote=True, device={"id": "d1", "name": "p"})   # (a paired phone: the owner's)
+            assert jobs.mark() is None
+            jobs.ORIGIN.h = guest(ROBIN)
+            theirs = jobs.Job("cover")
+            assert jobs.mark() == ROBIN and theirs.by == ROBIN and jobs.afar_of_request() == {"label": "Robin", "device": "Phone", "pid": ROBIN}
+            theirs.resume_spec = {"kind": "cover"}
+            assert theirs.resume_spec["afar"]["pid"] == ROBIN, "work that waits lost whose it is"
+            jobs.ORIGIN.h = None
+            mine = jobs.Job("cover")
+            assert mine.by is None and jobs.mark() is None, "a mark outlived its request"
+            with jobs.asked_by(theirs.resume_spec["afar"]):   # started again (Resume, a restart, tonight's queue)
+                again = jobs.Job("cover")
+                assert jobs.mark() is None, "a mark was read from work being started again, before any job runs"
+            assert again.by == ROBIN and jobs.Job("cover").by is None
+            with jobs.asked_by({"label": "x", "device": "y", "pid": "nonsense"}):
+                assert jobs.Job("cover").by is None
+            # work started again is its first asker's, whoever starts it again and whatever this thread is running
+            kept, own = theirs.resume_spec["afar"], {"label": "Test Owner", "device": "Phone"}
+            for h, running in ((owner_afar, None), (guest(DANA), None), (None, mine), (None, again), (guest(DANA), again)):
+                jobs.ORIGIN.h, outer = h, getattr(jobs.RUNNING, "job", None)
+                jobs.RUNNING.job = running
+                try:
+                    with jobs.asked_by(kept):   # a guest's waiting work: still that guest's, with their name on it
+                        j = jobs.Job("cover")
+                        assert j.by == ROBIN and j.afar == kept, (h, running, j.afar)
+                    with jobs.asked_by(own):   # the owner's, asked from afar: the owner's, and still from afar
+                        j = jobs.Job("cover")
+                        assert j.by is None and j.afar == own, (h, running, j.afar)
+                    with jobs.asked_by(None):   # the PC's own: nobody's mark, from afar only if what set it going was
+                        j = jobs.Job("cover")
+                        assert j.by is None and "pid" not in (j.afar or {}) and (j.afar is None) == (h is None and getattr(running, "afar", None) is None), (h, running, j.afar)
+                    mid = jobs.Job("cover")   # outside it, as before: the request's, else the running job's
+                    assert mid.by == (DANA if h is not None and h.afar.get("pid") else ROBIN if h is None and running is again else None), (h, running, mid.afar)
+                finally:
+                    jobs.RUNNING.job = outer
+            jobs.ORIGIN.h = None
+            assert not getattr(jobs.ASKED, "again", False) and jobs.asked_afar() is None
+            # one worker, a guest's job and then the owner's: the second has no mark, and neither has the thread after
+            seen = []
+            real = jobs.RUNNING.__dict__.get("job")
+            for job in (theirs, mine, again, mine):
+                outer, jobs.RUNNING.job = getattr(jobs.RUNNING, "job", None), job   # (as run_job sets and clears it)
+                try:
+                    seen.append(jobs.mark())
+                    rec = H.record({**_fake_cover(len(seen), "m"), "by": DANA})   # (a mark handed in is never taken)
+                    seen.append(rec.get("by"))
+                finally:
+                    jobs.RUNNING.job = outer
+                assert jobs.mark() is None, "the worker kept a mark after its job"
+            assert seen == [ROBIN, ROBIN, None, None, ROBIN, ROBIN, None, None] and real is None, seen
+            lines = {i["id"]: i.get("by") for i in H._load()}
+            assert sorted(lines.values(), key=str) == [None, None, ROBIN, ROBIN] and all("by" not in i for i in H._load() if i.get("by") is None)
+            jobs.ORIGIN.h = guest(ROBIN)   # a request wins over nothing: a cover recorded while answering a guest is theirs
+            assert H.record(_fake_cover(9, "m"))["by"] == ROBIN
+            # a speech clip's record carries it too, written with the record
+            from undercover.speakeasy import speak
+            clip = _fake_speech(1, speak, "m")
+            on_disk = lambda c: json.loads((speak.speech_dir() / f"{c['id']}.json").read_text(encoding="utf-8"))
+            assert on_disk(clip)["by"] == ROBIN and "by" not in clip   # (what a page is shown of a clip says nothing of marks)
+            jobs.ORIGIN.h = None
+            assert "by" not in on_disk(_fake_speech(2, speak, "m"))
+            # a song is held by whoever brought it
+            jobs.ORIGIN.h = None
+            src = path("cache_dir") / "tone.flac"
+            src.parent.mkdir(parents=True, exist_ok=True)
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.05)).astype("float32"), 44100)
+
+            def bring(name, who=None, drop="drop.flac"):
+                jobs.ORIGIN.h = guest(who) if who else None
+                tmp = path("cache_dir") / drop
+                shutil.copyfile(src, tmp)
+                try:
+                    return songs.register_song(tmp, name)
+                finally:
+                    jobs.ORIGIN.h = None
+
+            first = bring("Mine.flac")
+            sid = first["id"]
+            assert "holders" not in first and songs.holders(first) == {songs.OWNER} and songs.holders({"holders": []}) == {songs.OWNER}
+            got = bring("<b>Robin's name\n.flac", ROBIN)
+            assert got["id"] == sid and got["name"] == "Mine.flac" and got["title"] == "Mine", "a guest renamed the owner's song by bringing it again"
+            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["names"] == {ROBIN: "<b>Robin's name.flac"} and songs.song_meta(sid) == got   # (a name is one line of what prints)
+            files = lambda i: sorted(f.name for f in path("uploads_dir").glob(f"{i}.*") if f.suffix != ".json")
+            got = bring("Dana's.wav", DANA)   # one song per content, whatever ending its bringer gives the file
+            assert got["id"] == sid and got["file"] == f"{sid}.flac" and files(sid) == [f"{sid}.flac"], (got["file"], files(sid))
+            assert songs.holders(got) == {songs.OWNER, ROBIN, DANA} and got["name"] == "Mine.flac" and set(got["names"]) == {ROBIN, DANA}
+            assert not (path("cache_dir") / "drop.flac").exists(), "the file brought for a song that is here was left behind"
+            # in a holders list only the owner and a mark count; a list with neither is nobody's, never the owner's alone
+            assert songs.holders({"holders": ["", "x", 5, None, "AB" * 8]}) == set() and songs.holders({"holders": [5]}) == set()
+            assert songs.holders({"holders": [songs.OWNER, ROBIN, "robin", ROBIN + "0"]}) == {songs.OWNER, ROBIN} and songs.holders({"holders": "pc"}) == {songs.OWNER}
+            got = bring("Mine again.flac")   # the owner's own name for it is the owner's to change, and nobody stops holding it
+            assert got["name"] == "Mine again.flac" and songs.holders(got) == {songs.OWNER, ROBIN, DANA} and set(got["names"]) == {ROBIN, DANA}
+            # a guest's song that the owner brings later: both hold it, and each keeps their name for it
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.07)).astype("float32"), 44100)
+            got = bring("Robin's own.flac", ROBIN)
+            assert got["id"] != sid and songs.holders(got) == {ROBIN} and got["name"] == "Robin's own.flac" and "names" not in got
+            got = bring("Found it.ogg")   # under another ending too: the guest still holds it, and it is still one file
+            assert songs.holders(got) == {songs.OWNER, ROBIN} and got["name"] == "Found it.ogg" and got["names"] == {ROBIN: "Robin's own.flac"}, got.get("names")
+            assert got["file"] == f"{got['id']}.flac" and files(got["id"]) == [got["file"]], files(got["id"])
+            # a video fetched before is answered without its file: a guest who asks comes to hold its song, the owner changes nothing
+            theirs_id, was = got["id"], got
+            assert songs.hold(theirs_id, "ignored") == was
+            jobs.ORIGIN.h = guest(DANA)
+            got = songs.hold(theirs_id, "Dana's\tfind")
+            jobs.ORIGIN.h = None
+            assert songs.holders(got) == {songs.OWNER, ROBIN, DANA} and got["names"] == {ROBIN: "Robin's own.flac", DANA: "Dana'sfind"} and songs.song_meta(theirs_id) == got
+            assert {k: v for k, v in got.items() if k not in ("holders", "names")} == {k: v for k, v in was.items() if k not in ("holders", "names")}
+            # two guests bring one new song at the same moment, under two endings: both hold the one song
+            for n in range(4):
+                sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * (0.09 + n * 0.01))).astype("float32"), 44100)
+                out, go = {}, threading.Barrier(2)
+
+                def at_once(who, name, drop):
+                    tmp = path("cache_dir") / drop
+                    shutil.copyfile(src, tmp)
+                    jobs.ORIGIN.h = guest(who)
+                    try:
+                        go.wait(10)
+                        out[who] = songs.register_song(tmp, name)
+                    except Exception as e:   # noqa: BLE001 (said by the assert below)
+                        out[who] = e
+                    finally:
+                        jobs.ORIGIN.h = None
+                ts = [threading.Thread(target=at_once, args=a) for a in ((ROBIN, "ours.flac", "a.flac"), (DANA, "ours.wav", "b.wav"))]
+                [t.start() for t in ts]
+                [t.join(60) for t in ts]
+                assert all(isinstance(out.get(w), dict) for w in (ROBIN, DANA)), out
+                both = songs.song_meta(out[ROBIN]["id"])
+                assert out[DANA]["id"] == both["id"] and songs.holders(both) == {ROBIN, DANA} and files(both["id"]) == [both["file"]], (n, both.get("holders"), files(both["id"]))
+            assert not songs._BRINGING, "a song's lock was kept after it was brought"
+            # a song whose description is lost was here before the guest: the owner still holds it, under any ending
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100 * 2) * 0.05)).astype("float32"), 44100)
+            for lost in ("{half", json.dumps({**first, "file": "../" + first["file"]}), json.dumps({**first, "file": f"{sid}.json"}), json.dumps([1])):
+                (path("uploads_dir") / f"{sid}.json").write_text(lost, encoding="utf-8")
+                got = bring("Mine, they say.wav", DANA)
+                assert got["id"] == sid and songs.holders(got) == {songs.OWNER, DANA}, "a guest took a song whose description was lost"
+                assert got["file"] == f"{sid}.flac" and files(sid) == [f"{sid}.flac"], (lost[:20], files(sid))
+            for nobodys in (["x", 7], [""], [None]):   # a holders list with nothing in it that counts: the owner's first, too
+                (path("uploads_dir") / f"{sid}.json").write_text(json.dumps({**first, "holders": nobodys}), encoding="utf-8")
+                assert songs.holders(songs.song_meta(sid)) == set()
+                got = bring("Mine, they say.wav", DANA)
+                assert songs.holders(got) == {songs.OWNER, DANA} and got["name"] == "Mine.flac", (nobodys, got.get("holders"))
+                (path("uploads_dir") / f"{sid}.json").write_text(json.dumps({**first, "holders": nobodys}), encoding="utf-8")
+                jobs.ORIGIN.h = guest(ROBIN)
+                got = songs.hold(sid, "found")
+                jobs.ORIGIN.h = None
+                assert songs.holders(got) == {songs.OWNER, ROBIN}, (nobodys, got.get("holders"))
+            (path("uploads_dir") / f"{sid}.flac").unlink()   # its file gone and its description left: still not a guest's alone
+            got = bring("Mine, they say.wav", ROBIN)
+            assert got["id"] == sid and songs.holders(got) == {songs.OWNER, ROBIN} and got["file"] == f"{sid}.wav" and files(sid) == [f"{sid}.wav"], (got.get("holders"), files(sid))
+            assert not songs._own_file(sid, f"{sid}.json") and not songs._own_file(sid, f"{sid}.json.ab12cd34.tmp") and not songs._own_file(sid, f"../{sid}.flac") and songs._own_file(sid, sid)
+        finally:
+            jobs.ORIGIN.h = before
+    return "8 forms that are no mark; guest, owner, guest, owner on one worker; a song with three holders keeps its first name; one song per content under two endings and two bringers at once"
+
+
+@check("sharing, a tray per person (core/tray.py, frontman/history.roll_off, speakeasy/speak.roll_off): a mark is read one way (none is the owner's, "
+       "sixteen hex is that person's, anything else is nobody's and never leaves); the owner's sixteenth at the PC removes the owner's oldest and "
+       "nobody else's; a guest's sixteenth sends that guest's oldest to the trash, where it keeps its mark; a kept one never leaves; a removed "
+       "guest's things and a second guest's are never touched; nothing moves when the new thing's mark isn't the one the work is done for")
+def u_share_trays():
+    from types import SimpleNamespace
+    from undercover.core import jobs, remote, trash, tray
+    from undercover.core.config import path
+    from undercover.frontman import history as H
+    from undercover.speakeasy import speak
+    ROBIN, DANA, GONE = "ab" * 8, "cd" * 8, "ef" * 8
+    people = {ROBIN, DANA, GONE}
+    real = (remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None))
+    remote.current_marks, speak._mp3 = (lambda: set(people)), (lambda wav: None)
+
+    def made_by(who, make):   # as a job asked by this guest runs it (None: at the PC)
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        # the one reader of a mark
+        assert tray.whose({}) is None and tray.whose({"by": ROBIN}) == ROBIN
+        for bad in (None, "", "AB" * 8, "ab" * 7, ROBIN + "\n", 5, [ROBIN], {"pid": ROBIN}, True):
+            assert tray.whose({"by": bad}) is tray.NOBODY, bad
+        assert tray.whose(None) is tray.NOBODY and tray.whose("x") is tray.NOBODY and tray.NOBODY != None and tray.NOBODY != ROBIN   # noqa: E711
+        mixed = [{"id": 1}, {"id": 2, "by": ROBIN}, {"id": 3, "by": None}, {"id": 4, "by": "x"}, {"id": 5, "by": DANA}, {"id": 6}]
+        assert [i["id"] for i in tray.of(mixed, None)] == [1, 6] and [i["id"] for i in tray.of(mixed, ROBIN)] == [2]
+        assert tray.of(mixed, tray.NOBODY) == [] and tray.of(mixed, "x") == [] and tray.of(mixed, "") == []
+        assert [i["id"] for i in tray.in_trays(mixed)] == [1, 2, 5, 6]
+        many = [{"id": n, **({"by": ROBIN} if n % 2 else {})} for n in range(40)]
+        assert [i["id"] for i in tray.in_trays(many)] == list(range(10, 40)) and tray.in_trays([]) == []
+        assert tray.leaver(tray.of(many, ROBIN))["id"] == 9 and tray.leaver(tray.of(many, None))["id"] == 8 and tray.leaver(tray.of(many, DANA)) is None
+        ok = lambda new, doer, people: tray.refusal(new, doer, lambda: people) is None
+
+        def unread():
+            raise OSError("the record of who may come in can't be read")
+        assert tray.refusal({}, None, unread) is None, "the owner's own tray waited on the record of who may come in"
+        try:
+            tray.refusal({"by": ROBIN}, ROBIN, unread)
+            raise AssertionError("a guest's tray rolled without knowing who may come in")
+        except OSError:
+            pass
+        assert ok({}, None, set()) and ok({"by": ROBIN}, ROBIN, {ROBIN}) and not ok({"by": ROBIN}, ROBIN, {DANA}) and not ok({"by": ROBIN}, None, {ROBIN})
+        assert not ok({}, ROBIN, {ROBIN}) and not ok({"by": ROBIN}, DANA, {ROBIN, DANA}) and not ok(None, None, set()) and not ok({"by": None}, None, set())
+        assert not ok({"by": "x"}, "x", {"x"}) and not ok({"by": ""}, "", {""}) and not ok({"by": tray.NOBODY}, tray.NOBODY, {tray.NOBODY})
+        with isolated_data():
+            there = lambda rec: Path(rec["output"]).exists() and Path(rec["converted_vocal"]).exists()
+            lines = lambda: {i["id"]: i for i in H._load()}
+            n = [0]
+
+            def cover(who, tag):
+                n[0] += 1
+                return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+            # the two oldest lines of all have marks that can't be read: nobody's, in no tray, never a leaver
+            odd = [cover(None, "x"), cover(None, "x")]
+            H._write([{**i, "by": bad} for i, bad in zip(H._load(), ("AB" * 8, None))])
+            mine, theirs, gone = [], [], []
+            for _ in range(15):   # fifteen each of the owner's, a guest's and another guest's, one after the other
+                mine.append(cover(None, "o"))
+                theirs.append(cover(ROBIN, "r"))
+                gone.append(cover(GONE, "g"))
+            danas = [cover(DANA, "d") for _ in range(3)]
+            everything = lambda: [*odd, *mine, *theirs, *gone, *danas]
+            assert all(there(c) for c in everything()) and len(lines()) == 50 and trash.items() == []
+            assert [lines()[c["id"]].get("by") for c in (mine[0], theirs[0], gone[0], danas[0])] == [None, ROBIN, GONE, DANA]
+            for change in ({"by": DANA}, {"by": None}, {"title": "x", "by": ROBIN}):   # a mark is written once
+                try:
+                    H.update(theirs[0]["id"], **change)
+                    raise AssertionError("a cover's mark was rewritten")
+                except ValueError:
+                    pass
+            assert lines()[theirs[0]["id"]]["by"] == ROBIN and lines()[theirs[0]["id"]]["title"] == theirs[0]["title"]
+            assert H.tray_ids() == {c["id"] for c in everything()[2:]}, "a tray is each person's latest fifteen"
+            people.discard(GONE)   # that guest is removed: their things are kept, and their mark is no longer a person's
+            asked = []
+            remote.current_marks = lambda: asked.append(1) or set(people)
+            # the owner's sixteenth, at the PC: the owner's oldest goes for good, and nothing of anyone else's
+            mine.append(cover(None, "o"))
+            assert not there(mine[0]) and mine[0]["id"] not in lines() and trash.items() == [] and not asked
+            assert all(there(c) for c in everything() if c is not mine[0]) and len(lines()) == 50
+            # a guest's sixteenth: that guest's oldest goes to the trash, and nothing of anyone else's
+            theirs.append(cover(ROBIN, "r"))
+            binned = trash.items()
+            assert [i["kind"] for i in binned] == ["cover"] and not Path(theirs[0]["output"]).exists() and theirs[0]["id"] not in lines()
+            assert all(there(c) for c in everything() if c not in (mine[0], theirs[0])) and len(lines()) == 50
+            # a removed guest's work that still finishes: nothing leaves (and nothing of theirs ever will)
+            gone.append(cover(GONE, "g"))
+            assert all(there(c) for c in gone) and len(trash.items()) == 1 and len(lines()) == 51
+            # a kept one never leaves: it falls out of the window and stays
+            H.set_kept(theirs[1]["id"], True)
+            theirs.append(cover(ROBIN, "r"))
+            assert there(theirs[1]) and there(theirs[2]) and len(trash.items()) == 1 and theirs[1]["id"] not in H.tray_ids()
+            theirs.append(cover(ROBIN, "r"))
+            assert there(theirs[1]) and not Path(theirs[2]["output"]).exists() and len(trash.items()) == 2
+            # nothing moves when the new one's mark isn't the one the work is done for (a line changed by hand)
+            n[0] += 1
+            hand = {**_fake_cover(n[0], "r"), "id": H.new_id(set(lines())), "by": ROBIN}
+            H._write(H._load() + [hand])   # the guest's tray is over full by one: a roll-off would take theirs[3]
+            still = lambda: there(theirs[3]) and len(trash.items()) == 2 and len(lines()) == 53
+            assert made_by(DANA, lambda: H.roll_off(hand["id"])) is None and made_by(None, lambda: H.roll_off(hand["id"])) is None and still()
+            for bad in ("zz" * 8, None, DANA, GONE):
+                H._write([({**i, "by": bad} if i["id"] == hand["id"] else i) for i in H._load()])
+                assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) is None and made_by(bad if bad == GONE else None, lambda: H.roll_off(hand["id"])) is None and still(), bad
+            H._write([({k: v for k, v in i.items() if k != "by"} if i["id"] == hand["id"] else i) for i in H._load()])   # no mark: the owner's
+            assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) is None and still()
+            H._write([({**i, "by": ROBIN} if i["id"] == hand["id"] else i) for i in H._load()])
+            people.discard(ROBIN)   # (as if removed a moment ago)
+            assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) is None and still()
+            people.add(ROBIN)
+            assert made_by(ROBIN, lambda: H.roll_off("no-such-id")) is None and made_by(ROBIN, lambda: H.roll_off(None)) is None and still()
+            jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "Robin", "name": "Phone", "owner": False, "pid": ROBIN})
+            assert jobs.mark() == ROBIN and trash.marked() is None and H.roll_off(hand["id"]) is None and still(), "a guest's cover left with nobody named for the trash"
+            jobs.ORIGIN.h = None
+            assert made_by(ROBIN, lambda: H.roll_off(hand["id"])) == theirs[3]["id"] and len(trash.items()) == 3 and not Path(theirs[3]["output"]).exists()
+            assert all(there(c) for c in [*odd, *mine[1:], *gone, *danas, theirs[1], *theirs[4:]]), "something of someone else's left"
+            # a trashed thing keeps its mark, also when it comes back
+            first = next(i for i in trash.items() if i["at"] == min(x["at"] for x in trash.items()))
+            trash.restore(first["id"])
+            back = [c for c in (theirs[0], theirs[2], theirs[3]) if c["id"] in lines()]
+            assert len(back) == 1 and lines()[back[0]["id"]]["by"] == ROBIN and there(back[0]) and len(trash.items()) == 2
+            log = (path("logs_dir") / "server.log").read_text(encoding="utf-8")
+            assert log.count("roll-off (covers): removed") == 1 and log.count("went to the trash (a guest's tray") == 3, log
+            assert all("Cover" not in ln for ln in log.splitlines() if "guest" in ln or "nothing removed" in ln), "a title in a guest's line of the log"
+            assert log.count("nothing removed") >= 12
+
+            # speech: the same, by the real _save
+            clip = lambda c: speak.speech_dir() / f"{c['id']}.json"
+            on_disk = lambda c: json.loads(clip(c).read_text(encoding="utf-8"))
+            k = [0]
+
+            def say(who, tag):
+                k[0] += 1
+                return made_by(who, lambda: _fake_speech(k[0], speak, tag))
+            lost = say(None, "x")
+            clip(lost).write_text(json.dumps({**on_disk(lost), "by": "nobody at all"}), encoding="utf-8")
+            own, rob = [], []
+            for _ in range(15):
+                own.append(say(None, "o"))
+                rob.append(say(ROBIN, "r"))
+            assert all(clip(c).exists() for c in [lost, *own, *rob]) and on_disk(rob[0])["by"] == ROBIN and "by" not in on_disk(own[0])
+            assert {x["id"] for x in speak.list_speech(everything=False)} == {c["id"] for c in [*own, *rob]}
+            was = len(trash.items())
+            own.append(say(None, "o"))   # the owner's sixteenth at the PC
+            assert not clip(own[0]).exists() and len(trash.items()) == was and all(clip(c).exists() for c in [lost, *own[1:], *rob])
+            rob.append(say(ROBIN, "r"))   # the guest's sixteenth
+            assert not clip(rob[0]).exists() and len(trash.items()) == was + 1 and all(clip(c).exists() for c in [lost, *own[1:], *rob[1:]])
+            mine_now = next(i for i in trash.items() if i["kind"] == "speech")
+            trash.restore(mine_now["id"])
+            assert on_disk(rob[0])["by"] == ROBIN and len(trash.items()) == was, "a speech came back from the trash without its mark"
+            # (the guest's tray is over full by one again: nothing leaves on a mark changed by hand, or for another's work)
+            newest = rob[-1]
+            for bad in (DANA, "x", None):
+                clip(newest).write_text(json.dumps({**on_disk(newest), "by": bad}), encoding="utf-8")
+                assert made_by(ROBIN, lambda: speak.roll_off(newest["id"])) is None and clip(rob[0]).exists() and clip(rob[1]).exists(), bad
+            clip(newest).write_text(json.dumps({**on_disk(newest), "by": ROBIN}), encoding="utf-8")
+            assert made_by(DANA, lambda: speak.roll_off(newest["id"])) is None and made_by(None, lambda: speak.roll_off(newest["id"])) is None
+            assert made_by(ROBIN, lambda: speak.roll_off("0" * 10)) is None and clip(rob[0]).exists() and len(trash.items()) == was
+            assert made_by(ROBIN, lambda: speak.roll_off(newest["id"])) == rob[0]["id"] and not clip(rob[0]).exists() and clip(lost).exists() and len(trash.items()) == was + 1
+    finally:
+        remote.current_marks, speak._mp3 = real[0], real[1]
+        jobs.ORIGIN.h, jobs.RUNNING.job = real[2], real[3]
+    return "9 marks that can't be read; 15 each of the owner's, a guest's and a removed guest's; one cover and one speech gone for good, the rest to the trash"
+
+
+@check("sharing, what a guest may reach (core/guest.py, app/guest_api.py): a thing whose mark is theirs to the letter and nothing else, the owner's and "
+       "another guest's alike; a song they hold; a file only when the real path a request would open is one their own things name in the stores, "
+       "inside UnderCover's folders and outside every trash, as the stores are at that moment")
+def u_guest_reach():
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.app import guest_api
+    from undercover.core import guest, jobs, remote, trash
+    from undercover.core.config import path
+    from undercover.frontman import history as H, songs
+    from undercover.speakeasy import speak
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None))
+    remote.current_marks, speak._mp3 = (lambda: {ROBIN, DANA}), (lambda wav: None)
+
+    def made_by(who, make):   # as a job asked by this guest runs it (None: at the PC)
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        # the rule, by example
+        things = [{"id": 1}, {"id": 2, "by": ROBIN}, {"id": 3, "by": DANA}, {"id": 4, "by": None}, {"id": 5, "by": ROBIN.upper()}, {"id": 6, "by": [ROBIN]}]
+        assert [t["id"] for t in guest.visible(things, ROBIN)] == [2] and [t["id"] for t in guest.visible(things, DANA)] == [3]
+        for no_mark in (None, "", "pc", "x", ROBIN.upper(), ROBIN + "0", 5, [ROBIN], True):
+            assert guest.visible(things, no_mark) == [] and not guest.may({}, no_mark) and not guest.holds({"holders": [no_mark, ROBIN]}, no_mark), no_mark
+        assert not guest.may(None, ROBIN) and not guest.may("x", ROBIN) and not guest.may([{"by": ROBIN}], ROBIN)
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "Robin", "name": "Phone", "owner": False, "pid": ROBIN})
+        theirs = jobs.Job("cover")
+        jobs.ORIGIN.h = None
+        mine = jobs.Job("cover")
+        assert guest.may(theirs, ROBIN) and not guest.may(theirs, DANA) and not guest.may(mine, ROBIN) and guest.visible([mine, theirs], ROBIN) == [theirs]
+        assert guest.holds({"holders": ["pc", ROBIN]}, ROBIN) and not guest.holds({"holders": ["pc", ROBIN]}, DANA) and not guest.holds({}, ROBIN)
+        assert not guest.holds({"holders": ROBIN}, ROBIN) and not guest.holds({"holders": [[ROBIN], 5, None]}, ROBIN) and not guest.holds(None, ROBIN)
+        with isolated_data():
+            n = [0]
+
+            def cover(who, tag):
+                n[0] += 1
+                return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+            own, r1, r2, d1 = cover(None, "o"), cover(ROBIN, "r"), cover(ROBIN, "r"), cover(DANA, "d")
+            say = lambda who, tag: made_by(who, lambda: _fake_speech(1, speak, tag))
+            own_clip, r_clip = say(None, "o"), say(ROBIN, "r")
+            clip_file = lambda c: speak.speech_dir() / c["file"]
+            src = path("cache_dir") / "tone.flac"
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+            def bring(freq, who):
+                sf.write(str(src), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+                tmp = path("cache_dir") / "drop.flac"
+                shutil.copyfile(src, tmp)
+                jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+                try:
+                    return songs.register_song(tmp, "A song.flac")
+                finally:
+                    jobs.ORIGIN.h = None
+            own_song, r_song, d_song = bring(0.05, None), bring(0.06, ROBIN), bring(0.07, DANA)
+            both = bring(0.05, ROBIN)   # the owner's song, held by Robin too
+            assert both["id"] == own_song["id"]
+            song_file = lambda m: path("uploads_dir") / m["file"]
+            want = {Path(r1["output"]), Path(r1["converted_vocal"]), Path(r2["output"]), Path(r2["converted_vocal"]), clip_file(r_clip),
+                    song_file(r_song), song_file(own_song)}
+            idx = guest_api.files(ROBIN)
+            assert idx == guest.index(want) and len(idx) == 7, sorted(idx)
+            others = [Path(own["output"]), Path(own["converted_vocal"]), Path(d1["output"]), clip_file(own_clip), song_file(d_song),
+                      speak.speech_dir() / f"{r_clip['id']}.json", path("uploads_dir") / f"{r_song['id']}.json", H._file(), path("logs_dir") / "server.log"]
+            twin = path("cache_dir") / "converted" / Path(r2["output"]).name   # another file with the name of one of theirs
+            twin.write_bytes(b"not theirs")
+            others.append(twin)
+            assert all(f.exists() for f in [*want, *others[:8], twin])
+            asked = lambda f: (Path(str(f)).resolve())   # as /files/ resolves the path it would open
+            assert all(guest_api.may_file(ROBIN, asked(f)) for f in want) and not any(guest_api.may_file(ROBIN, asked(f)) for f in others)
+            assert all(guest_api.may_file(DANA, asked(f)) for f in (d1["output"], song_file(d_song))) and not any(guest_api.may_file(DANA, asked(f)) for f in want)
+            for nobody in (None, "", "pc", "x", ROBIN.upper(), "ef" * 8):   # no mark, or one that made nothing: nothing
+                assert guest_api.files(nobody) == frozenset() and not any(guest_api.may_file(nobody, asked(f)) for f in [*want, *others]), nobody
+            # a path dressed up: whatever it resolves to is looked up, so it opens a file of theirs or nothing
+            same = lambda a, b: a.exists() and b.exists() and os.path.samefile(a, b)
+            dressed = lambda f: [str(f) + ".", str(f) + "::$DATA", str(f) + " ", str(f).upper(), str(f.parent / "." / f.name),
+                                 str(f.parent / ".." / f.parent.name / f.name), str(f) + "/", str(f.parent / (f.stem[:6] + "~1" + f.suffix))]
+            for f in [*want, *others]:
+                for form in dressed(f):
+                    try:
+                        got = asked(form)
+                    except (OSError, ValueError):
+                        continue
+                    if guest_api.may_file(ROBIN, got):
+                        assert any(same(got, w) for w in want), (form, got)
+                    if f in others:
+                        assert not guest_api.may_file(ROBIN, got), form
+            link = path("output_dir") / "mine.mp3"   # a link in their reach to a file that isn't theirs: looked up as what it is
+            try:
+                os.symlink(own["output"], link)
+            except (OSError, NotImplementedError):
+                link = None
+            if link is not None:
+                assert not guest_api.may_file(ROBIN, asked(link))
+                link.unlink()
+            # a line of theirs that names a file outside UnderCover's folders (a store written by hand) adds nothing
+            outside = ROOT / "README.md"
+            assert outside.is_file() and guest.file_key(outside) is None and guest.file_key(path("output_dir")) is None and guest.file_key(None) is None and guest.file_key("\0") is None
+            H._write(H._load() + [{**_fake_cover(90, "r"), "id": H.new_id({i["id"] for i in H._load()}), "by": ROBIN, "output": str(outside), "converted_vocal": str(ROOT / "config.toml")}])
+            assert any(Path(i["output"]) == outside for i in H.finished() if i.get("by") == ROBIN), "the line with a path outside wasn't read at all"
+            assert guest_api.files(ROBIN) == idx and not guest_api.may_file(ROBIN, asked(outside))
+            H._write([i for i in H._load() if i.get("output") != str(outside)])
+            # the trash: what went there is not theirs to open, and a path that is someone else's now is no longer theirs
+            where = Path(r1["output"])
+            made_by(ROBIN, lambda: H.bin_cover(r1["id"], {"label": "Robin", "device": "Phone"}))
+            held = [f for f in path("output_dir").rglob("*") if f.is_file() and trash.DIR in f.parts]
+            assert held and all(guest.file_key(f) is None for f in held) and not where.exists()
+            assert guest_api.files(ROBIN) == guest.index(want - {Path(r1["output"]), Path(r1["converted_vocal"])})
+            assert not any(guest_api.may_file(ROBIN, asked(f)) for f in held) and not guest_api.may_file(ROBIN, where)
+            where.write_bytes(b"the owner's new cover, at the path a guest's cover had")
+            made_by(None, lambda: H.record({**_fake_cover(91, "o"), "output": str(where)}))
+            assert where.exists() and not guest_api.may_file(ROBIN, asked(where)), "a path that is the owner's now still answered the guest"
+            # one path, one thing: a guest's line left behind when its file went (deleted by hand, a delete cut short) names
+            # nothing once a later cover has that path; the line is no finished cover, in no list and no tray
+            gone = Path(r2["output"])
+            gone.unlink()
+            assert r2["id"] not in {i["id"] for i in H.finished()} and r2["id"] in {i["id"] for i in H._load()}
+            gone.write_bytes(b"the owner's next cover of that song with that voice")
+            newer = made_by(None, lambda: H.record({**_fake_cover(92, "o"), "output": str(gone)}))
+            ids = [i["id"] for i in H.finished()]
+            assert newer["id"] in ids and r2["id"] not in ids and r2["id"] not in H.tray_ids(), "a line whose path a later cover has is listed as finished"
+            assert not guest_api.may_file(ROBIN, asked(gone)) and guest.file_key(gone) not in guest_api.files(ROBIN), "a guest's old line opened the owner's new cover"
+            assert not guest_api.may_file(ROBIN, asked(r2["converted_vocal"]))   # (a line that is no finished cover names nothing at all)
+            shared = Path(d1["converted_vocal"])   # a later cover that names another's converted file: the file is the later one's
+            late = made_by(None, lambda: H.record({**_fake_cover(93, "o"), "converted_vocal": str(shared)}))
+            assert guest_api.may_file(DANA, asked(d1["output"])) and not guest_api.may_file(DANA, asked(shared)) and late["id"] in {i["id"] for i in H.finished()}
+            took = made_by(ROBIN, lambda: H.record({**_fake_cover(94, "r"), "output": own["output"]}))   # the other way round: the path is the guest's now
+            assert own["id"] not in {i["id"] for i in H.finished()} and guest_api.may_file(ROBIN, asked(took["output"]))
+            # the same for speech: a description left behind names nothing once a later speech has that file
+            on_disk = lambda c: json.loads((speak.speech_dir() / f"{c['id']}.json").read_text(encoding="utf-8"))
+            theirs_was = clip_file(r_clip)
+            later = made_by(None, lambda: _fake_speech(2, speak, "o"))
+            theirs_was.unlink()
+            (speak.speech_dir() / f"{r_clip['id']}.json").write_text(json.dumps({**on_disk(r_clip), "file": later["file"]}), encoding="utf-8")
+            listed = [x["id"] for x in speak.list_speech()]
+            assert later["id"] in listed and r_clip["id"] not in listed, "a description whose file a later speech has is listed"
+            assert not guest_api.may_file(ROBIN, asked(clip_file(later))) and not any("speech" in k for k in guest_api.files(ROBIN))
+            # decided when a name is given, not by place in the list. An OLDER cover renamed onto a lost cover's name has the
+            # file (the Library's rename: the file, then the line where it stands), and it stays listed; the lost line's
+            # claim ended there, and found by its id it isn't there any more
+            def refused_as_gone(*acts):
+                for act in acts:
+                    try:
+                        act()
+                        raise AssertionError("a thing whose file is another's now was acted on")
+                    except LookupError:
+                        pass
+            lines = lambda: {i["id"]: i for i in H._load()}
+            standing = lambda: {i["id"] for i in H.finished()}
+            older, lostc = cover(None, "o"), cover(ROBIN, "r")   # (the guest's is the later line)
+            name = Path(lostc["output"])
+            name.unlink()
+            Path(older["output"]).rename(name)
+            H.update(older["id"], output=str(name))
+            assert older["id"] in standing() and lostc["id"] not in standing() and lines()[lostc["id"]].get("lost") is True, "the renamed cover is hidden, or the lost one is back"
+            assert not guest_api.may_file(ROBIN, asked(name)) and Path(H.get(older["id"])["output"]) == name
+            binned = len(trash.items())
+            refused_as_gone(lambda: H.get(lostc["id"]), lambda: H.update(lostc["id"], title="x"), lambda: H.set_kept(lostc["id"], True),
+                            lambda: made_by(ROBIN, lambda: H.bin_cover(lostc["id"], {"label": "Robin", "device": "Phone"})))
+            assert name.exists() and len(trash.items()) == binned and "kept" not in lines()[lostc["id"]]
+            g_old, o_lost = cover(ROBIN, "r"), cover(None, "o")   # the other way: the guest's older cover renamed onto the owner's lost name
+            name = Path(o_lost["output"])
+            name.unlink()
+            Path(g_old["output"]).rename(name)
+            H.update(g_old["id"], output=str(name))
+            assert g_old["id"] in standing() and o_lost["id"] not in standing() and guest_api.may_file(ROBIN, asked(name)) and lines()[g_old["id"]]["by"] == ROBIN
+            back, stale = cover(None, "o"), None   # a cover back from the trash has its path, though a later line names it
+            name = Path(back["output"])
+            made_by(None, lambda: H.bin_cover(back["id"]))
+            stale = {**_fake_cover(95, "r"), "id": H.new_id(set(lines())), "by": ROBIN, "output": str(name)}
+            Path(stale["converted_vocal"]).unlink()
+            (path("output_dir") / "r95.mp3").unlink()
+            H._write(H._load() + [stale])
+            trash.restore(next(i["id"] for i in trash.items() if i["label"] == back["title"]))
+            assert name.exists() and back["id"] in standing() and stale["id"] not in standing() and not guest_api.may_file(ROBIN, asked(name)), "a cover came back and a later line had its path"
+            assert H._key(name.parent / ".." / name.parent.name / name.name) == H._key(name)   # (one way to compare two paths, in the lists and in the index)
+            # a cover kept in a folder of its own that is away for a while (a drive unplugged, a folder moved by hand): its
+            # name in the output folder may go to a new cover meanwhile, and it is never marked. While it is away it only
+            # finds that file by name, so it gives way to the cover stored there; when its folder is back it is listed again
+            away, parked = path("cache_dir") / "elsewhere", path("cache_dir") / "unplugged"
+            away.mkdir()
+            far = cover(None, "o")
+            moved = away / Path(far["output"]).name
+            Path(far["output"]).rename(moved)
+            H.update(far["id"], output=str(moved))
+            assert far["id"] in standing() and Path(H.get(far["id"])["output"]) == moved
+            away.rename(parked)
+            assert far["id"] not in standing()
+            taker = made_by(ROBIN, lambda: H.record({**_fake_cover(96, "r"), "output": far["output"]}))   # (a guest's new cover takes the free name)
+            Path(taker["output"]).write_bytes(b"robin's")
+            assert "lost" not in lines()[far["id"]] and taker["id"] in standing() and far["id"] not in standing(), "an away cover was marked, or shown over the new one"
+            assert guest_api.may_file(ROBIN, asked(taker["output"])) and Path(H.get(taker["id"])["output"]).read_bytes() == b"robin's"
+            refused_as_gone(lambda: H.get(far["id"]), lambda: H.update(far["id"], title="x"), lambda: made_by(None, lambda: H.bin_cover(far["id"])))
+            older2 = cover(None, "o")   # and with an OLDER cover renamed onto a name an away, LATER line finds by name
+            far2 = cover(None, "o")
+            moved2 = parked / Path(far2["output"]).name
+            Path(far2["output"]).rename(moved2)
+            H.update(far2["id"], output=str(away / moved2.name))
+            Path(older2["output"]).rename(far2["output"])
+            H.update(older2["id"], output=far2["output"])
+            assert older2["id"] in standing() and far2["id"] not in standing() and "lost" not in lines()[far2["id"]]
+            parked.rename(away)   # the folder is back, its files untouched
+            assert {far["id"], far2["id"], taker["id"], older2["id"]} <= standing() and Path(H.get(far["id"])["output"]) == moved
+            assert not guest_api.may_file(ROBIN, asked(moved)) and guest_api.may_file(ROBIN, asked(taker["output"]))
+            # two lines stored elsewhere that find one file by name only (from before the app folder moved): the later one, as before
+            old_a, old_b = cover(None, "o"), cover(None, "o")
+            shared = Path(old_b["output"])
+            Path(old_a["output"]).unlink()
+            gone = path("cache_dir") / "a folder that was" / shared.name
+            H._write([{**i, "output": str(gone)} if i["id"] in (old_a["id"], old_b["id"]) else i for i in H._load()])
+            assert old_b["id"] in standing() and old_a["id"] not in standing() and Path(H.get(old_b["id"])["output"]) == shared
+            # the same for speech: the rename onto a lost speech's name, both ways, and by id the lost one isn't there
+            listed = lambda: {x["id"] for x in speak.list_speech()}
+            s_old = made_by(None, lambda: _fake_speech(3, speak, "o"))
+            s_lost = made_by(ROBIN, lambda: _fake_speech(4, speak, "r"))
+            name = clip_file(s_lost)
+            name.unlink()
+            renamed = speak.rename_speech(s_old["id"], name.stem)
+            assert renamed["file"] == name.name and s_old["id"] in listed() and s_lost["id"] not in listed() and on_disk(s_lost).get("lost") is True
+            assert not guest_api.may_file(ROBIN, asked(name)) and name.exists()
+            refused_as_gone(lambda: speak.get_speech(s_lost["id"]), lambda: speak.set_kept(s_lost["id"], True), lambda: speak.rename_speech(s_lost["id"], "mine again"),
+                            lambda: speak.delete_speech(s_lost["id"]), lambda: made_by(ROBIN, lambda: speak._bin_speech(s_lost["id"], {"label": "Robin", "device": "Phone"})))
+            assert name.exists() and s_old["id"] in listed()
+            g_clip = made_by(ROBIN, lambda: _fake_speech(5, speak, "r"))
+            o_gone = made_by(None, lambda: _fake_speech(6, speak, "o"))
+            name = clip_file(o_gone)
+            name.unlink()
+            made_by(ROBIN, lambda: speak.rename_speech(g_clip["id"], name.stem))
+            assert g_clip["id"] in listed() and o_gone["id"] not in listed() and guest_api.may_file(ROBIN, asked(name))
+            if os.name == "nt":   # the index compares names as the disk does: a look-alike letter is another name
+                assert os.path.normcase("\u212a.MP3") == "\u212a.mp3" != os.path.normcase("K.mp3"), "this Python folds path case another way: read core/guest.file_key again"
+    finally:
+        remote.current_marks, speak._mp3 = real[0], real[1]
+        jobs.ORIGIN.h, jobs.RUNNING.job = real[2], real[3]
+    return "9 forms that are no mark; 7 files of a guest's among 17; 8 ways to dress a path up; the trash; a path that changed hands"
+
+
 def _link_parts(url: str) -> dict:
     """A Link (or Add a device) address, as the shell reads its fragment."""
     from undercover.core import remote
@@ -20385,6 +21885,1410 @@ def _link_parts(url: str) -> dict:
     parts = frag.split(".")
     assert len(parts) in (3, 4) and "?" not in url, url
     return {"site": site, "pcid": parts[0], "public": remote.unb64u(parts[1]), "code": parts[2], "secret_hash": parts[3] if len(parts) == 4 else None}
+
+
+@check("sharing, a removed guest's work (core/jobs.for_someone, drop_strays, run_job; app/remote_api._drop_work): once a person is removed, a device "
+       "is removed with everyone it invited or the PC is unlinked, each through its route, the jobs made for them are asked to stop, waiting and "
+       "running, and one that reaches the worker anyway never starts; the owner's, the "
+       "PC's own and another guest's jobs are untouched; a record that can't be read lets no guest's job run; the log names ids, never titles")
+def u_share_remove():
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import jobs, noise, remote, storage
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (jobs.JOBS, remote.current_marks, getattr(jobs.ORIGIN, "h", None), jobs.STATUS.get("gpu_problem"), storage.low_work_space, remote_api.doctor_log, dict(jobs._MADE))
+    jobs.JOBS, people, logged = jobs._Jobs(), [{ROBIN, DANA}], []
+    remote.current_marks = lambda: set(people[0])
+    storage.low_work_space = lambda *a, **k: None
+    jobs.STATUS.pop("gpu_problem", None)
+    remote_api.doctor_log = logged.append
+
+    def job(who, title, listed=True):
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "A guest", "name": "Phone", "owner": False, "pid": who}) if who else None
+        try:
+            j = jobs.Job("cover", title=title)
+        finally:
+            jobs.ORIGIN.h = None
+        if listed:
+            jobs.JOBS[j.id] = j
+        return j
+    try:
+        own, r_wait, r_run, d_wait, r_done = job(None, "The owner's"), job(ROBIN, "Robin's waiting SECRET-TITLE"), job(ROBIN, "Robin's running"), job(DANA, "Dana's"), job(ROBIN, "Robin's finished")
+        r_made = job(ROBIN, "Robin's, made and not listed yet", listed=False)
+        jobs._MADE[r_made.id] = r_made
+        r_run.state = "running"
+        r_done.finish("done")
+        assert all(jobs.for_someone(j) for j in (own, r_wait, d_wait)) and jobs.drop_strays() == [] and not r_wait.cancel
+        people[0] = {DANA}   # Robin is removed
+        assert jobs.for_someone(own) and jobs.for_someone(d_wait) and not jobs.for_someone(r_wait) and not jobs.for_someone(r_run)
+        remote_api._drop_work()
+        assert r_wait.cancel and r_run.cancel and r_made.cancel and not own.cancel and not d_wait.cancel and not r_done.cancel and r_done.state == "done"
+        assert len(logged) == 1 and "3 jobs" in logged[0] and all(j.id in logged[0] for j in (r_wait, r_run, r_made)) and "SECRET-TITLE" not in logged[0] and "Robin" not in logged[0], logged
+        remote_api._drop_work()   # (asked again: they are asked again, nothing else changes)
+        import inspect
+        assert "_LOCK" not in inspect.getsource(remote_api._drop_work) and "_LOCK" not in inspect.getsource(remote_api._route) + inspect.getsource(remote_api.handle)   # (never under Remote's lock)
+        assert not own.cancel and not d_wait.cancel
+        # one that reaches the worker anyway (made in the instant between) never starts, cancel flag or not
+        ran = []
+        late = job(ROBIN, "Robin's, made as they were removed")
+        assert not late.cancel
+        jobs.run_job(late, lambda j: ran.append(j.id) or j.finish("done"))
+        assert late.state == "cancelled" and ran == [], (late.state, ran)
+        jobs.run_job(d_wait, lambda j: ran.append(j.id) or j.finish("done"))
+        jobs.run_job(own, lambda j: ran.append(j.id) or j.finish("done"))
+        assert ran == [d_wait.id, own.id] and d_wait.state == own.state == "done"
+        back = job(ROBIN, "the same mark, a person again")   # (never happens: a removed mark is retired; the rule reads who is a person now)
+        people[0] = {ROBIN, DANA}
+        jobs.run_job(back, lambda j: ran.append(j.id) or j.finish("done"))
+        assert back.state == "done"
+        # a record that can't be read: no guest's job runs, the owner's still does
+        def broken():
+            raise OSError("the record can't be read")
+        remote.current_marks = broken
+        g, o = job(DANA, "Dana's next"), job(None, "The owner's next")
+        assert not jobs.for_someone(g) and jobs.for_someone(o)
+        jobs.run_job(g, lambda j: ran.append(j.id) or j.finish("done"))
+        jobs.run_job(o, lambda j: ran.append(j.id) or j.finish("done"))
+        assert g.state == "cancelled" and o.state == "done" and ran[-1] == o.id
+        assert set(jobs.drop_strays()) == {r_wait.id, r_run.id, r_made.id}   # (every guest's job still unfinished; the owner's never)
+        for j in (r_wait, r_run, r_made):
+            j.finish("cancelled")
+        # with the real record: a guest taken in, then removed, is no longer someone; unlinking drops everyone
+        remote.current_marks = real[1]
+        was = remote.SHARING
+        with isolated_data():
+            remote.forget_cache()
+            try:
+                kid, x, sign = _remote_signer()
+                host = {"name": "a host", "site": "https://remote.example", "relay": "https://remote.example/relay", "keys": {kid: x}}
+                SUB, GUEST = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555"
+                dev = [noise.public_bytes(noise.private_key()) for _ in range(2)]
+                link = _link_parts(remote.link_code(host)["url"])
+                pcid = remote.identity()["pcid"]
+                remote.enrol(link["code"], _remote_proof(sign, pcid, dev[0], SUB, "Test Owner"), dev[0], "My phone")
+                remote.set_enabled(True)
+                remote.SHARING = True
+                inv = _link_parts(remote.invite_code("Robin")["url"])
+                guest = remote.enrol(inv["code"], _remote_proof(sign, pcid, dev[1], GUEST, "robin_91"), dev[1], "Robin's phone")
+                theirs = job(guest["pid"], "A guest's cover")
+                assert jobs.for_someone(theirs) and jobs.drop_strays() == []
+                remote.remove_person(GUEST)
+                assert not jobs.for_someone(theirs) and jobs.drop_strays() == [theirs.id] and theirs.cancel
+                theirs.finish("cancelled")
+                # through the routes, every way the people can change: a person removed, a device removed with everyone it
+                # invited (the lost phone), the PC unlinked. Each asks the jobs of whoever is a person no longer, and nobody else's
+                from undercover.core import remotelink
+                assert remote_api.LINK[0] is None
+                told, real_unregister = [], remotelink.unregister
+                remotelink.unregister = lambda old: told.append("asked")   # (never the relay)
+
+                def route(p, **body):
+                    h = SimpleNamespace(afar=None, out=None, err=None)
+                    h._body, h._json, h._error = (lambda: body), (lambda x: setattr(h, "out", x)), (lambda m, s=400: setattr(h, "err", (m, s)))
+                    assert remote_api.handle(h, "POST", p) and h.err is None, (p, h.err)
+                    return h.out
+
+                def invited(n, label, by="pc"):
+                    remote._MINTED.clear()
+                    inv = _link_parts(remote.invite_code(label, ["make"], by)["url"])
+                    key = noise.public_bytes(noise.private_key())
+                    return remote.enrol(inv["code"], _remote_proof(sign, pcid, key, f"{n}{n}{n}{n}{n}{n}{n}{n}-2222-3333-4444-555555555555", label.lower()), key, f"{label}'s phone")
+                try:
+                    phone = remote.lookup(dev[0])
+                    a, b_, c = invited(2, "Ann", phone["id"]), invited(3, "Ben"), invited(4, "Cy")
+                    mine = job(None, "The owner's own")
+                    ja, jb, jc = job(a["pid"], "Ann's"), job(b_["pid"], "Ben's"), job(c["pid"], "Cy's")
+                    jb_run = job(b_["pid"], "Ben's running")
+                    jb_run.state = "running"
+                    asked = lambda: {j.id for j in (mine, ja, jb, jb_run, jc) if j.cancel}
+                    route("/api/remote/may-add", sub="22222222-2222-3333-4444-555555555555", on=True)   # (a route that changes no one: nothing is asked)
+                    assert asked() == set()
+                    route("/api/remote/remove-person", sub="33333333-2222-3333-4444-555555555555")
+                    assert asked() == {jb.id, jb_run.id}, "Ben was removed and his jobs weren't asked, or someone else's were"
+                    route("/api/remote/remove-device", id=phone["id"], cascade=True)   # the owner's phone, and Ann whom it invited
+                    assert a["pid"] not in remote.current_marks() and asked() == {jb.id, jb_run.id, ja.id}, "a device removed with the person it invited left that person's job going"
+                    route("/api/remote/unlink")
+                    assert asked() == {jb.id, jb_run.id, ja.id, jc.id} and not mine.cancel and remote.current_marks() == set()
+                    for _ in range(50):
+                        if told:
+                            break
+                        time.sleep(0.02)
+                    assert told == ["asked"]
+                finally:
+                    remotelink.unregister = real_unregister
+            finally:
+                remote.SHARING = was
+                remote.forget_cache()
+    finally:
+        jobs.JOBS, remote.current_marks, jobs.ORIGIN.h, storage.low_work_space, remote_api.doctor_log = real[0], real[1], real[2], real[4], real[5]
+        jobs._MADE.clear()
+        jobs._MADE.update(real[6])
+        if real[3] is not None:
+            jobs.STATUS["gpu_problem"] = real[3]
+    return "a removed guest's 3 jobs asked to stop, a late one never started, the others untouched"
+
+
+@check("sharing, what a guest may cost the owner (core/guest.BOUNDS, bound, check, spend; app/guest_api.disk, check_room; core/jobs._phone_cap): one table "
+       "of numbers read one way, a person's own number when it is a whole one; a song or a speech too long and what can't be measured are refused; songs "
+       "brought, fetched and searched are counted by the hour, all of an ask or none, per person; everything of a guest's on the disk is added up (covers, "
+       "speech, songs held, working files, the trash) and new work is refused at the bound with nothing deleted; a guest's jobs are counted per person, not per device")
+def u_guest_bounds():
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.app import guest_api
+    from undercover.core import guest, jobs, remote, trash
+    from undercover.core.config import path
+    from undercover.frontman import history as H, songs
+    from undercover.speakeasy import speak
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), dict(guest._SPENT), jobs.JOBS, dict(jobs._MADE))
+    remote.current_marks, speak._mp3 = (lambda: {ROBIN, DANA}), (lambda wav: None)
+    guest._SPENT.clear()
+
+    def over(fn, *a, what=None, has="", **kw):
+        try:
+            fn(*a, **kw)
+        except guest.OverBound as e:
+            return (what is None or e.what == what) and has in str(e) and not guest_api._pcs(str(e))
+        return False
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        # the table, and a person's own numbers
+        assert set(guest.BOUNDS) == set(guest.OVER) == {"disk", "uploads", "upload_bytes", "fetches", "searches", "song_s", "speech_chars"} and set(guest.HOURLY) < set(guest.BOUNDS)
+        assert all(guest.bound(k) == v and isinstance(v, int) for k, v in guest.BOUNDS.items())
+        assert guest.bound("uploads", {"uploads": 3}) == 3 and guest.bound("uploads", {"uploads": 0}) == 0 and guest.bound("disk", {"uploads": 3}) == guest.BOUNDS["disk"]
+        for bad in (-1, 2.5, "3", True, None, [3], float("inf")):
+            assert guest.bound("uploads", {"uploads": bad}) == guest.BOUNDS["uploads"], bad
+        assert guest.bound("uploads", "x") == guest.bound("uploads", [("uploads", 1)]) == guest.BOUNDS["uploads"]
+        # too long, and what can't be measured
+        guest.check("song_s", 720.0), guest.check("speech_chars", 5000), guest.check("song_s", 0)
+        assert over(guest.check, "song_s", 720.5, what="song_s", has="12 minutes") and over(guest.check, "speech_chars", 5001, what="speech_chars", has="5,000")
+        assert over(guest.check, "song_s", 61, {"song_s": 60}, has="60 seconds") and not over(guest.check, "song_s", 900, {"song_s": 900})
+        for odd in (None, "600", float("nan"), -1, True, [600]):
+            assert over(guest.check, "song_s", odd, what="song_s", has="measured"), odd
+        for name in ("uploads", "nothing"):
+            try:
+                guest.check(name, 1)
+                assert False, name
+            except ValueError:
+                pass
+        # by the hour: all of an ask or none, per person, and an hour later it is new
+        t = 1_000_000.0
+        for i in range(20):
+            guest.spend(ROBIN, {"uploads": 1, "upload_bytes": 10}, now=t + i)
+        assert over(guest.spend, ROBIN, {"uploads": 1, "upload_bytes": 10}, now=t + 30, what="uploads", has="20 songs")
+        guest.spend(DANA, {"uploads": 1, "upload_bytes": 1024 ** 3 - 5}, now=t)
+        before = {k: list(v) for k, v in guest._SPENT.items()}
+        assert over(guest.spend, DANA, {"uploads": 1, "upload_bytes": 6}, now=t + 1, what="upload_bytes", has="1 GB") and guest._SPENT == before, "a refused ask was counted in part"
+        guest.spend(DANA, {"uploads": 1, "upload_bytes": 5}, now=t + 2)
+        assert over(guest.spend, DANA, {"upload_bytes": 1}, now=t + 3) and not over(guest.spend, DANA, {"upload_bytes": 0, "searches": 1}, now=t + 3)
+        guest.spend(ROBIN, {"uploads": 1, "upload_bytes": 10}, now=t + guest.HOUR + 19.5)   # (the first twenty have aged out, one by one)
+        assert over(guest.spend, ROBIN, {"uploads": 20}, now=t + guest.HOUR + 19.6) and not over(guest.spend, ROBIN, {"uploads": 19}, now=t + 2 * guest.HOUR + 30)
+        for i in range(10):
+            guest.spend(ROBIN, {"fetches": 1}, now=t)
+        assert over(guest.spend, ROBIN, {"fetches": 1}, now=t, what="fetches", has="10 songs") and not over(guest.spend, ROBIN, {"fetches": 1}, {"fetches": 11}, now=t)
+        assert over(guest.spend, ROBIN, {"searches": 61}, now=t, what="searches", has="60 times") and over(guest.spend, ROBIN, {"searches": 1}, {"searches": 0}, now=t)
+        assert over(guest.spend, ROBIN, {"searches": 1}, now=t - 5 * guest.HOUR) is False   # (a clock set back: what is counted still counts, nothing breaks)
+        for nobody in (None, "", "pc", ROBIN.upper(), 5):
+            assert over(guest.spend, nobody, {"searches": 1}, now=t), nobody
+        for bad in ({}, {"disk": 1}, {"uploads": -1}, {"uploads": 1.5}, {"uploads": True}, {"jobs": 1}, None, [("uploads", 1)]):
+            try:
+                guest.spend(ROBIN, bad, now=t)
+                assert False, bad
+            except ValueError:
+                pass
+        guest.spend(ROBIN, {"searches": 1}, now=t + 10 * guest.HOUR)
+        assert set(guest._SPENT) == {(ROBIN, "searches")}, "what aged out is still held"
+        # everything of a guest's on the disk
+        with isolated_data():
+            n = [0]
+
+            def cover(who, tag):
+                n[0] += 1
+                return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+            assert guest_api.disk(ROBIN) == 0
+            own, r1, r2, d1 = cover(None, "o"), cover(ROBIN, "r"), cover(ROBIN, "r"), cover(DANA, "d")
+            assert guest_api.disk(ROBIN) == 300 and guest_api.disk(DANA) == 150, (guest_api.disk(ROBIN), guest_api.disk(DANA))   # (a cover here: 100 + 50)
+            own_clip, r_clip = made_by(None, lambda: _fake_speech(1, speak, "o")), made_by(ROBIN, lambda: _fake_speech(2, speak, "r"))
+            clip = sum((speak.speech_dir() / r_clip[k]).stat().st_size for k in ("file", "mp3") if r_clip.get(k)) + 10   # (and its one kept sentence)
+            assert clip > 10 and guest_api.disk(ROBIN) == 300 + clip and guest_api.disk(DANA) == 150
+            src = path("cache_dir") / "tone.flac"
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+            def bring(freq, who):
+                sf.write(str(src), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+                tmp = path("cache_dir") / "drop.flac"
+                shutil.copyfile(src, tmp)
+                jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+                try:
+                    return songs.register_song(tmp, "A song.flac")
+                finally:
+                    jobs.ORIGIN.h = None
+            own_song, r_song = bring(0.05, None), bring(0.06, ROBIN)
+            size = lambda m: (path("uploads_dir") / m["file"]).stat().st_size
+            assert guest_api.disk(ROBIN) == 300 + clip + size(r_song) and guest_api.disk(DANA) == 150
+            bring(0.05, DANA)   # the owner's song, held by Dana too: in full for Dana
+            assert guest_api.disk(DANA) == 150 + size(own_song)
+            stems = path("cache_dir") / "stems" / r_song["id"] / "a_model"
+            stems.mkdir(parents=True)
+            (stems / "vocals.flac").write_bytes(b"s" * 700)
+            (path("cache_dir") / "stems" / own_song["id"] / "a_model").mkdir(parents=True)
+            (path("cache_dir") / "stems" / own_song["id"] / "a_model" / "vocals.flac").write_bytes(b"s" * 40)
+            all_r = 300 + clip + size(r_song) + 700
+            assert guest_api.disk(ROBIN) == all_r and guest_api.disk(DANA) == 150 + size(own_song) + 40, (guest_api.disk(ROBIN), all_r)
+            # the trash is theirs to fill: a thing moved there still counts, for the one whose it was
+            H.bin_cover(r1["id"])
+            speak._bin_speech(r_clip["id"])
+            H.bin_cover(own["id"])
+            in_trash = {k: sum(sz for kind, rec, sz in trash.records() if kind == k) for k in ("cover", "speech")}
+            assert in_trash["cover"] >= 300 and in_trash["speech"] >= clip - 10
+            got = guest_api.disk(ROBIN)
+            assert all_r - 10 <= got <= all_r + 4096 and guest_api.disk(DANA) == 150 + size(own_song) + 40, (got, all_r)   # (its sentences are re-made, so removed; its description rides along)
+            assert [r for k, r, _ in trash.records() if k == "speech"][0] == {"id": r_clip["id"], "by": ROBIN}
+            for nobody in (None, "", "pc", ROBIN.upper()):
+                assert guest_api.disk(nobody) == 0
+            # new work is refused at the bound, in a plain sentence, and nothing is deleted
+            listed = lambda: sorted(str(f.relative_to(path("output_dir").parent)) for k in ("output_dir", "uploads_dir", "cache_dir") for f in path(k).rglob("*") if f.is_file())
+            was = listed()
+            guest_api.check_room(ROBIN)
+            guest_api.check_room(ROBIN, {"disk": got + 1})
+            assert over(guest_api.check_room, ROBIN, {"disk": got}, what="disk", has="MB") and over(guest_api.check_room, ROBIN, {"disk": 0})
+            assert not over(guest_api.check_room, DANA, {"disk": got}) and listed() == was
+            real_disk, guest_api.disk = guest_api.disk, lambda mark: 5 * 1024 ** 3
+            try:
+                assert over(guest_api.check_room, ROBIN, what="disk", has="5 GB")
+            finally:
+                guest_api.disk = real_disk
+        # a guest's jobs: one person, whichever device asks. An owner's phone is counted by itself, as before
+        jobs.JOBS = jobs._Jobs()
+        jobs._MADE.clear()
+
+        def ask(device, who=None, kind="cover"):
+            jobs.ORIGIN.h = SimpleNamespace(remote=True, device={"id": device, "name": "p"}, afar={"label": "x", "name": "p", "owner": who is None, **({"pid": who} if who else {})})
+            try:
+                j = jobs.Job(kind, title="t")
+            finally:
+                jobs.ORIGIN.h = None
+            jobs.JOBS[j.id] = j
+            return j
+
+        def too_many(device, who=None):
+            try:
+                ask(device, who)
+            except jobs.TooManyJobs as e:
+                return str(e)
+            return ""
+        mine = [ask("r-phone", ROBIN), ask("r-laptop", ROBIN), ask("r-phone", ROBIN)]
+        said = too_many("r-tablet", ROBIN)
+        assert said.startswith(f"You have {jobs.PHONE_JOBS} jobs waiting or running already.") and "PC" not in said and "phone" not in said, said
+        assert not too_many("d-phone", DANA) and not too_many("o-phone") and not too_many("r-phone")   # (Dana, and the owner's phones, even one with a guest's device id)
+        made_by(ROBIN, lambda: [jobs.Job("cover") for _ in range(5)])   # (what a guest's running job starts for itself: never counted, as a phone's isn't)
+        for j in mine:
+            j.finish("done")
+        for _ in range(jobs.PHONE_JOBS_HOUR - 3):
+            ask("r-laptop", ROBIN).finish("done")
+        said = too_many("r-phone", ROBIN)
+        assert said.startswith(f"You have started {jobs.PHONE_JOBS_HOUR} jobs in the last hour.") and "PC" not in said, said
+        [ask("o-phone") for _ in range(jobs.PHONE_JOBS - 1)]
+        assert "This phone has" in too_many("o-phone") and "start it on the PC" in too_many("o-phone")
+    finally:
+        remote.current_marks, speak._mp3, jobs.ORIGIN.h, jobs.RUNNING.job, jobs.JOBS = real[0], real[1], real[2], real[3], real[5]
+        guest._SPENT.clear()
+        guest._SPENT.update(real[4])
+        jobs._MADE.clear()
+        jobs._MADE.update(real[6])
+    return "the table, the lengths, the hour's counts, the disk total with the trash, and a guest's jobs per person"
+
+
+@check("sharing, the gate for a guest, its first part (app/server.RemoteHandler._gate_guest, app/guest_api.answer, core/remote.comes_in): with sharing off "
+       "nobody but the owner comes in; with it on a person with no mark of their own is let in nowhere, at the session or at the gate; a guest has a route only "
+       "when the sixth column gives it to every guest or to their group, is answered under a phone's rules and never as the PC's own, and only from the guest's "
+       "own table: nothing in the owner's routes is reached, a route with no line there says not yet; their status, their jobs, a job's live progress and Cancel "
+       "are theirs alone (the owner's, another guest's and a made-up id answer alike); a step's words and the engine's retry sentences are held to the guest's rule")
+def u_guest_gate():
+    with isolated_data():   # (whole requests are answered here: the page's files, the theme list. Never from the real folders)
+        return _guest_gate()
+
+
+def _guest_gate():
+    import inspect
+    import re
+    from types import SimpleNamespace
+    from undercover.app import guest_api, phone_api, server
+    from undercover.core import jobs, remote
+    from undercover.core import remotelink as L
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, sam = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    owner = {**base, "id": "aaaaaaaaaaaa", "label": "The owner", "owner": True, "full": True, "groups": [], "pid": None}
+    nobodies = [{**robin, "pid": bad} for bad in (None, "", "AB" * 8, "ab" * 4, "ab" * 9, 7, ["ab" * 8])] + [{k: v for k, v in robin.items() if k != "pid"}]
+    samples = PHONE_SAMPLES
+
+    def gate(who, m, p):
+        ask = _RemoteAsk(who, m, p)
+        h = server.RemoteHandler(ask)
+        return h._gate(m), ask, h
+
+    def run(who, m, p):
+        ask = _RemoteAsk(who, m, p, b"{}" if m == "POST" else b"", {"Content-Type": "application/json"})
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def session(who):   # Session._open, on a stand-in: (let in, what it was told, whether the relay was asked to vouch)
+        told, vouched = [], []
+        s = SimpleNamespace(device={"id": who["id"]}, key=b"k", state="proving", close=lambda error=None, **kw: told.append(error),
+                            link=SimpleNamespace(vouch=lambda s: vouched.append(1) or ""))
+        was, remote.still_valid, remote.touch = (remote.still_valid, remote.touch), (lambda dev_id, key=None: who), (lambda dev_id: None)
+        try:
+            return L.Session._open(s), told, bool(vouched)
+        finally:
+            remote.still_valid, remote.touch = was
+
+    real = (remote.SHARING, jobs.JOBS, getattr(jobs.ORIGIN, "h", None), jobs.STATUS.get("models"), remote.touch)
+    apis = ("train_api", "safehouse_api", "frontman_api", "speakeasy_api", "doctor_api", "phone_api", "remote_api", "trash_api", "themes_api", "ear_api",
+            "vault_api", "gamepause_api", "update_api")
+    real_handles = {a: getattr(server, a).handle for a in apis}
+    real_own = {n: getattr(server.Handler, n) for n in ("_route_post", "_retry")}   # (_file is the guest's too, under their own rule: u_guest_reads)
+    reached = []
+    try:
+        remote.touch = lambda dev_id: None
+        # sharing off: the owner and nobody else, as before
+        remote.SHARING = False
+        assert remote.comes_in(owner) and not remote.comes_in(robin) and session(owner) == (True, [], True)
+        assert session(robin) == (False, [remote.NOT_SHARED], False), session(robin)
+        for m, p in samples:
+            ok, ask, h = gate(robin, m, p)
+            assert not ok and ask.status == 403 and h.guest is None and "owner" in ask.json()["error"], f"sharing is off and a guest got {m} {p}"
+        # sharing on. A person who isn't the owner and has no mark of their own: nowhere, at the session or the gate
+        remote.SHARING = True
+        for who in nobodies + [{**n, "owner": 1} for n in nobodies[:2]] + [{**nobodies[0], "full": True}]:
+            assert not remote.comes_in(who) and session(who) == (False, [remote.NOT_SHARED], False), who
+            for m, p in samples:
+                ok, ask, h = gate(who, m, p)
+                assert not ok and ask.status == 403 and ask.json() == {"error": remote.NOT_SHARED} and h.guest is None, (m, p, who.get("pid"))
+        assert remote.comes_in(robin) and session(robin) == (True, [], True)
+        # a guest: the sixth column decides, and they are never the PC's own nor the owner
+        counts = {"all": 0, "make": 0, "no": 0}
+        for m, p in samples:
+            need = phone_api.guest_rule(m, p)
+            for who in (robin, sam, {**robin, "full": True}, {**robin, "owner": "yes"}):
+                ok, ask, h = gate(who, m, p)
+                assert ok == (need == "all" or (need == "make" and "make" in who["groups"])), f"{m} {p} ({need}) for {who['label']}: {ok}"
+                if ok:
+                    assert h.guest == who["pid"] and h.remote is True and h.device["id"] == "guest-" + who["pid"] and h.afar["owner"] is not True, (m, p)
+                else:
+                    assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS} and h.guest is None, (m, p, ask.json())
+            counts[need or "no"] += 1
+            ok, _, h = gate(owner, m, p)
+            assert h.guest is None and (not ok or h.remote is False), "the owner was answered as a guest"
+        assert counts["all"] >= 8 and counts["make"] >= 25 and counts["no"] >= 60, counts
+        # whole requests: a guest's is answered from the guest's own table and by nothing of the owner's
+        for a in apis:
+            def spy(h, method, p, _a=a):
+                reached.append(_a)
+                return real_handles[_a](h, method, p)
+            getattr(server, a).handle = spy
+        for n in real_own:
+            setattr(server.Handler, n, lambda self, *a_, _n=n, **kw: reached.append(_n))
+        jobs.JOBS = jobs._Jobs()
+        jobs.STATUS["models"] = "ready"
+        answered = lambda m, p: any(mm == m and rx.fullmatch(p) for mm, rx, _ in guest_api._ANSWERS)
+        built, not_yet = set(), set()
+        whats = lambda m, p: next(what for ms, rx, _, what, _, _ in phone_api._COMPILED if m in ms and rx.fullmatch(p))
+        for m, p in samples:
+            need = phone_api.guest_rule(m, p)
+            assert not answered(m, p) or need is not None, f"a line in the guest's table for a route that is no guest's: {m} {p}"
+            ask = run(robin, m, p)
+            if need is None:
+                assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS}, (m, p, ask.status)
+            elif answered(m, p):
+                built.add(whats(m, p))
+                assert ask.status in (200, 304, 400, 404, 429) and (ask.status != 404 or ask.json().get("error") != guest_api.NOT_YET), (m, p, ask.status)
+            else:
+                not_yet.add(whats(m, p))
+                assert ask.status == 404 and ask.json() == {"error": guest_api.NOT_YET}, (m, p, ask.status, bytes(ask.out)[:80])
+            if need == "make":
+                ask = run(sam, m, p)
+                assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS}, (m, p)
+        assert set(reached) <= {"themes_api"} and "themes_api" in reached, f"a guest's request reached the owner's routes: {sorted(set(reached))}"
+        for mm, rx, _ in guest_api._ANSWERS:
+            assert any(m == mm and rx.fullmatch(p) for m, p in samples), f"a line of the guest's table that no sample asks: {mm} {rx.pattern}"
+        assert built == {"the page (a token everywhere since 1.2.1)", "home-screen manifest and icons", "the page's scripts, styles, fonts", "status", "jobs",
+                         "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview",
+                         "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
+                         "speech page data", "the library"}, sorted(built)
+        # what is still to be built: this list empties, part by part, before sharing is switched on
+        assert not_yet == {"Retry", "song search", "bring a song", "how long a cover would take", "make a cover", "a short preview of a cover",
+                           "fetch a song from a link", "make a cover again (the ear's fix)", "two octaves of a cover, for a quick blind pick", "prepare a song",
+                           "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
+                           "rename / keep speech", "download covers", "rename / keep"}, sorted(not_yet)
+        for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
+            src = inspect.getsource(getattr(server.Handler, n))
+            at = src.index("guest_api.answer(self,")
+            assert src.count("guest_api.answer(self,") == 1 and "self.guest is not None" in src[:at], n
+            for other in ("handle(self", "_route_post(", "_retry(", "self._json(", "self._static(", "self._file("):
+                assert other not in src[:at], f"{n}: {other} comes before the guest's line"
+        assert run(robin, "DELETE", "/api/voices/anything").status == 403
+        # their status and their jobs, and nobody else's
+        def job(who, title):
+            jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+            try:
+                j = jobs.Job("cover", title=title)
+            finally:
+                jobs.ORIGIN.h = None
+            jobs.JOBS[j.id] = j
+            return j
+        mine, owners, danas = job(ROBIN, "Robin's"), job(None, "The owner's song · a voice"), job(DANA, "Dana's")
+        st = run(robin, "GET", "/api/status").json()
+        assert tuple(st) == guest_api.STATUS_KEYS and st["guest"] is True and st["afar"] == {"person": "Robin", "device": "Robin's phone", "owner": False, "full": False}, st
+        got = run(robin, "GET", "/api/jobs").json()
+        assert [j["id"] for j in got] == [mine.id] and "Robin's" in json.dumps(got) and "owner's song" not in json.dumps(got) and "Dana" not in json.dumps(got), got
+        refusals = set()
+        for other in (owners.id, danas.id, "nosuchjob1"):
+            for m, p in (("POST", f"/api/jobs/{other}/cancel"), ("GET", f"/api/jobs/{other}/events")):
+                ask = run(robin, m, p)
+                assert ask.status == 404, (m, p, ask.status)
+                refusals.add(bytes(ask.out))
+        assert len(refusals) == 1 and not owners.cancel and not danas.cancel, refusals
+        mine.push(stage="separate", message="Separating D:\\songs\\secret.flac", settings={"folder": "D:\\songs\\secret"})
+        mine.note("a line of the PC's log about D:\\songs\\secret.flac")
+        mine.finish("done", message="Saved to D:\\out\\cover.mp3")
+        ask = run(robin, "GET", f"/api/jobs/{mine.id}/events")
+        text = bytes(ask.out).decode("utf-8")
+        events = [json.loads(line[6:]) for line in text.split("\n") if line.startswith("data: ")]
+        assert ask.status == 200 and events and events[-1].get("state") == "done" and "D:\\" not in text and "secret" not in text, text[-400:]
+        assert all(set(e) <= set(guest_api.EVENT_KEYS) for e in events), [sorted(set(e) - set(guest_api.EVENT_KEYS)) for e in events]
+        waiting = job(ROBIN, "Robin's next")
+        assert run(robin, "POST", f"/api/jobs/{waiting.id}/cancel").json() == {"ok": True} and waiting.cancel is True
+        # themes: the ones that come with UnderCover, never the owner's own; and a guest's read tidies nothing of the owner's
+        from undercover.core import themes
+        from undercover.core.config import path as cfg_path
+        lib = cfg_path("themes_dir")
+        own_theme, stale = lib / "the-owners-look", lib / ".incoming-left-behind"
+        for d in (own_theme, stale):
+            d.mkdir(parents=True)
+        (own_theme / "theme.json").write_text(json.dumps({"name": "The owner's look", "author": "The owner's own name"}), encoding="utf-8")
+        (own_theme / "theme.css").write_text(":root{}", encoding="utf-8")
+        os.utime(stale, (time.time() - 7200, time.time() - 7200))
+        listed = run(robin, "GET", "/api/themes")
+        got = listed.json()["themes"]
+        shipped_ids = sorted(d.name for d in themes.SHIPPED.iterdir() if d.is_dir() and themes.ID.fullmatch(d.name))
+        assert shipped_ids and sorted(t["id"] for t in got) == shipped_ids and all(t["shipped"] is True for t in got), [t["id"] for t in got]
+        assert b"owner" not in bytes(listed.out) and stale.is_dir(), "a guest's theme list carried the owner's own, or tidied the owner's folder"
+        gone = [bytes(run(robin, "GET", f"/api/themes/{t}/{f}").out) for t in ("the-owners-look", "no-such-theme") for f in ("theme.css", "preview.png", "fonts/a.woff2")]
+        assert len(set(gone)) == 1 and all(run(robin, "GET", f"/api/themes/{t}/theme.css").status == 404 for t in ("the-owners-look", "no-such-theme")), set(gone)
+        assert run(robin, "GET", f"/api/themes/{shipped_ids[0]}/theme.css").status == 200
+        assert "the-owners-look" in [t["id"] for t in themes.listing()] and not stale.exists()   # (the owner's own list has both, and tidies)
+        # a page file and nothing beside it
+        assert run(robin, "GET", "/static/app.js").status == 200 and run(robin, "GET", "/").status == 200
+        for p in ("/static/../server.py", "/static/..%2Fserver.py", "/static/../../core/remote.py"):
+            assert run(robin, "GET", p).status in (403, 404), p
+        for p in ("/static///host/share/app.js", "/static/%5C%5Chost%5Cshare%5Capp.js", "/static/\\\\host\\share\\app.js", "/static/app.js.", "/static/C:/x.js"):
+            assert run(robin, "GET", p).status == 404, p   # (a guest's page file is a plain name under the page's folder, or nothing)
+        # the words of a job that aren't its sentence: a step's keys, its label held to the rule, no line of its own; the retry sentences
+        d = guest_api._said({"state": "running", "message": "Low profile's share of the card ran out; trying again", "step": "Mixing", "unit": "phrases",
+                             "plan_steps": [{"id": "s1", "part": 0, "label": "Separating", "state": "now", "est_s": 4, "took_s": None, "sub": "C:\\Users\\someone\\song.flac"},
+                                            {"id": "s2", "label": "Reading C:\\Users\\someone\\x", "state": "next"}, "odd"]})
+        assert d["message"] == guest_api.TRYING and d["step"] == "Mixing" and d["unit"] == "phrases", d
+        assert guest_api._said({"state": "running", "step": 3, "unit": 2.5, "message": ["not", "a sentence"]}) == {"state": "running", "step": 3, "unit": 2.5, "message": guest_api.WORKING}
+        assert guest_api._said({"state": "running", "step": {"a": "C:\\x"}, "unit": ["D:\\x"]}) == {"state": "running"}
+        assert d["plan_steps"] == [{"id": "s1", "state": "now", "label": "Separating", "est_s": 4, "took_s": None}, {"id": "s2", "state": "next", "label": guest_api.WORKING}], d["plan_steps"]
+        assert guest_api._said({"state": "running", "message": "The GPU ran out of memory; freed some and trying again"})["message"] == guest_api.TRYING
+        for src in (inspect.getsource(jobs),):
+            assert all(sentence in src for sentence in guest_api.RETRIES), "the engine's retry sentences changed: a guest would read the new ones as written"
+        assert not {"doing", "next"} & (set(guest_api.JOB_KEYS) | set(guest_api.EVENT_KEYS)) and "sub" not in guest_api.STEP_KEYS
+        assert guest_api._said({"state": "running", "step": "C:\\Users\\someone\\a", "unit": "D:\\x"}) == {"state": "running", "step": guest_api.WORKING}
+    finally:
+        remote.SHARING, jobs.JOBS, jobs.ORIGIN.h, remote.touch = real[0], real[1], real[2], real[4]
+        if real[3] is None:
+            jobs.STATUS.pop("models", None)
+        else:
+            jobs.STATUS["models"] = real[3]
+        for a, f in real_handles.items():
+            getattr(server, a).handle = f
+        for n, f in real_own.items():
+            setattr(server.Handler, n, f)
+    assert remote.SHARING is False, "sharing is switched on in the code: that is its last part's, on MasterPlan's word"
+    return f"{len(samples)} routes asked as a guest: {counts['all']} every guest's, {counts['make']} for those who make, {counts['no']} never; {len(built)} answered, {len(not_yet)} still to build"
+
+
+@check("sharing, the gate for a guest, what they read (app/guest_api.ANSWERS): the covers page's data as UnderCover ships it; their own recent covers and "
+       "speech and their own library, never the owner's or another guest's; a song only if they hold it, and its key read from that song's own file; a "
+       "file only when the real path the request would open is one of theirs (the owner's, another guest's and one that isn't there answer alike); every "
+       "voice on the PC by a list of keys, without where it came from, the owner's thumbs or its training; SpeakEasy's voices, Readers, plan and estimate by "
+       "their keys, a text too long refused before anything is planned, and the engine's own refusal said only when it names nothing of the PC's")
+def u_guest_reads():
+    with isolated_data():
+        return _guest_reads()
+
+
+def _guest_reads():
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import guest, jobs, remote
+    from undercover.core.config import path
+    from undercover.core.files import file_url
+    from undercover.core.voices import ModelError
+    from undercover.frontman import history as H, pipeline, songs
+    from undercover.speakeasy import api as speakeasy_api, speak
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, sam = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    from undercover.core import voices as core_voices
+    from undercover.doubleagent import service
+    real = (remote.SHARING, remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), remote.touch,
+            server.voices_json, speak.voices, speak.plan, speakeasy_api._estimate, pipeline.song_key)
+    real_engine = (core_voices.listed_voices, service.speaking_pitch, service.cadence_pack, service.print_vote)
+    remote.SHARING, remote.current_marks, speak._mp3, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda wav: None), (lambda dev_id: None)
+
+    def run(who, p, headers=None):
+        ask = _RemoteAsk(who, "GET", p, b"", headers or {})
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    try:
+        n = [0]
+
+        def cover(who, tag):
+            n[0] += 1
+            return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+        own, r1, d1 = cover(None, "o"), cover(ROBIN, "r"), cover(DANA, "d")
+        say = lambda who, tag: made_by(who, lambda: _fake_speech(1, speak, tag))
+        own_clip, r_clip, d_clip = say(None, "o"), say(ROBIN, "r"), say(DANA, "d")
+        src = path("cache_dir") / "tone.flac"
+        path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+        def bring(freq, who):
+            sf.write(str(src), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+            tmp = path("cache_dir") / "drop.flac"
+            shutil.copyfile(src, tmp)
+            jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+            try:
+                return songs.register_song(tmp, "A song.flac")
+            finally:
+                jobs.ORIGIN.h = None
+        own_song, r_song, d_song = bring(0.05, None), bring(0.06, ROBIN), bring(0.07, DANA)
+        ids = lambda rows: sorted(r["id"] for r in rows)
+        # their own lists, and nobody else's
+        assert run(robin, "/api/config").json() == guest_api.covers_config()
+        got = run(robin, "/api/history").json()
+        assert ids(got) == [r1["id"]] and all(set(r) <= set(guest_api.RECENT_KEYS) for r in got), got
+        assert ids(run(robin, "/api/library/covers").json()) == [r1["id"]] and ids(run(robin, "/api/library/speech").json()) == [r_clip["id"]]
+        assert ids(run(robin, "/api/speak/recent").json()) == [r_clip["id"]] and ids(run(robin, "/api/library/songs").json()) == [r_song["id"]]
+        summary = run(robin, "/api/library/summary").json()
+        assert summary["guest"] is True and summary["counts"] == {"covers": 1, "speech": 1, "songs": 1}, summary
+        everything = "".join(bytes(run(robin, p).out).decode("utf-8") for p in ("/api/history", "/api/library/covers", "/api/library/speech", "/api/library/songs", "/api/speak/recent"))
+        for other in (own["id"], d1["id"], own_clip["id"], d_clip["id"], own_song["id"], d_song["id"], str(path("output_dir")), str(path("uploads_dir"))):
+            assert other not in everything and other.replace("\\", "\\\\") not in everything, f"a guest's lists name {other}"
+        # a song: theirs only, and its key from that song's own file
+        got = run(robin, f"/api/songs/{r_song['id']}")
+        assert got.status == 200 and got.json()["id"] == r_song["id"] and set(got.json()) <= set(songs.SONG_KEYS), got.json()
+        asked = []
+        pipeline.song_key = lambda f: asked.append(Path(f)) or {"tonic": 0, "mode": "major", "name": "C major", "confidence": 0.9, "file": str(f)}
+        got = run(robin, f"/api/songs/{r_song['id']}/key")
+        assert got.json() == {"tonic": 0, "mode": "major", "name": "C major", "confidence": 0.9} and asked == [path("uploads_dir") / r_song["file"]], (got.json(), asked)
+        refusals = set()
+        for other in (own_song["id"], d_song["id"], "0" * 16):
+            for tail in ("", "/key"):
+                ask = run(robin, f"/api/songs/{other}{tail}")
+                assert ask.status == 404, (other, tail, ask.status)
+                refusals.add(bytes(ask.out))
+        for odd in ("nothex", "..%2F" + r_song["id"], r_song["id"].upper(), r_song["id"] + "0"):   # (not an id at all: no song is looked for)
+            assert run(robin, f"/api/songs/{odd}").status == 404 and run(robin, f"/api/songs/{odd}/key").status == 404, odd
+        assert len(refusals) == 1 and len(asked) == 1, refusals
+        # a file: the real path the request would open is one of theirs, or it isn't there
+        mine = run(robin, file_url(r1["output"]))
+        assert mine.status == 200 and bytes(mine.out) == Path(r1["output"]).read_bytes()
+        assert run(robin, file_url(speak.speech_dir() / r_clip["file"])).status == 200 and run(robin, file_url(path("uploads_dir") / r_song["file"])).status == 200
+        part = run(robin, file_url(r1["output"]), {"Range": "bytes=0-9"})
+        assert part.status == 206 and bytes(part.out) == Path(r1["output"]).read_bytes()[:10]
+        refusals = set()
+        theirs = [own["output"], d1["output"], speak.speech_dir() / own_clip["file"], speak.speech_dir() / d_clip["file"], path("uploads_dir") / own_song["file"],
+                  path("uploads_dir") / d_song["file"], path("uploads_dir") / (own_song["id"] + ".json"), path("uploads_dir") / (r_song["id"] + ".json")]
+        for f in theirs:
+            assert Path(f).is_file(), f
+            ask = run(robin, file_url(f))
+            assert ask.status == 404, (f, ask.status)
+            refusals.add(bytes(ask.out))
+        refusals.add(bytes(run(robin, "/files/output/nothing-here.mp3").out))
+        up = file_url(path("uploads_dir") / own_song["file"])
+        for sly in (file_url(r1["output"]).rsplit("/", 1)[0] + "/../" + up.split("/files/", 1)[1], up.replace("/files/uploads/", "/files/output/..%2Fuploads%2F"),
+                    file_url(r1["output"]) + "/../" + Path(own["output"]).name):
+            ask = run(robin, sly)
+            assert ask.status == 404, (sly, ask.status)
+        assert len(refusals) == 1, refusals
+        assert run({**robin, "pid": DANA}, file_url(d1["output"])).status == 200 and run({**robin, "pid": DANA}, file_url(r1["output"])).status == 404
+        # the voices: every one on the PC, by a list of keys
+        row = {"name": "a-voice", "version": "v2", "sr": 48000, "index": True, "f0": True, "source": "C:\\Users\\someone\\Downloads\\a-voice.zip", "installed": 1.0,
+               "display": "A voice", "trained": True, "demo": False, "likeness_word": "close", "ear": {"up": 3, "down": 1}, "waiting_beside": True, "preview": True}
+        server.voices_json = lambda: [dict(row)]
+        for p in ("/api/voices", "/api/library/voices"):
+            got = run(robin, p).json()
+            assert got == [{k: row[k] for k in guest_api.VOICE_KEYS}] and not {"source", "ear", "waiting_beside", "preview"} & set(got[0]), got
+        srow = {"name": "a-voice", "display": "A voice", "trained": True, "demo": False, "likeness_word": "close", "ear": {"up": 3}, "likeness": 0.9, "person": "Someone Real",
+                "kind": "speech", "undertrained": True, "cadence": {"has": True, "can": False, "why": "Train it at the PC", "queue": "queued", "scores": {"x": 1}},
+                "reader": "am_michael", "reader_label": "Michael", "pitch": 1.0, "target_hz": 120.0, "target_low": False, "pitch_from": "their clips in D:\\voices\\a-voice"}
+        speak.voices = lambda: [dict(srow), {**srow, "name": "b", "cadence": None, "pitch_from": "Someone Real's real speech"}]
+        got = run(robin, "/api/speak/voices").json()
+        assert got[0] == {**{k: srow[k] for k in guest_api.SPEAK_VOICE_KEYS}, "cadence": {"has": True}}, got[0]
+        assert got[1]["cadence"] == {"has": False} and not any("pitch_from" in g for g in got) and "pitch_from" not in guest_api.SPEAK_VOICE_KEYS + guest_api.PLAN_KEYS
+        got = run(robin, "/api/speak/readers").json()
+        assert got and all(tuple(r) == guest_api.READER_KEYS for r in got), got[:1]
+        plan = {"voice": "a-voice", "mode": "cadence", "engine": "x", "engine_name": "An engine", "ref_rate": 1.0, "rtf": 2.0, "person": "Someone Real", "reader": None,
+                "auto": True, "reader_label": None, "reader_hz": None, "target_hz": 120.0, "target_low": False, "pitch_from": "their cadence's reference clip",
+                "pitch": 0.0, "nudge": 0.0, "speed": 1.0, "pace": "natural", "pack_nudge": 0.5, "cfg_weight": 0.3, "exaggeration": 0.5, "tempo": 1.0, "gap_s": 0.4,
+                "para_gap_s": 0.8, "has_cadence": True}
+        # a voice a guest names is one of the voices people pick from, by its name as the lists give it: a candidate waiting
+        # beside its voice (no list shows it), one that never was and no name at all answer alike, and nothing is planned
+        a_voice, hidden = SimpleNamespace(name="a-voice", extra={"person": "OWNER-SECRET Person"}), SimpleNamespace(name="a-voice-next", extra={"pending_for": "a-voice"})
+        core_voices.listed_voices = lambda: [a_voice]
+        planned = []
+        speak.plan = lambda *a: planned.append(a) or dict(plan)
+        got = run(robin, "/api/speak/plan?voice=a-voice&pace=slower&nudge=2").json()
+        assert got == {k: plan[k] for k in guest_api.PLAN_KEYS} and planned[-1][0] == "a-voice" and planned[-1][3] == 2.0 and planned[-1][5] == "slower", (got, planned)
+        assert planned[-1][6] is a_voice and not {"person", "cfg_weight", "exaggeration", "rtf", "ref_rate", "pack_nudge", "engine", "pitch_from"} & set(got)
+        many, alike = len(planned), set()
+        speakeasy_api._estimate = lambda a: planned.append(a) or {}
+        for name in ("a-voice-next", "nobody", "", "A-Voice", "a voice", "a-voice/"):
+            for route in ("plan", "estimate"):
+                ask = run(robin, f"/api/speak/{route}?text=Hi&voice=" + name.replace(" ", "+"))
+                alike.add((ask.status, bytes(ask.out)))
+        ask = run(robin, "/api/speak/plan")
+        alike.add((ask.status, bytes(ask.out)))
+        assert alike == {(404, json.dumps({"error": guest_api.NO_VOICE}).encode())} and len(planned) == many, alike
+        assert guest_api.voice("a-voice") is a_voice and hidden.name not in [v.name for v in core_voices.listed_voices()]
+        # its numbers are finite and in the engine's range before anything is planned
+        for asked, speed, nudge in (("speed=nan&nudge=inf", 1.0, 0.0), ("speed=1e999&nudge=-inf", 1.0, 0.0), ("speed=9&nudge=-99", speak.SPEEDS[1], -guest_api.NUDGE),
+                                    ("speed=0&nudge=99", speak.SPEEDS[0], guest_api.NUDGE), ("speed=x", 1.0, 0.0), ("speed=1.2&nudge=-3", 1.2, -3.0)):
+            run(robin, "/api/speak/plan?voice=a-voice&" + asked)
+            assert planned[-1][2:4] == (speed, nudge), (asked, planned[-1][2:4])
+
+        def refuse(*a):
+            raise ModelError(refuse.why)
+        speak.plan = refuse
+        refuse.why = "No voice folder at D:\\UnderCover\\models\\a-voice"
+        ask = run(robin, "/api/speak/plan?voice=a-voice")
+        assert ask.status == 400 and ask.json() == {"error": guest_api.SORRY}, ask.json()
+        refuse.why = "That Reader isn't one of SpeakEasy's."
+        assert run(robin, "/api/speak/plan?voice=a-voice").json() == {"error": "That Reader isn't one of SpeakEasy's."}
+        # with the engine's own plan answering (no stand-in): the sentence that says where a voice's pitch was measured
+        # is worded with the person's name, and it is no key of a guest's
+        speak.plan = real[8]
+        service.speaking_pitch = lambda v: {"hz": 120.0, "low": 90.0, "how": "OWNER-SECRET Person's real speech"}
+        service.cadence_pack, service.print_vote = (lambda v: None), (lambda v: None)
+        assert speak.plan("a-voice", v=a_voice)["pitch_from"] == "OWNER-SECRET Person's real speech"   # (what the owner's page reads)
+        ask = run(robin, "/api/speak/plan?voice=a-voice")
+        assert ask.status == 200 and tuple(sorted(ask.json())) == tuple(sorted(k for k in guest_api.PLAN_KEYS if k != "engine_name")) and b"OWNER-SECRET" not in bytes(ask.out), ask.json()
+        est, estimated = {"estimate": 12, "audio_seconds": 8.5, "sentences": 2, "mode": "reader", "waiting": 3, "first_s": 20, "first_why": "the speech engine loads first"}, []
+        speakeasy_api._estimate = lambda a: estimated.append(a) or dict(est)
+        got = run(robin, "/api/speak/estimate?text=Hello+there.&voice=a-voice&speed=nan&nudge=1e999").json()
+        assert got == {k: est[k] for k in guest_api.ESTIMATE_KEYS} and "waiting" not in got and estimated[-1]["text"] == "Hello there.", got
+        assert (estimated[-1]["voice"], estimated[-1]["speed"], estimated[-1]["nudge"]) == ("a-voice", 1.0, 0.0), estimated[-1]
+        est["first_why"] = "the model in C:\\Users\\someone\\cache loads first"
+        assert "first_why" not in run(robin, "/api/speak/estimate?text=Hi&voice=a-voice").json()
+        many = len(estimated)
+        ask = run(robin, "/api/speak/estimate?voice=a-voice&text=" + "a" * (guest.bound("speech_chars") + 1))
+        assert ask.status == 429 and ask.json()["error"] == guest.OVER["speech_chars"].format(n=guest._words("speech_chars", guest.bound("speech_chars"))) and len(estimated) == many, ask.json()
+        # a fault that names something (a key that is a path, as a missing entry would be) is never the answer's sentence
+        def lost(mark, song_id):
+            raise KeyError("D:\\UnderCover\\uploads\\" + song_id)
+        real_for, songs.song_for = songs.song_for, lost
+        try:
+            ask = run(robin, f"/api/songs/{r_song['id']}")
+            assert ask.status == 404 and ask.json() == {"error": "Not found"}, ask.json()
+        finally:
+            songs.song_for = real_for
+        # none of it for a guest who doesn't make
+        for p in ("/api/voices", "/api/config", "/api/history", f"/api/songs/{r_song['id']}", "/api/speak/voices", "/api/speak/plan", "/api/library/covers", file_url(r1["output"])):
+            ask = run(sam, p)
+            assert ask.status == 403 and ask.json() == {"error": guest_api.NOT_A_GUESTS}, p
+    finally:
+        (remote.SHARING, remote.current_marks, speak._mp3, jobs.ORIGIN.h, jobs.RUNNING.job, remote.touch, server.voices_json, speak.voices, speak.plan,
+         speakeasy_api._estimate, pipeline.song_key) = real
+        core_voices.listed_voices, service.speaking_pitch, service.cadence_pack, service.print_vote = real_engine
+    assert remote.SHARING is False
+    return "a guest's lists, a song and its key, files, voices and SpeakEasy's reads: their own, by their keys"
+
+
+@check("sharing, a guest's share of the connection (core/remotelink.py vouch, spent, _full, room): a guest has two places and their oldest page ends for a "
+       "newer one, guests together six of the eight, and the owner is let in while a guest holds a place; what the relay takes from the PC's day because of a "
+       "guest is counted (a message out, a message in, a page let in, a page dropped), and at a guest's share or all guests' their pages end and nothing more "
+       "is answered, watched or let in, said with how long until it starts again; a guest's bytes waiting for the "
+       "connection have their own share and never hold the owner's answer back")
+def u_remote_shares():
+    import threading
+    from types import SimpleNamespace
+    from undercover.core import relaywire, remote
+    from undercover.core import remotelink as L
+    OWNER, ROBIN, DANA, SAM, LEE = "11111111-2222-3333-4444-555555555555", "robin-sub", "dana-sub", "sam-sub", "lee-sub"
+    if time.time() % 86400 > 86400 - 15:   # (the counts are by the relay's day: not across its turn)
+        time.sleep(16)
+    served = []
+    link = L.Link(lambda req: served.append(req.path))
+    real_valid = remote.still_valid
+    n = [0]
+
+    def sess(sub, state="open"):
+        n[0] += 1
+        s = L.Session(link, n[0], None)
+        s.device = {"id": f"d{n[0]}", "sub": sub, "owner": sub == OWNER, "name": "a page", "label": "someone", "full": sub == OWNER, "groups": []}
+        s.key, s.transport = b"k" * 32, SimpleNamespace(seal=lambda b: b)
+        if state == "open":
+            s.state = "open"
+        link._sessions[s.n] = s
+        return s
+
+    def come(sub):   # as Session._open does: the answer, and the session listed as open when it is let in
+        s = sess(sub, state="proving")
+        why = link.vouch(s)
+        if why:
+            s.close(error=why)
+        else:
+            s.state = "open"
+        return s, why
+
+    def told(s):   # what the session was told as it ended
+        return [json.loads(i[2][L.HEAD:])["error"] for i in link._queue if i[0] == "data" and i[1] == s.n and i[2][0] == L.ERROR]
+    notes = lambda: [json.loads(i[1]) for i in link._queue if i[0] == "note"]
+    is_open = lambda: sorted(s.n for s in link._sessions.values() if s.state == "open")
+
+    def fresh():
+        for s in list(link._sessions.values()):
+            s.state = "closed"
+        link._sessions.clear()
+        link._queue.clear()
+        link._waiting, link._queued, link._day = 0, 0, ("", {})
+        link._waiting_g.clear()
+        link._ended.clear()
+    try:
+        assert sess(OWNER).guest is None and sess(ROBIN).guest == ROBIN and L.Session(link, 99, None).guest is None
+        assert (L.GUEST_SESSIONS, L.GUESTS_SESSIONS, L.SESSIONS) == (2, 6, 8) and L.GUESTS_DAY * 2 <= 8000 and L.GUEST_DAY < L.GUESTS_DAY and L.GUEST_QUEUE <= L.GUESTS_QUEUE < L.OUT_QUEUE
+        # places. The owner alone: eight, and a ninth is told the PC is full (as before)
+        fresh()
+        mine = [come(OWNER) for _ in range(8)]
+        assert all(why == "" for _, why in mine) and len(is_open()) == 8
+        ninth, why = come(OWNER)
+        assert why == L.FULL and ninth.state == "closed" and len(is_open()) == 8 and told(ninth) == [L.FULL]
+        # a guest: two pages; a third ends their oldest, and says why
+        fresh()
+        r1, r2 = come(ROBIN)[0], come(ROBIN)[0]
+        d1 = come(DANA)[0]
+        r3, why = come(ROBIN)
+        assert why == "" and r1.state == "closed" and told(r1) == [L.ELSEWHERE] and is_open() == [r2.n, d1.n, r3.n], (why, is_open())
+        assert [x for x in notes() if x["s"] in (r1.n, r3.n)][-2:] == [{"t": "drop", "s": r1.n}, {"t": "auth", "s": r3.n, "left": L.SLICE}], notes()
+        # what the vouch tells the relay a guest's page may send: a slice, or what is left of their share or of all guests' when
+        # that is less, after this page's own cost; the owner's vouch has no such word (no limit); never below nothing
+        o1 = come(OWNER)[0]
+        assert [x for x in notes() if x["s"] == o1.n] == [{"t": "auth", "s": o1.n}] and [x for x in notes() if x["s"] == d1.n] == [{"t": "auth", "s": d1.n, "left": L.SLICE}], notes()
+        today_ = time.strftime("%Y-%m-%d", time.gmtime())
+        link._day = (today_, {ROBIN: 100, DANA: 900, "someone else": L.GUESTS_DAY - 1050})
+        assert link.left(ROBIN) == 50 and link.left(DANA) == 50 and link.left(SAM) == 50 and link.left(LEE) == 50
+        s1 = come(SAM)[0]
+        assert [x for x in notes() if x["s"] == s1.n] == [{"t": "auth", "s": s1.n, "left": 50 - L.LET_IN}], notes()
+        link._day = (today_, {ROBIN: L.GUEST_DAY + 500})
+        assert link.left(ROBIN) == 0 and link.left(DANA) == L.GUEST_DAY
+        link._day = ("2000-01-01", {ROBIN: L.GUEST_DAY + 500})
+        assert link.left(ROBIN) == L.GUEST_DAY
+        # the slice is raised as the page uses it: a new total, a slice beyond what has arrived, when half of it is left; never
+        # beyond what is left of the share, never for the owner, and the note is counted for the guest
+        for s_ in (o1, s1):
+            s_.close(tell=False)
+        link._day = ("", {})
+        p1, o2 = come(LEE)[0], come(OWNER)[0]   # (a guest with no other page here; the pages from above stay as they are)
+        p1.feed = o2.feed = lambda m: None
+        one = lambda s: relaywire.with_session(s.n, relaywire.batches([b"x"])[0])
+        lefts = lambda s: [x["left"] for x in notes() if x["s"] == s.n and x["t"] == "left"]
+        assert (p1.allowed, p1.arrived, o2.allowed) == (L.SLICE, 0, None) and L.SLICE * L.GUEST_SESSIONS < L.GUEST_DAY
+        for _ in range(L.SLICE // 2 - 1):
+            link._relay_data(one(p1))
+        assert lefts(p1) == [] and p1.arrived == L.SLICE // 2 - 1
+        link._relay_data(one(p1))
+        assert lefts(p1) == [L.SLICE // 2 + L.SLICE] and p1.allowed == L.SLICE // 2 + L.SLICE and link._day[1] == {LEE: L.LET_IN + L.SLICE // 2 + 1}, (lefts(p1), link._day)
+        for _ in range(L.SLICE):
+            link._relay_data(one(p1))
+        half = L.SLICE // 2   # (told again each time half a slice is left: every note is a slice beyond what had arrived then)
+        assert lefts(p1) == [half + L.SLICE, 2 * half + L.SLICE, 3 * half + L.SLICE] and p1.arrived == 3 * half and p1.allowed - p1.arrived == L.SLICE, lefts(p1)
+        for _ in range(3 * L.SLICE):
+            link._relay_data(one(o2))
+        assert lefts(o2) == [] and o2.allowed is None and o2.state == "open" and set(link._day[1]) == {LEE}
+        link._day = (today_, {LEE: L.GUEST_DAY - 50})
+        p1.allowed = p1.arrived + 10
+        link._relay_data(one(p1))   # (counted: 49 left; the note is one of them)
+        assert lefts(p1)[-1] == p1.arrived + 48 and p1.allowed == p1.arrived + 48 and link._day[1][LEE] == L.GUEST_DAY - 48, (lefts(p1)[-1], p1.arrived, link._day)
+        link._day = (today_, {LEE: L.GUEST_DAY - 2})
+        p1.allowed, told_so_far = p1.arrived + 1, len(lefts(p1))
+        link._relay_data(one(p1))
+        assert len(lefts(p1)) == told_so_far and p1.allowed == p1.arrived and p1.state == "open", "a page was told more than the guest has left"
+        for s_ in (p1, o2):
+            s_.close(tell=False)
+        link._day = ("", {})
+        # guests together: six. A seventh page of a guest's is told the PC is full, with two places still free for the owner
+        d2, s1, s2 = come(DANA)[0], come(SAM)[0], come(SAM)[0]
+        assert len(is_open()) == 6
+        lee, why = come(LEE)
+        assert why == L.FULL and lee.state == "closed" and len(is_open()) == 6
+        o1, o2 = come(OWNER), come(OWNER)
+        assert o1[1] == o2[1] == "" and len(is_open()) == 8
+        # the owner is always let in while a guest holds a place: the guest's page open longest ends
+        o3, why = come(OWNER)
+        assert why == "" and o3.state == "open" and r2.state == "closed" and told(r2) == [L.FULL] and r2.n not in is_open() and len(is_open()) == 8, (why, is_open())
+        for _ in range(5):
+            assert come(OWNER)[1] == ""
+        assert [s.guest for s in link._sessions.values() if s.state == "open"] == [None] * 8 and come(OWNER)[1] == L.FULL
+        # the relay's day: counted where a message is sent, for a guest only
+        fresh()
+        robin, dana, own = come(ROBIN)[0], come(DANA)[0], come(OWNER)[0]
+        link._queue.clear()
+        assert link._day[1] == {ROBIN: L.LET_IN, DANA: L.LET_IN} and robin.vouched and own.vouched, link._day   # (a page let in: what the relay takes for it)
+        cfg = (ROOT / "remote" / "worker" / "config.js").read_text(encoding="utf-8")
+        num = lambda name: int(re.search(rf"export const {name} = (\d+);", cfg).group(1))
+        assert "export const CLIENT_COST = 2 + PRE_MSGS + PRE_PC_MSGS;" in cfg and L.LET_IN == 2 + num("PRE_MSGS") + num("PRE_PC_MSGS"), "the relay takes another number for a page let in"
+        link._day = ("", {})
+
+        class Ws:
+            closed = False
+
+            def __init__(self):
+                self.sent = []
+
+            def send(self, b):
+                self.sent.append(b)
+        ws = Ws()
+        link._ws = ws
+        sender = threading.Thread(target=link._sender, args=(ws,), daemon=True)
+        sender.start()
+        try:
+            for i in range(3):
+                robin.send(L.BODY, 1, b"x" * 100)
+                wait_for(lambda: len(ws.sent) == i + 1, 5, 0.01, "a guest's frame going out")
+            assert link._day[1] == {ROBIN: 3} and link._day[0] == time.strftime("%Y-%m-%d", time.gmtime()), link._day
+            own.send(L.BODY, 1, b"y" * 100)
+            wait_for(lambda: len(ws.sent) == 4, 5, 0.01, "the owner's frame going out")
+            dana.send(L.BODY, 1, b"z" * 100)
+            wait_for(lambda: len(ws.sent) == 5, 5, 0.01, "another guest's frame going out")
+            assert link._day[1] == {ROBIN: 3, DANA: 1}, link._day
+            wait_for(lambda: link._waiting == 0, 5, 0.01, "the waiting count going back to nothing")
+            assert link._waiting_g == {}, link._waiting_g
+        finally:
+            link._ws = None
+            with link._cv:
+                link._cv.notify_all()
+            sender.join(5)
+        # at a guest's share nothing more is answered, watched or let in; another guest and the owner go on
+        said = re.compile(re.escape(L.DAY_SPENT) + r" It starts again in (under an hour|about \d+ hours?)\.")   # (how long, not "tomorrow": the relay's day is UTC)
+        spent_told = lambda s: len(told(s)) >= 1 and all(said.fullmatch(t) for t in told(s))
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        link._day = (today, {ROBIN: L.GUEST_DAY - 20})
+        assert not link.spent(ROBIN) and not link.spent(DANA) and not link.spent(None)
+        remote.still_valid = lambda dev_id, key=None: {"id": dev_id, "name": "a page", "sub": "x", "label": "someone", "owner": False, "full": False, "groups": [], "pid": None}
+        req = json.dumps({"m": "GET", "p": "/api/status"}).encode()
+        robin._request(1, req)
+        wait_for(lambda: served == ["/api/status"], 5, 0.01, "a guest inside their share being answered")
+        long_answer, other = L.Stream(robin, 7, 0), come(ROBIN)[0]   # an answer of Robin's on its way, and their other page (let in: LET_IN more)
+        link.room(long_answer)
+        assert link._day[1] == {ROBIN: L.GUEST_DAY - 20 + L.LET_IN}
+        # what arrives from a let-in page is taken from the PC's day too, whatever is in it: one a relay message. A page that only
+        # sends (frames that ask for nothing) is ended at the share, with no request made
+        fed = []
+        robin.feed = other.feed = own.feed = fed.append
+        nothing = lambda s: relaywire.with_session(s.n, relaywire.batches([b"a frame that asks for nothing"] * 3)[0])
+        link._queue.clear()
+        for _ in range(11):
+            link._relay_data(nothing(robin))
+        assert len(fed) == 33 and link._day[1] == {ROBIN: L.GUEST_DAY - 1} and robin.state == other.state == "open", link._day
+        for _ in range(50):
+            link._relay_data(nothing(own))
+        assert len(fed) == 33 + 150 and link._day[1] == {ROBIN: L.GUEST_DAY - 1} and own.state == "open", "the owner's page was counted"
+        link._relay_data(nothing(robin))
+        assert robin.state == other.state == "closed" and spent_told(robin) and spent_told(other), (robin.state, other.state, told(robin), told(other))
+        assert link.spent(ROBIN) and not link.spent(DANA) and len(fed) == 33 + 150 and dana.state == own.state == "open"
+        was = link._day[1][ROBIN]
+        link._relay_data(nothing(robin))   # its page is gone here, and the relay doesn't know yet: nothing is fed, and it is still counted
+        assert len(fed) == 33 + 150 and link._day[1][ROBIN] == was + 1 and link._ended.get(robin.n) == ROBIN and link._ended.get(other.n) == ROBIN, link._ended
+        # and each place that sends for a guest asks for itself: an answer on its way, a request, a new page
+        try:
+            link.room(L.Stream(other, 8, 0))
+            assert False, "a guest's answer went on past their share of the day"
+        except L.Gone:
+            pass
+        robin._request(2, req)
+        assert served == ["/api/status"], served
+        was = dict(link._day[1])
+        back, why = come(ROBIN)
+        assert said.fullmatch(why) and back.state == "closed" and link._day[1] == was, "a page that wasn't let in was counted"
+        watcher = come(DANA)[0]
+        link._day = (today, {DANA: L.GUEST_DAY})
+        link._queue.clear()
+        link._tell(watcher, {"on": True, "said": {}, "sent": {}})
+        assert watcher.state == "closed" and spent_told(watcher) and served == ["/api/status"]
+        own._request(1, req)
+        wait_for(lambda: len(served) == 2, 5, 0.01, "the owner being answered whatever guests have used")
+        # all guests together, and the day turning
+        link._day = (today, {ROBIN: 990, DANA: 990, SAM: 990, "someone removed": L.GUESTS_DAY - 3 * 990})
+        assert link.spent(LEE) and link.spent(SAM) and not link.spent(None) and said.fullmatch(come(LEE)[1]) and come(OWNER)[1] == ""
+        link._day = ("2000-01-01", {ROBIN: 10 ** 6})
+        assert not link.spent(ROBIN)
+        link._charge(ROBIN)
+        assert link._day == (today, {ROBIN: 1})
+        # coming in again and again: each page let in is LET_IN and each one that gives way one more, so it ends at the share
+        fresh()
+        let_in = 0
+        while True:
+            page, why = come(ROBIN)
+            if why:
+                break
+            let_in += 1
+            assert let_in <= L.GUEST_DAY, "a guest came in without end"
+        assert said.fullmatch(why) and 2 < let_in < L.GUEST_DAY // L.LET_IN and link._day[1] == {ROBIN: L.LET_IN * let_in + (let_in - 2)}, (let_in, link._day)
+        assert L.GUEST_DAY - L.LET_IN <= link._day[1][ROBIN] < L.GUEST_DAY and come(DANA)[1] == "" and come(OWNER)[1] == ""
+        # a page the PC ends is forgotten here at once, and the relay goes on passing what it sends until our note arrives:
+        # that is counted too, so ending one's own page with a frame that can't be read and sending a burst behind it buys nothing
+        fresh()
+        page, mine = come(ROBIN)[0], come(OWNER)[0]
+        page.transport = mine.transport = None   # (nothing sealed can be opened: the frame ends the page, as any fault in one does)
+        link._relay_data(nothing(page))
+        assert page.state == "closed" and page.n not in link._sessions and link._day[1] == {ROBIN: L.LET_IN + 2} and link._ended == {page.n: ROBIN}, (link._day, link._ended)
+        for _ in range(500):
+            link._relay_data(nothing(page))
+        assert link._day[1] == {ROBIN: L.LET_IN + 502}, link._day
+        again = come(ROBIN)[0]
+        for _ in range(L.GUEST_DAY):
+            link._relay_data(nothing(page))
+        assert again.state == "closed" and spent_told(again) and said.fullmatch(come(ROBIN)[1]), "what a page sent after it was ended here wasn't the guest's to pay"
+        link._relay_data(nothing(mine))   # the owner's page ended the same way: not remembered, never counted
+        link._relay_data(nothing(mine))
+        assert mine.state == "closed" and mine.n not in link._ended and set(link._day[1]) == {ROBIN}
+        # remembered until the relay has done with the number or gives it out anew; a page the relay closed is not; the newest stay
+        link._relay_note(json.dumps({"t": "close", "s": page.n}), None, b"")
+        assert page.n not in link._ended
+        link._day = ("", {})
+        a, b_, c = come(DANA)[0], come(DANA)[0], come(SAM)[0]
+        a.close(tell=False)   # (as when the relay said so: it sends nothing more for it)
+        b_.close()
+        assert list(link._ended) == [again.n, b_.n], link._ended
+        from undercover.core import noise
+        link._relay_note(json.dumps({"t": "open", "s": b_.n}), noise.private_key(), b"a prologue")
+        assert b_.n not in link._ended and link._sessions[b_.n].state == "handshake" and not link._sessions[b_.n].vouched
+        kept, L.ENDED_KEPT = L.ENDED_KEPT, 3
+        try:
+            gone = []
+            for _ in range(5):
+                gone.append(come(SAM)[0])
+                gone[-1].close()
+            assert list(link._ended) == [s.n for s in gone[-3:]], (list(link._ended), [s.n for s in gone])
+        finally:
+            L.ENDED_KEPT = kept
+        assert L.ENDED_KEPT == 256
+        fresh()
+        full = [come(sub)[1] for sub in (ROBIN, ROBIN, DANA, DANA, SAM, SAM)]
+        was = dict(link._day[1])
+        assert full == [""] * 6 and come(LEE)[1] == L.FULL and link._day[1] == was and LEE not in was   # (told the PC is full: never let in, never counted)
+        # the queue: a guest's bytes have their own share, and never hold the owner's answer back
+        fresh()
+        robin, dana, own = come(ROBIN)[0], come(DANA)[0], come(OWNER)[0]
+        robin.send(L.BODY, 1, b"x" * 1000)
+        own.send(L.BODY, 1, b"y" * 500)
+        assert link._waiting_g == {ROBIN: 1000 + L.HEAD} and link._waiting == 1500 + 2 * L.HEAD and not link.full() and not link.full(ROBIN)
+        with link._cv:
+            link._waiting_g[ROBIN] += L.GUEST_QUEUE
+            link._waiting += L.GUEST_QUEUE
+        assert link.full(ROBIN) and not link.full(DANA) and not link.full(), "one guest's waiting bytes held another's, or the owner's"
+        with link._cv:
+            link._waiting_g[DANA] = L.GUESTS_QUEUE - L.GUEST_QUEUE
+            link._waiting += L.GUESTS_QUEUE - L.GUEST_QUEUE
+        assert link.full(DANA) and link.full(SAM) and not link.full(), "all guests' share is full and a guest's body didn't wait, or the owner's did"
+        with link._cv:   # (as much as the whole cap waiting, all of it guests': the owner's body still goes)
+            link._waiting_g[DANA] += L.OUT_QUEUE
+            link._waiting += L.OUT_QUEUE
+        assert link._waiting > L.OUT_QUEUE and not link.full() and link.full(ROBIN)
+        went = []
+        link.room(L.Stream(own, 3, 0))
+        waiter = threading.Thread(target=lambda: (link.room(L.Stream(robin, 3, 0)), went.append(1)), daemon=True)
+        waiter.start()
+        time.sleep(0.2)
+        assert not went, "a guest's body didn't wait for its share"
+        with link._cv:
+            link._waiting -= sum(link._waiting_g.values())
+            link._waiting_g.clear()
+            link._cv.notify_all()
+        waiter.join(5)
+        assert went == [1]
+        with link._cv:   # the owner's own bytes past the cap: the owner's body waits, as before
+            link._waiting += L.OUT_QUEUE + 1
+        assert link.full() and link.full(ROBIN)
+    finally:
+        remote.still_valid = real_valid
+        fresh()
+    return "places (2 a guest, 6 for guests, the owner always in), the day's count and its end, the queue's shares"
+
+
+@check("sharing, a guest's status and jobs (app/guest_api.py): the status has exactly its own keys and none of the owner's (the restart banner, the "
+       "Storage move, a training's project, the game question, the tour, Low profile, the app folder); the count ahead is a number; a guest's jobs "
+       "are their own only, with no log, engine settings or graphics numbers; a job by its id is found only if it is theirs; FrontMan's Recent and "
+       "SpeakEasy's list for a guest are their own things and their own tray, and a cover or a speech by its id is found only if it is theirs; a song "
+       "only if they hold it, under their own name for it and with nobody else's; the Library's lists and header count their things and say nothing "
+       "of the PC; the covers page starts from the shipped values; a live event carries no log, settings or result")
+def u_guest_views():
+    with isolated_data():   # (it finishes jobs: a finished job writes its time record under cache_dir)
+        return _guest_views()
+
+
+def _guest_views():
+    from types import SimpleNamespace
+    from undercover.app import guest_api
+    from undercover.core import jobs, worklist
+    from undercover.core.guest import visible as guest_visible
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    real = (jobs.JOBS, worklist.held, jobs.STATUS.get("models"), getattr(jobs.ORIGIN, "h", None))
+    jobs.JOBS, held = jobs._Jobs(), [False]
+    worklist.held = lambda: held[0]
+
+    def job(who, kind="cover", title=None, at=None):
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "A guest", "name": "Phone", "owner": False, "pid": who}) if who else None
+        try:
+            j = jobs.Job(kind, title=title)
+        finally:
+            jobs.ORIGIN.h = None
+        if at is not None:
+            j.created = at
+        jobs.JOBS[j.id] = j
+        return j
+    try:
+        who = {"label": "Robin", "name": "Robin's phone", "owner": False, "full": False, "pid": ROBIN, "sub": "secret-account", "epk": "key"}
+        jobs.STATUS["models"] = "ready"
+        st = guest_api.status(ROBIN, who, "b1")
+        assert tuple(st) == guest_api.STATUS_KEYS and set(st) == {"build", "client", "guest", "device", "afar", "models", "paused", "ahead", "job"}, list(st)
+        assert st == {"build": "b1", "client": "remote", "guest": True, "device": "Robin's phone", "models": "ready", "paused": False, "ahead": 0, "job": None,
+                      "afar": {"person": "Robin", "device": "Robin's phone", "owner": False, "full": False}}, st
+        for word, said in (("loading", "loading"), ("starting", "starting"), (None, "starting"), ("error: The graphics card isn't available. Check C:\\Users\\someone", "error"), ("odd", "error")):
+            jobs.STATUS["models"] = word
+            assert guest_api.status(ROBIN, who, "b1")["models"] == said, word
+        held[0] = True
+        assert guest_api.status(ROBIN, who, "b1")["paused"] is True
+        held[0] = False
+        # the count ahead: other people's unfinished jobs, in front of their first waiting one
+        o1 = job(None, title="The owner's song · a voice", at=100.0)
+        d1 = job(DANA, title="Dana's", at=110.0)
+        assert guest_api.status(ROBIN, who, "b")["ahead"] == 2 and guest_api.status(ROBIN, who, "b")["job"] is None   # (nothing of theirs waits: what a new job would find)
+        r1 = job(ROBIN, title="Robin's first", at=120.0)
+        o2 = job(None, at=130.0)
+        r2 = job(ROBIN, title="Robin's second", at=140.0)
+        assert guest_api.status(ROBIN, who, "b")["ahead"] == 2 and guest_api.status(DANA, who, "b")["ahead"] == 1
+        r1.state = "running"
+        st = guest_api.status(ROBIN, who, "b")
+        assert st["job"] == r1.id and st["ahead"] == 3, st   # (their second waits behind the owner's later one too)
+        assert guest_api.status(DANA, who, "b")["job"] is None
+        o1.finish("done")
+        d1.finish("error", message="it broke")
+        assert guest_api.status(ROBIN, who, "b")["ahead"] == 1
+        assert isinstance(guest_api.status("not a mark", who, "b")["ahead"], int) and guest_api.status("not a mark", who, "b")["job"] is None
+        text = json.dumps(guest_api.status(ROBIN, who, "b"))
+        assert "owner's song" not in text and "Dana" not in text and "secret-account" not in text and o2.id not in text
+        # their jobs: their own, newest first, a finished one for an hour; each a list of keys, never the log
+        r1._log_add("D:\\Somewhere\\private\\path.flac", keep=True)
+        r1.push(stage="convert", message="Singing", frac=0.5)
+        assert "private" in json.dumps(r1.log_lines())
+        r1.engine = {"f0": "rmvpe", "secret": "setting"}
+        r1.gpu_peak_gb = 7.5
+        r1.target = {"kind": "voice", "name": "a-voice"}
+        mine = guest_api.job_list(ROBIN)
+        assert [j["id"] for j in mine] == [r2.id, r1.id], mine
+        assert all(set(j) <= set(guest_api.JOB_KEYS) for j in mine) and mine[1]["state"] == "running" and mine[1]["progress"] == 0.5 and mine[1]["message"] == "Singing"
+        owners = r1.snapshot(log=True)
+        assert {"engine", "gpu_peak_gb", "target", "project"} <= set(owners) and not {"engine", "log", "gpu_peak_gb", "gpu_alloc_gb", "gpu_start_gb", "gpu_now_gb", "target", "project", "plan"} & set(mine[1])
+        assert "private" not in json.dumps(mine) and "secret" not in json.dumps(mine)
+        assert [j["id"] for j in guest_api.job_list(DANA)] == [d1.id] and guest_api.job_list(DANA)[0]["state"] == "error"
+        d1.ended = time.time() - guest_api.SEEN_S - 5
+        assert guest_api.job_list(DANA) == [] and guest_api.job_list(None) == [] and guest_api.job_list("pc") == [] and guest_api.job_list(ROBIN.upper()) == []
+        # a job by its id: theirs, or not there, the owner's and another guest's and a made-up one alike
+        assert guest_api.job(ROBIN, r1.id) is r1 and guest_api.job(DANA, d1.id) is d1
+        said = set()
+        for mark, jid in ((ROBIN, o2.id), (ROBIN, d1.id), (ROBIN, "nosuchjob"), (ROBIN, None), (ROBIN, ["x"]), (DANA, r1.id), (None, r1.id), ("pc", o2.id), (ROBIN.upper(), r1.id)):
+            try:
+                guest_api.job(mark, jid)
+                raise AssertionError(f"found: {mark!r} {jid!r}")
+            except LookupError as e:
+                said.add(str(e))
+        assert said == {"Not found"}, said
+        # their lists: FrontMan's Recent and SpeakEasy's, their own things and their own tray; the owner's lists unchanged
+        from undercover.core import remote, tray
+        from undercover.frontman import history as H, pipeline
+        from undercover.speakeasy import speak
+        marks, mp3 = remote.current_marks, speak._mp3
+        remote.current_marks, speak._mp3 = (lambda: {ROBIN, DANA}), (lambda wav: None)
+
+        def made_by(who, make):
+            jobs.ORIGIN.h = None
+            jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+            try:
+                return make()
+            finally:
+                jobs.RUNNING.job = None
+        try:
+            with isolated_data():
+                n = [0]
+
+                def cover(who, tag):
+                    n[0] += 1
+                    return made_by(who, lambda: H.record(_fake_cover(n[0], tag)))
+                own = [cover(None, "o") for _ in range(2)]
+                robins = [cover(ROBIN, "r")]
+                H.set_kept(robins[0]["id"], True)   # (kept: it leaves the tray at their 16th and stays; their 17th sends the next to the trash)
+                robins += [cover(ROBIN, "r") for _ in range(tray.TRAY_SIZE + 1)]
+                danas = [cover(DANA, "d")]
+                everyone = pipeline.history_items()
+                r_list = pipeline.history_items_for(ROBIN)
+                theirs_now = [i["id"] for i in guest_visible(H.finished(), ROBIN)]
+                assert [x["id"] for x in r_list] == list(reversed(theirs_now))[:tray.TRAY_SIZE] and len(r_list) == tray.TRAY_SIZE, len(r_list)
+                assert robins[0]["id"] not in {x["id"] for x in r_list} and robins[0]["id"] in theirs_now   # (kept: theirs, out of the tray)
+                assert [x["id"] for x in pipeline.history_items_for(DANA)] == [danas[0]["id"]]
+                assert {x["id"] for x in everyone} >= {own[0]["id"], own[1]["id"], danas[0]["id"]} and len(everyone) == 2 + tray.TRAY_SIZE + 1   # the owner's Recent: everyone's trays
+                assert all(set(a) == set(b) for a, b in zip(r_list, everyone)) and all(str(x["output"]).startswith("/files/") for x in r_list)
+                for no_mark in (None, "", "pc", ROBIN.upper(), ROBIN + "0", [ROBIN], True):
+                    assert pipeline.history_items_for(no_mark) == [] and speak.list_speech_for(no_mark) == [], no_mark
+                assert pipeline.cover_for(ROBIN, robins[0]["id"])["id"] == robins[0]["id"] and pipeline.cover_for(DANA, danas[0]["id"])["by"] == DANA
+                said = set()
+                for mark, cid in ((ROBIN, own[0]["id"]), (ROBIN, danas[0]["id"]), (ROBIN, "0" * 10), (ROBIN, None), (DANA, robins[1]["id"]), (None, own[0]["id"]), ("pc", own[0]["id"])):
+                    try:
+                        pipeline.cover_for(mark, cid)
+                        raise AssertionError(f"found: {mark!r} {cid!r}")
+                    except LookupError as e:
+                        said.add(str(e))
+                assert said == {"That cover isn't there any more."}, said
+                o_clip = made_by(None, lambda: _fake_speech(1, speak, "o"))
+                r_clips = [made_by(ROBIN, lambda i=i: _fake_speech(i, speak, "r")) for i in range(2, 5)]
+                d_clip = made_by(DANA, lambda: _fake_speech(9, speak, "d"))
+                assert {x["id"] for x in speak.list_speech_for(ROBIN)} == {c["id"] for c in r_clips} == {x["id"] for x in speak.list_speech_for(ROBIN, everything=False)}
+                assert [x["id"] for x in speak.list_speech_for(DANA)] == [d_clip["id"]] and len(speak.list_speech()) == 5
+                assert all(set(x) == set(speak.list_speech()[0]) and x["recent"] is True and x["url"].startswith("/files/") for x in speak.list_speech_for(ROBIN))
+                assert speak.speech_for(ROBIN, r_clips[0]["id"])["id"] == r_clips[0]["id"]
+                said = set()
+                for mark, sid in ((ROBIN, o_clip["id"]), (ROBIN, d_clip["id"]), (ROBIN, "0" * 10), (ROBIN, None), (DANA, r_clips[0]["id"]), (None, o_clip["id"])):
+                    try:
+                        speak.speech_for(mark, sid)
+                        raise AssertionError(f"found: {mark!r} {sid!r}")
+                    except LookupError as e:
+                        said.add(str(e))
+                assert said == {"That speech isn't there any more."}, said
+                # songs: the ones they hold, under their own name, with nobody else's; by id only if they hold it
+                import numpy as np
+                import soundfile as sf
+                from undercover.core.config import CONFIG, path
+                from undercover.frontman import songs
+                from undercover.safehouse import library
+                path("uploads_dir").mkdir(parents=True, exist_ok=True)
+
+                def bring(freq, who, name):
+                    tmp = path("cache_dir") / "drop.flac"
+                    sf.write(str(tmp), (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100)
+                    jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+                    try:
+                        return songs.register_song(tmp, name)
+                    finally:
+                        jobs.ORIGIN.h = None
+                o_song = bring(0.05, None, "The owner's private name.flac")
+                r_song = bring(0.06, ROBIN, "Robin's tune.flac")
+                d_song = bring(0.07, DANA, "Dana's tune.flac")
+                assert bring(0.05, ROBIN, "Mr. Blue Sky.mp3")["id"] == o_song["id"]   # the owner's song, brought by Robin too, under Robin's name
+                assert bring(0.05, DANA, "what Dana calls it.flac")["id"] == o_song["id"]
+                on_disk = songs.song_meta(o_song["id"])
+                assert set(on_disk["holders"]) == {"pc", ROBIN, DANA} and on_disk["names"][DANA].startswith("what Dana")
+                assert {m["id"] for m in songs.held(ROBIN)} == {o_song["id"], r_song["id"]} and {m["id"] for m in songs.held(DANA)} == {o_song["id"], d_song["id"]}
+                assert songs.held(None) == [] and songs.held("pc") == [] and songs.held(ROBIN.upper()) == []
+                shared = songs.song_for(ROBIN, o_song["id"])
+                assert set(shared) <= set(songs.SONG_KEYS) and shared["name"] == "Mr. Blue Sky.mp3" and shared["title"] == "Mr. Blue Sky", shared
+                assert "holders" not in shared and "names" not in shared and "private" not in json.dumps(shared) and "Dana" not in json.dumps(shared) and DANA not in json.dumps(shared)
+                assert songs.song_for(ROBIN, r_song["id"])["title"] == "Robin's tune" and songs.song_for(ROBIN, r_song["id"]) == songs.for_guest(songs.song_meta(r_song["id"]), ROBIN)
+                # where a song was fetched from is its fetcher's: a guest's only while nobody else holds the song
+                fetched = {**on_disk, "source_url": "https://example.invalid/watch?v=OWNERS", "youtube_id": "OWNERS"}
+                assert not {"source_url", "youtube_id"} & set(songs.for_guest(fetched, ROBIN)) and not {"source_url", "youtube_id"} & set(songs.for_guest(fetched, None))
+                sole = {**songs.song_meta(r_song["id"]), "source_url": "https://example.invalid/watch?v=ROBINS", "youtube_id": "ROBINS"}
+                assert songs.for_guest(sole, ROBIN)["youtube_id"] == "ROBINS" and "youtube_id" not in songs.for_guest(sole, DANA)
+                # the same song to work with: the description on disk under the guest's own name and title, without the holders and the others' names
+                use = songs.song_to_use(ROBIN, o_song["id"])
+                assert use["title"] == "Mr. Blue Sky" and use["name"] == "Mr. Blue Sky.mp3" and use["file"] == on_disk["file"] and use["duration"] == on_disk["duration"]
+                assert "holders" not in use and "names" not in use and "private" not in json.dumps(use) and "Dana" not in json.dumps(use)
+                assert songs.song_to_use(DANA, o_song["id"])["title"] == "what Dana calls it" and songs.song_to_use(DANA, d_song["id"])["title"] == "Dana's tune"
+                for mark, sid in ((ROBIN, d_song["id"]), (None, o_song["id"]), (ROBIN, "0" * 16)):
+                    try:
+                        songs.song_to_use(mark, sid)
+                        raise AssertionError(f"found to use: {mark!r} {sid!r}")
+                    except LookupError:
+                        pass
+                assert songs.for_guest({**on_disk, "names": {ROBIN: "A title. With a dot"}}, ROBIN)["title"] == "A title. With a dot"   # (a fetched song's name is its title)
+                # no name of their own on record for a song others hold too: plainly "Song", never another's name for it
+                for who in ("pc", None, ROBIN.upper(), "ef" * 8):
+                    assert songs.for_guest(on_disk, who)["name"] == songs.for_guest(on_disk, who)["title"] == "Song" and songs.for_guest(on_disk, who).keys() == shared.keys(), who
+                assert songs.for_guest({**on_disk, "names": {DANA: "what Dana calls it.flac"}}, ROBIN)["title"] == "Song"
+                assert songs.for_guest({**on_disk, "names": "damaged"}, ROBIN)["name"] == "Song" and "private" not in json.dumps(songs.for_guest({**on_disk, "names": None}, ROBIN))
+                alone = songs.song_meta(d_song["id"])   # (held by Dana alone: the name on it is Dana's own)
+                assert songs.holders(alone) == {DANA} and songs.for_guest(alone, DANA)["title"] == "Dana's tune" and songs.for_guest(alone, ROBIN)["title"] == "Song"
+                said = set()
+                for mark, sid in ((ROBIN, d_song["id"]), (DANA, r_song["id"]), (ROBIN, "0" * 16), (ROBIN, None), (ROBIN, "../" + o_song["id"]), (None, o_song["id"]), ("pc", o_song["id"])):
+                    try:
+                        songs.song_for(mark, sid)
+                        raise AssertionError(f"found: {mark!r} {sid!r}")
+                    except LookupError as e:
+                        said.add(str(e))
+                assert len(said) == 1, said
+                # the Library for a guest: their covers, speech and songs; the header counts theirs and says nothing of the PC
+                r_cover = made_by(ROBIN, lambda: H.record({**_fake_cover(90, "r"), "song": str(path("uploads_dir") / o_song["file"])}))
+                o_cover = made_by(None, lambda: H.record({**_fake_cover(91, "o"), "song": str(path("uploads_dir") / o_song["file"]), "title": "The owner's cover of it"}))
+                d_cover = made_by(DANA, lambda: H.record({**_fake_cover(92, "d"), "song": str(path("uploads_dir") / r_song["file"])}))   # (a cover of a song Dana doesn't hold)
+                lc = guest_api.library_covers(ROBIN)
+                assert {x["id"] for x in lc} == {i["id"] for i in guest_visible(H.finished(), ROBIN)}
+                # each row is a list of its own keys: a key the owner's row gains tomorrow is not a guest's until it is added to the list
+                assert all(set(x) == set(guest_api.COVER_KEYS) for x in lc) and set(guest_api.COVER_KEYS) <= set(library.covers()[0])
+                rc = guest_api.recent_covers(ROBIN)
+                assert [x["id"] for x in rc] == [x["id"] for x in pipeline.history_items_for(ROBIN)] and all(set(x) == set(guest_api.RECENT_KEYS) for x in rc) and set(guest_api.RECENT_KEYS) <= set(everyone[0])
+                rs = guest_api.recent_speech(ROBIN)
+                assert {x["id"] for x in rs} == {c["id"] for c in r_clips} and all(set(x) == set(guest_api.SPEECH_KEYS) for x in rs + guest_api.library_speech(ROBIN)) and set(guest_api.SPEECH_KEYS) <= set(speak.list_speech()[0])
+                real_row = library.cover_row
+                library.cover_row = lambda h, metas: {**real_row(h, metas), "added_for_the_owner": "x"}
+                try:
+                    assert "added_for_the_owner" in library.covers()[0] and all("added_for_the_owner" not in x for x in guest_api.library_covers(ROBIN))
+                finally:
+                    library.cover_row = real_row
+                assert guest_api.recent_covers(None) == [] and guest_api.recent_speech("pc") == []
+                assert next(x for x in lc if x["id"] == r_cover["id"])["song_id"] == o_song["id"]
+                dc = guest_api.library_covers(DANA)
+                assert {x["id"] for x in dc} == {danas[0]["id"], d_cover["id"]} and next(x for x in dc if x["id"] == d_cover["id"])["song_id"] is None
+                assert guest_api.library_covers(None) == [] and guest_api.library_speech("pc") == [] and guest_api.library_songs(None) == []
+                assert [x["id"] for x in guest_api.library_speech(ROBIN)] == [x["id"] for x in speak.list_speech_for(ROBIN)]
+                ls = guest_api.library_songs(ROBIN)
+                row = next(x for x in ls if x["id"] == o_song["id"])
+                assert {x["id"] for x in ls} == {o_song["id"], r_song["id"]} and all(set(x) == set(guest_api.SONG_ROW_KEYS) for x in ls) and set(guest_api.SONG_ROW_KEYS) <= set(library.songs()[0])
+                # "last used" of a song held with others is their own cover's time, never the file's own (when it first came here)
+                d_rows = {x["id"]: x for x in guest_api.library_songs(DANA)}
+                assert d_rows[o_song["id"]]["last_used"] == 0.0 and d_rows[o_song["id"]]["used"] is None and d_rows[d_song["id"]]["last_used"] > 0, d_rows
+                assert row["last_used"] == row["used"] > 0 and row["source_url"] is None and row["source"] == "dropped file"
+                assert row["title"] == "Mr. Blue Sky" and row["covers"] == 1 and row["cover_titles"] == [Path(r_cover["output"]).stem] and row["stems"] == [] and row["stems_size"] == 0, row
+                assert next(x for x in library.songs() if x["id"] == o_song["id"])["covers"] == 2   # (the owner's row counts every cover of it)
+                text = json.dumps(ls) + json.dumps(lc)
+                assert "private" not in text and "Dana" not in text and "owner's cover" not in text and DANA not in text
+                sm = guest_api.library_summary(ROBIN)
+                assert set(sm) == {"guest", "counts", "tabs"} and sm["counts"] == {"covers": len(lc), "speech": 3, "songs": 2} and sm["tabs"]["kept"]["covers"] == 1, sm
+                assert sm["tabs"]["recent"] == {"covers": tray.TRAY_SIZE, "speech": 3} and guest_api.library_summary(None)["counts"] == {"covers": 0, "speech": 0, "songs": 0}
+                assert not {"categories", "total", "free", "drive", "drives"} & set(sm)
+                # the covers page's starting values: as shipped, whatever the owner has set
+                was = CONFIG["conversion"]["index_ratio"]
+                CONFIG["conversion"]["index_ratio"] = 0.123
+                try:
+                    from undercover.frontman.api import _ui_defaults
+                    assert _ui_defaults()["index_ratio"] == 0.123 and guest_api.covers_config()["index_ratio"] != 0.123 and set(guest_api.covers_config()) == set(_ui_defaults())
+                finally:
+                    CONFIG["conversion"]["index_ratio"] = was
+        finally:
+            remote.current_marks, speak._mp3 = marks, mp3
+        # a live event of their job: how far along, never the log lines, the engine's settings, a plan or a result
+        ev = {"at": 1.0, "stage": "convert", "message": "Singing", "frac": 0.4, "sid": "s1", "step_left": 3.0, "total_left": 9.0,
+              "log": [{"i": 1, "at": 1.0, "text": "D:\\private\\x.flac"}], "engine": {"f0": "x"}, "plan": {"voice": "v"}, "result": {"output": "D:\\private"}, "voice": "v", "project": "p"}
+        assert guest_api.event(ev) == {"at": 1.0, "stage": "convert", "message": "Singing", "frac": 0.4, "sid": "s1", "step_left": 3.0, "total_left": 9.0}
+        # what their job waits for: one of a few words and our own sentence, never the id or the name of the job in front
+        front = job(None, kind="train", title="OWNER-SECRET training of a voice")
+        behind = job(ROBIN, title="Robin's waiting cover")
+        behind.push(stage="queued", fraction=0, waits_for=front.id, label=f"Waiting for: {front.title}")
+        snap = next(j for j in guest_api.job_list(ROBIN) if j["id"] == behind.id)
+        assert behind.snapshot()["waits_for"] == front.id and "OWNER-SECRET" in behind.snapshot()["message"]
+        assert snap["waits_for"] == "other work" and snap["message"] == guest_api.WAITS["other work"], snap
+        told = [guest_api.event(e) for e in behind.events]
+        assert told[-1]["waits_for"] == "other work" and told[-1]["label"] == guest_api.WAITS["other work"] and "message" not in told[-1]
+        assert "OWNER-SECRET" not in json.dumps(told) + json.dumps(guest_api.job_list(ROBIN)) and front.id not in json.dumps(told) + json.dumps(guest_api.job_list(ROBIN))
+        for given, stage, word in ((front.id, "preparing", "the song"), ("Low profile", "waiting", "Low profile"), ("YouTube", "queued", "YouTube"), (True, "queued", "other work"),
+                                   (["x"], "queued", "other work"), ("anything else", "queued", "other work"), (0, "queued", "other work")):
+            e = guest_api.event({"stage": stage, "waits_for": given, "message": "Waiting for Low profile: this cover needs 9 GB of OWNER-SECRET", "label": "Waiting for: OWNER-SECRET"})
+            assert e == {"stage": stage, "waits_for": word, "message": guest_api.WAITS[word], "label": guest_api.WAITS[word]}, (given, e)
+        assert guest_api.event({"stage": "queued", "waits_for": None, "label": "Queued"}) == {"stage": "queued", "label": "Queued"}
+        # held at "waiting" with no reason given (the sentence written for the owner names what the PC is busy with and where to answer): ours
+        held_by = "Waiting: OWNER-SECRET program is running. Answer in the tray, on any UnderCover page or on your phone."
+        assert guest_api.event({"stage": "waiting", "message": held_by}) == {"stage": "waiting", "message": guest_api.WAITS["Low profile"]}
+        assert guest_api.event({"stage": "waiting"}) == {"stage": "waiting", "label": guest_api.WAITS["Low profile"]}
+        paused_job = job(ROBIN, title="Robin's held cover")
+        paused_job.push(stage="waiting", message=held_by)
+        snap = next(j for j in guest_api.job_list(ROBIN) if j["id"] == paused_job.id)
+        assert "OWNER-SECRET" in paused_job.snapshot()["message"] and snap["stage"] == "waiting" and snap["message"] == guest_api.WAITS["Low profile"] and "waits_for" not in snap
+        assert "OWNER-SECRET" not in json.dumps([guest_api.event(e) for e in paused_job.events]) + json.dumps(guest_api.job_list(ROBIN)) and "tray" not in json.dumps(guest_api.job_list(ROBIN))
+        assert set(guest_api.WAITS) == {"the song", "other work", "Low profile", "YouTube"}
+        # how a job ended: our sentence. The engine's own goes out only when it is one of SAID (about the guest's own work, word
+        # for word); a job that ends itself with a sentence naming a folder, a drive or the card is not believed to be plain
+        from undercover.core import config
+        there = Path(config.CONFIG["paths"]["cache_dir"])   # (read as text only: nothing here opens it)
+        there = str(there if there.is_absolute() else config.ROOT / there)
+        ends = {"a path": f"[WinError 2] The system cannot find the file specified: '{there}\\stems\\x.flac'",
+                "a drive": "Only 1.2 GB free on drive C:. Free some space (Library → Clean up) and try again.",
+                "the card": "OWNER-SECRET graphics card: the driver stopped answering. Restart UnderCover.",
+                "a refusal about someone's thing": "That voice isn't one of yours."}
+        for why, text in ends.items():
+            j = job(ROBIN, title=f"Robin's cover that fails with {why}")
+            j.push(stage="converting", message="Singing")
+            j.finish("error", message=text)
+            assert j.snapshot()["message"] == text and j.events[-1].get("plain") is True   # (the engine calls it plain)
+            snap = next(x for x in guest_api.job_list(ROBIN) if x["id"] == j.id)
+            last = guest_api.event(j.events[-1])
+            assert snap["state"] == "error" and snap["message"] == last["message"] == guest_api.ENDS["error"], (why, snap["message"], last)
+        src = "".join(f.read_text(encoding="utf-8") for f in (ROOT / "undercover").rglob("*.py") if f.parent.name in ("core", "frontman", "speakeasy"))
+        for text in sorted(guest_api.SAID):
+            assert f'"{text}"' in src, f"a sentence let through to guests is no longer one the engine writes: {text}"
+            j = job(ROBIN, title="Robin's cover of a file that isn't audio")
+            j.finish("error", message=text)
+            assert next(x for x in guest_api.job_list(ROBIN) if x["id"] == j.id)["message"] == guest_api.event(j.events[-1])["message"] == text
+            assert guest_api.event({"state": "done", "final": True, "message": text})["message"] == guest_api.ENDS["done"]   # (an error's sentence, on an error only)
+        assert len(guest_api.SAID) == 2 and set(guest_api.ENDS) == {"done", "cancelled", "paused", "error"} and not any(guest_api._pcs(v) for v in [*guest_api.ENDS.values(), *guest_api.SAID, *guest_api.WAITS.values(), guest_api.WORKING])
+        for state in ("done", "cancelled", "paused"):   # the end wins over the wait it ended in
+            j = job(ROBIN, title=f"Robin's cover that is {state}")
+            j.push(stage="waiting", message=held_by)
+            j.finish(state, message=f"Saved to {there}\\out.flac" if state == "done" else "Voice work is paused (top of the page). Resume starts it." if state == "paused" else "Cancelled.")
+            snap = next(x for x in guest_api.job_list(ROBIN) if x["id"] == j.id)
+            assert snap["state"] == state and snap["message"] == guest_api.ENDS[state] and "waits_for" not in snap, snap
+            assert guest_api.event(j.events[-1])["message"] == guest_api.ENDS[state]
+        assert guest_api.event({"state": "cancelled", "final": True, "stage": "queued", "waits_for": "aa" * 6, "label": "Waiting for: OWNER-SECRET"}) == {"state": "cancelled", "final": True, "stage": "queued", "label": "Cancelled."}
+        assert guest_api.event({"state": "error", "final": True}) == {"state": "error", "final": True, "message": guest_api.ENDS["error"]}
+        # while it runs: the engine's own sentence about their work, unless it names something of the PC's
+        for text in ("Singing", "Separating the vocal (2 of 5)", "Step 3/5", "Reading mp3/wav audio", "Take 2: the chorus", "Fetching https://example.com/watch?v=x"):
+            assert guest_api.event({"stage": "converting", "message": text, "label": text}) == {"stage": "converting", "message": text, "label": text}, text
+        for text in (f"Reading {there}", there.upper() + " is full", r"Writing C:\Users\someone\x.flac", "Writing D:/music/x.flac", "Reading /home/someone/x.flac", "Reading ~/music/x.flac",
+                     r"\\server\share\x", "drive E: is slow", "x" * 301, ["a", "list"], {"a": "dict"}, 7):
+            assert guest_api.event({"stage": "converting", "message": text, "label": text}) == {"stage": "converting", "message": guest_api.WORKING, "label": guest_api.WORKING}, text
+        real_paths = config.CONFIG["paths"]   # a folder kept as a short name is read as where it is: the word alone is no path
+        config.CONFIG["paths"] = {"cache_dir": "cache", "output_dir": "output", "models_dir": "models", "uploads_dir": ""}
+        try:
+            for text in ("Loading the voice models", "Saving the output", "Clearing the cache"):
+                assert guest_api.event({"stage": "converting", "message": text}) == {"stage": "converting", "message": text}, text
+            real_shape, guest_api._PATH = guest_api._PATH, re.compile(r"(?!)")   # (with no shape to go by, as a path on another system may have none: by name)
+            try:
+                assert guest_api._pcs(str(config.ROOT / "cache").upper() + " is full") and guest_api._pcs(f"reading {config.ROOT}") and guest_api._pcs(f"under {Path.home()}")
+                assert not guest_api._pcs("Clearing the cache") and not guest_api._pcs(r"C:\elsewhere")
+            finally:
+                guest_api._PATH = real_shape
+        finally:
+            config.CONFIG["paths"] = real_paths
+        told = json.dumps(guest_api.job_list(ROBIN)) + json.dumps([guest_api.event(e) for x in list(jobs.JOBS.values()) if x.by == ROBIN for e in x.events])
+        assert there not in told and "OWNER-SECRET" not in told and "drive C" not in told and "top of the page" not in told and "isn't one of yours" not in told
+        assert set(guest_api.EVENT_KEYS) & {"log", "engine", "plan", "result", "facts", "voice", "project", "addon", "edits", "notes", "seconds"} == set()
+    finally:
+        jobs.JOBS, worklist.held, jobs.ORIGIN.h = real[0], real[1], real[3]
+        if real[2] is None:
+            jobs.STATUS.pop("models", None)
+        else:
+            jobs.STATUS["models"] = real[2]
+    return "9 status keys; own jobs, covers, speech and held songs only, by id too; the Library's lists and header; shipped defaults; events without the log"
 
 
 @check("Remote on the PC, who may come in (core/remote.py): a Link code makes its first user the owner and nobody else after; an assertion is EdDSA with a pinned kid, for this PC and this device key, five minutes at most, in date; a code works once even when the proof fails; Add a device stays in one account, five devices, three codes an hour, and dies with the device that made it; Remove with everything it added; full rights back on only at the PC; Unlink starts over; the file holds no code in the clear and is never saved over when it can't be read; the vault leaves it out")
@@ -20553,6 +23457,36 @@ def u_remote_store():
             f.write_text(json.dumps({**data, "profile": {**host, "site": "https://undercover.catcave.gg", "relay": "https://undercover.catcave.gg/relay"}}), encoding="utf-8")
             assert remote.profile()["site"] == "https://goundercover.app" and remote.profile()["relay"] == "https://goundercover.app/relay", remote.profile()
             assert remote.identity()["pcid"] == ident["pcid"], "the move dropped the PC's identity"
+            # the default host's relay and keys are the app's own, whatever the record or a handed-in profile says
+            for site in ("https://goundercover.app", "https://goundercover.app/", "https://undercover.catcave.gg"):
+                stored = {"name": "x", "site": site, "relay": "https://elsewhere.example/relay", "keys": {"uc-old": x}}
+                time.sleep(0.02)
+                f.write_text(json.dumps({**data, "profile": stored}), encoding="utf-8")
+                assert remote.profile() == remote.HOME and remote.identity()["pcid"] == ident["pcid"], (site, remote.profile())
+                assert remote.clean_profile(stored) == remote.HOME, site
+                assert remote.clean_profile({"site": site}) == remote.HOME, "the default host needs nothing else said about it"
+            assert remote.clean_profile(host) == host and "uc-old" not in remote.HOME["keys"], "a chosen host lost what was stored for it"
+            # the default host's keys are exactly the ones this version names: its relay's one key, and nothing else
+            # is taken for it, whoever signed and whatever kid they wrote
+            pinned = "uc-enrol-goundercover-1"
+            assert remote.HOME["keys"] == {pinned: "y-wmdMgyWkN3FFkzGBAWRTg8GtHId5vVEdENpHVO8pw"}, "the default host's keys changed: this check names them, in the commit that changes them"
+            assert len(remote.unb64u(remote.HOME["keys"][pinned])) == 32
+            # a site list the relay itself answered with (2026-12-21) is signed by it: the pin is the relay's key, to the letter
+            answered = ("eyJhbGciOiJFZERTQSIsImtpZCI6InVjLWVucm9sLWdvdW5kZXJjb3Zlci0xIiwidHlwIjoidWMtc2l0ZXMifQ."
+                        "eyJzaXRlcyI6WyJodHRwczovL2dvdW5kZXJjb3Zlci5hcHAiXSwidiI6MSwiaWF0IjoxNzk3ODgzMjY3fQ."
+                        "RyQsl6q7qiRxzRL9m4e8_YQAn6GFP0oVHhFi7YPT8RnkfZqTvOVnabuedFKHh6DlVEsJRwDCbyHzTe4A9W84BQ")
+            no = remote.RemoteError("refused", 403)
+            assert remote._signed(answered, "uc-sites", dict(remote.HOME["keys"]), no) == {"sites": ["https://goundercover.app"], "v": 1, "iat": 1797883267}
+            for typ in ("uc-enrol", "uc-ticket", "uc-pc"):   # the list is a list: never a proof, a ticket or a pass
+                assert refused(remote._signed, answered, typ, dict(remote.HOME["keys"]), no, status=403), typ
+            assert refused(remote._signed, answered[:-2] + ("AA" if not answered.endswith("AA") else "BB"), "uc-sites", dict(remote.HOME["keys"]), no, status=403)
+            time.sleep(0.02)
+            f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"]}}), encoding="utf-8")
+            assert remote.profile() == remote.HOME, "the default host took a stored key"
+            for as_kid in (kid, pinned):   # the checks' own key, under its own name and under the relay's
+                assert refused(remote.verify_assertion, _remote_proof(lambda c, **h: sign(c, **{**h, "kid": as_kid}), ident["pcid"], dev[0], SUB), dev[0], status=403), as_kid
+                assert refused(remote.keep_sites, sign({"sites": ["https://goundercover.app"], "v": 1, "iat": int(time.time())}, typ="uc-sites", kid=as_kid),
+                               remote.HOME["relay"], status=403), as_kid
             time.sleep(0.02)   # the default host's stored copy with other keys: the app's own keys and relay win (CI-111)
             f.write_text(json.dumps({**data, "profile": {**host, "site": remote.HOME["site"], "relay": "https://goundercover.app/old"}}), encoding="utf-8")
             assert remote.profile() == remote.HOME, remote.profile()
@@ -20564,12 +23498,232 @@ def u_remote_store():
             assert remote.lookup(dev[0]) is None and remote.enabled() and remote.public()["full_rights"]
             again = _link_parts(remote.link_code()["url"])
             assert again["pcid"] != ident["pcid"] and again["public"] != ident["public"] and again["secret_hash"] != link["secret_hash"]
+            # one device per id. A device is asked after by a short id, so: a second key under an id already here is never
+            # enrolled; a record that holds two keeps one, the owner's first; and a session's later questions name the key
+            # it proved, which must be the one under that id
+            real_id = remote.device_id
+            try:
+                link2 = _link_parts(remote.link_code(host)["url"])
+                pcid2 = remote.identity()["pcid"]
+                one = remote.enrol(link2["code"], _remote_proof(sign, pcid2, dev[0], SUB), dev[0], "One")
+                assert remote.still_valid(one["id"])["owner"] and remote.still_valid(one["id"], dev[0])["owner"]
+                assert remote.still_valid(one["id"], dev[1]) is None, "an id answered for a key that isn't its device's"
+                remote.device_id = lambda key: one["id"]   # (as if a key had been found with the same twelve characters)
+                add = _link_parts(remote.device_code(SUB, "pc")["url"])
+                assert refused(remote.enrol, add["code"], _remote_proof(sign, pcid2, dev[1], SUB), dev[1], "Two", status=409)
+                assert remote.lookup(dev[1]) is None and len(remote.public()["people"][0]["devices"]) == 1
+                kept = json.loads(remote.state_file().read_text(encoding="utf-8"))
+                twin = {**kept["people"][0]["devices"][0], "key": dev[1].hex(), "name": "Twin"}
+                time.sleep(0.02)
+                remote.state_file().write_text(json.dumps({**kept, "people": [{"sub": OTHER, "label": "A friend", "groups": ["make"], "devices": [twin]},
+                                                                             kept["people"][0]]}), encoding="utf-8")
+                assert remote.lookup(dev[1]) is None and remote.lookup(dev[0])["owner"], "two devices under one id were both kept"
+                assert remote.still_valid(one["id"], dev[0])["owner"] and remote.still_valid(one["id"], dev[1]) is None
+                assert [len(p["devices"]) for p in remote.public()["people"]] in ([0, 1], [1, 0]), remote.public()["people"]
+            finally:
+                remote.device_id = real_id
         finally:
             remote.forget_cache()
     return f"{len(bad_proofs) + 1} assertions refused; one Link, one account, five devices; codes used once"
 
 
-@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; nothing with a secret is sent to a browser")
+@check("Remote on the PC, the relay's site list (core/remote.keep_sites, core/remotelink.Link._ask_sites): a list signed by the "
+       "pinned key as uc-sites is kept and its first site is where links lead, or the owner's pick from it; anything else is "
+       "refused and changes nothing (another typ, key or kid, an old or future date, a lower number, another list under the same "
+       "number, a site that isn't a bare https origin, nine sites, a list asked of another relay); an enrolment proof is no site "
+       "list and a site list no proof; the list and the pick outlive a restart; they go at Unlink, with another host, and with "
+       "the key that signed the list or the relay it was asked of; an address is taken in one written form only; the pick is "
+       "made at the PC only; the connector asks once per relay, not again for hours, and a refused list is said in the Doctor's log")
+def u_remote_sites():
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import remote
+    from undercover.core import remotelink as L
+    kid, x, sign = _remote_signer()
+    relay = _FakeRelay()
+    A, B, C = relay.base, "https://two.example", "https://three.example:8443"
+    now = int(time.time())
+
+    def listed(sites, v, iat=None, **header):
+        return sign({"sites": sites, "v": v, "iat": now if iat is None else iat}, **{"typ": "uc-sites", **header})
+
+    with isolated_data():
+        remote.forget_cache()
+        try:
+            prof = relay.profile(kid, x)
+            url = remote.link_code(prof)["url"]
+            assert url.startswith(A + "/link#") and remote.site() == A and remote.public()["sites"] == [A] and remote.public()["site"] == A
+            assert remote.keep_sites(listed([B, A], 3), prof["relay"])
+            assert remote.site() == B and remote.public()["sites"] == [B, A] and remote.link_code()["url"].startswith(B + "/link#")
+            kept = json.loads(remote.state_file().read_text(encoding="utf-8"))["sites"]
+            assert kept["list"] == [B, A] and kept["v"] == 3 and kept["kid"] == kid and kept["relay"] == prof["relay"]
+            # refused, and nothing changes
+            _, _, other = _remote_signer()
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            bad = {
+                "an enrolment's typ": listed([A], 4, typ="uc-enrol"), "no typ": listed([A], 4, typ=None), "another alg": listed([A], 4, alg="HS256"),
+                "a kid that isn't pinned": listed([A], 4, kid="uc-other"), "another key": listed([A], 4, with_key=Ed25519PrivateKey.generate()),
+                "another relay's signer": other({"sites": [A], "v": 4, "iat": now}, typ="uc-sites"),
+                "two days old": listed([A], 4, iat=now - 2 * 86400), "from tomorrow and more": listed([A], 4, iat=now + 2 * 86400),
+                "no date": sign({"sites": [A], "v": 4}, typ="uc-sites"), "a date in words": listed([A], 4, iat=str(now)),
+                "a lower number": listed([B, A], 2), "another list under the same number": listed([A, B], 3),
+                "number 0": listed([A], 0), "number true": listed([A], True), "number 4.0": listed([A], 4.0), "a huge number": listed([A], 2 ** 40),
+                "no sites": listed([], 4), "nine sites": listed([f"https://s{i}.example" for i in range(9)], 4), "sites in words": listed(A, 4),
+                "a site with a path": listed([A + "/x"], 4), "a last slash": listed([B + "/"], 4), "plain http elsewhere": listed(["http://two.example"], 4),
+                "a login in it": listed(["https://u:p@two.example"], 4), "a query": listed([B + "?x"], 4), "the same site twice": listed([B, B], 4),
+                "a site that is a number": listed([7], 4), "a long site": listed(["https://" + "a" * 90 + ".example"], 4),
+                "unseen letters": listed(["https://two.example\u200b"], 4), "not a JWS": "a.b", "nothing": "",
+                "a host in capitals": listed(["https://TWO.example"], 4), "a host with a last dot": listed(["https://two.example."], 4),
+                "the default port written out": listed(["https://two.example:443"], 4), "a space in the host": listed(["https://two .example"], 4),
+                "a host that is no name": listed(["https://two_.example"], 4), "an empty query": listed([B + "?"], 4),
+                "an empty login": listed(["https://@two.example"], 4), "port 0": listed(["https://two.example:0"], 4),
+                "too long": listed([B], 4) + "A" * 3000,
+            }
+            before = remote.state_file().read_bytes()
+            for why, jws in bad.items():
+                try:
+                    remote.keep_sites(jws, prof["relay"])
+                except remote.RemoteError as e:
+                    assert e.status == 403, (why, e.status)
+                else:
+                    raise AssertionError(f"kept a site list with {why}")
+                assert remote.state_file().read_bytes() == before, f"{why}: the record changed"
+            try:
+                remote.keep_sites(listed([A], 4), "https://elsewhere.example/relay")
+                raise AssertionError("kept a list that was asked of another relay")
+            except remote.RemoteError:
+                pass
+            # neither passes as the other
+            ident, dev = remote.identity(), b"\x07" * 32
+            for jws in (listed([A], 4), sign({"sites": [A], "v": 4, "iat": now, "sub": "11111111-2222-3333-4444-555555555555", "aud": ident["pcid"],
+                                              "cnf": remote.b64u(__import__("hashlib").sha256(dev).digest()), "exp": now + 300}, typ="uc-sites")):
+                try:
+                    remote.verify_assertion(jws, dev)
+                    raise AssertionError("a site list passed as a proof of who someone is")
+                except remote.RemoteError:
+                    pass
+            proof = _remote_proof(sign, ident["pcid"], dev, "11111111-2222-3333-4444-555555555555", claims={"sites": [A], "v": 9})
+            assert remote.verify_assertion(proof, dev)["sub"]
+            try:
+                remote.keep_sites(proof, prof["relay"])
+                raise AssertionError("a proof of who someone is passed as a site list")
+            except remote.RemoteError:
+                pass
+            # the same list again is fine; the pick, at the PC only
+            assert remote.keep_sites(listed([B, A], 3), prof["relay"]) and remote.site() == B
+            said = []
+            h = SimpleNamespace(afar=None, _body=lambda: {"site": A}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
+            assert remote_api.handle(h, "POST", "/api/remote/site") and said.pop()[1]["site"] == A and remote.site() == A
+            assert remote.link_code()["url"].startswith(A + "/link#")
+            h._body = lambda: {"site": "https://evil.example"}
+            assert remote_api.handle(h, "POST", "/api/remote/site") and said.pop()[0] == 400 and remote.site() == A
+            h.afar, h._body = {"sub": "s", "id": "d", "label": "x", "name": "y"}, lambda: {"site": B}
+            assert remote_api.handle(h, "POST", "/api/remote/site") and said.pop()[0] == 403 and remote.site() == A
+            from undercover.app import phone_api
+            row = [r for r in phone_api.ROUTES if r[1] == r"/api/remote/site"]
+            assert len(row) == 1 and row[0][4] == "never", row
+            # a restart keeps both; a list that drops the pick drops it; a damaged list is forgotten, the rest stays
+            remote.forget_cache()
+            assert remote.site() == A and remote.public()["sites"] == [B, A]
+            assert remote.keep_sites(listed([B, C], 4), prof["relay"]) and remote.site() == B and remote.public()["sites"] == [B, C]
+            data = json.loads(remote.state_file().read_text(encoding="utf-8"))
+            assert data["site"] is None
+            assert data["sites"]["kid"] == kid and data["sites"]["relay"] == prof["relay"]
+            mine = {"kid": kid, "relay": prof["relay"]}
+            for broken in ({"list": [B + "/x"], "v": 4, **mine}, {"list": [B], "v": "4", **mine}, {"list": [], "v": 4, **mine}, "x",
+                           {"list": [B] * 2, "v": 4, **mine},
+                           # a list is its key's and its relay's: without them, or with others, it isn't kept
+                           {"list": [B], "v": 4}, {"list": [B], "v": 4, **mine, "kid": "uc-other"}, {"list": [B], "v": 4, **mine, "kid": 7},
+                           {"list": [B], "v": 4, **mine, "relay": prof["relay"] + "/other"}, {"list": [B], "v": 4, "kid": kid}):
+                remote.state_file().write_text(json.dumps({**data, "sites": broken, "site": B}), encoding="utf-8")
+                remote.forget_cache()
+                assert remote.site() == A and remote.public()["sites"] == [A] and not remote.public()["unreadable"] and remote.identity()["pcid"] == ident["pcid"], broken
+            remote.state_file().write_text(json.dumps(data), encoding="utf-8")
+            remote.forget_cache()
+            # the connector asks the relay: once, then not for hours; a refused list is said, and asked again in an hour
+            heard = []
+            link = L.Link(lambda r: None, lambda kind, info: heard.append((kind, info)))
+            relay.sites = listed([C, B], 5)
+            link._ask_sites(prof)
+            assert relay.gets == ["/relay/sites"] and remote.site() == C and not heard, (relay.gets, heard)
+            link._ask_sites(prof)
+            assert len(relay.gets) == 1, "asked again at once"
+            link._sites = (prof["relay"], 0.0)
+            relay.sites = listed([A], 4)   # (an older list, handed back)
+            link._ask_sites(prof)
+            assert len(relay.gets) == 2 and remote.site() == C and heard and heard[0][0] == "sites", heard
+            assert 3000 < link._sites[1] - time.monotonic() <= 3600, "a refused list is asked for again within the hour, or not for hours"
+            link._sites, relay.sites = (prof["relay"], 0.0), None   # a relay with no list (404): nothing said
+            del heard[:]
+            link._ask_sites(prof)
+            assert len(relay.gets) == 3 and remote.site() == C and not heard
+            link._sites, relay.sites = (prof["relay"], 0.0), "x" * 5000   # more than a list can be: read to its bound and refused
+            link._ask_sites(prof)
+            assert remote.site() == C and heard
+            log_said = []
+            was_log = remote_api.doctor_log
+            remote_api.doctor_log = log_said.append
+            try:
+                remote_api._heard("sites", {"why": "x"})
+            finally:
+                remote_api.doctor_log = was_log
+            assert log_said and "site list" in log_said[0]
+            # a list goes with the key that signed it: one at the highest number, from a key the profile then stops
+            # pinning, leads nowhere, and doesn't stand in the way of the next key's first list
+            top = 2 ** 31 - 1
+            assert remote.keep_sites(listed([C], top), prof["relay"]) and remote.site() == C
+            kid2, x2, sign2 = _remote_signer("uc-test-2")
+            data = json.loads(remote.state_file().read_text(encoding="utf-8"))
+            assert data["sites"]["v"] == top and data["profile"]["keys"] == {kid: x}
+            both = dict(remote._load()["profile"]["keys"])
+            remote._load()["profile"]["keys"] = {kid2: x2}   # (in a running app: the list is weighed each time it is used)
+            assert remote.site() == A and remote.public()["sites"] == [A] and remote.link_code()["url"].startswith(A + "/link#")
+            remote._load()["profile"]["keys"] = both
+            assert remote.site() == C
+            remote.state_file().write_text(json.dumps({**data, "profile": {**data["profile"], "keys": {kid2: x2}}}), encoding="utf-8")
+            remote.forget_cache()   # (and at the next start)
+            assert remote.site() == A and remote.public()["sites"] == [A] and remote.identity()["pcid"] == ident["pcid"]
+            assert remote.link_code()["url"].startswith(A + "/link#")
+            for jws in (listed([C], top), listed([C], 5)):
+                try:
+                    remote.keep_sites(jws, prof["relay"])
+                    raise AssertionError("a list from a key that is no longer pinned was kept")
+                except remote.RemoteError:
+                    pass
+            assert remote.keep_sites(sign2({"sites": [B, A], "v": 1, "iat": now}, typ="uc-sites"), prof["relay"]) and remote.site() == B
+            assert json.loads(remote.state_file().read_text(encoding="utf-8"))["sites"]["kid"] == kid2
+            # Unlink forgets the list and the pick; so does another host
+            remote.set_site(A)
+            remote.unlink()
+            assert remote.site() == A and remote.public()["sites"] == [A]
+            st = json.loads(remote.state_file().read_text(encoding="utf-8"))
+            assert st["sites"] is None and st["site"] is None
+            assert remote.keep_sites(sign2({"sites": [B, A], "v": 1, "iat": now}, typ="uc-sites"), prof["relay"]) is True
+            remote.link_code({**prof, "keys": {kid2: x2}})
+            assert remote.keep_sites(sign2({"sites": [B, A], "v": 2, "iat": now}, typ="uc-sites"), prof["relay"]) and remote.site() == B
+            remote.unlink()
+            remote.link_code({**prof, "keys": {kid2: x2}, "relay": relay.base + "/other"})
+            assert remote.site() == A and remote.public()["sites"] == [A]
+            # one host, one spelling: the default host written another way is still the default host (the app's own
+            # relay and keys), and what is no host name is no host
+            for spelt in ("https://GOUNDERCOVER.APP", "https://goundercover.app:443", "HTTPS://GoUnderCover.app/"):
+                got = remote.clean_profile({"name": "x", "site": spelt, "relay": "https://elsewhere.example/relay", "keys": {kid: x}})
+                assert got == remote.HOME, (spelt, got)
+            for spelt in ("https://goundercover.app.", "https://goundercover .app", "https://goundercover.app:0", "https://[::1]", "https://-a.example"):
+                try:
+                    remote.clean_profile({"name": "x", "site": spelt, "relay": "https://elsewhere.example/relay", "keys": {kid: x}})
+                    raise AssertionError(f"{spelt} was taken as a site")
+                except remote.RemoteError:
+                    pass
+            got = remote.clean_profile({"name": "x", "site": "https://Two.Example:443/", "relay": "https://Two.Example:8443/relay/", "keys": {kid: x}})
+            assert got["site"] == "https://two.example" and got["relay"] == "https://two.example:8443/relay", got
+        finally:
+            relay.close()
+            remote.forget_cache()
+    return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
+
+
+@check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; the shell's frame vectors (tests/session_frames.json) are the bytes this end builds; what waits for the connection is capped, and a body waits past the cap; a session whose id answers for another key is nobody; a session that keeps asking past its sixteen is ended after a run of refusals; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
     import struct
@@ -20580,10 +23734,15 @@ def u_remote_link():
     kid, x, sign = _remote_signer()
     big = bytes(range(256)) * (5 * 4096)   # 5 MiB
     hold, heard, asked = threading.Event(), [], []
+    told = {"/api/status": {"n": 1}, "/api/jobs": [], "code": 200, "type": "application/json"}   # (pushed status asks these)
 
     def serve(req):
         s = req.stream
         asked.append((req.method, req.path, dict(req.headers), req.who["id"]))
+        if req.path in told:
+            body = json.dumps(told[req.path]).encode()
+            s.respond(told["code"], {"Content-Type": told["type"], "Content-Length": str(len(body))})
+            return s.write(body)
         if req.path == "/who":
             body = json.dumps(req.who).encode()
         elif req.path == "/echo":
@@ -20603,7 +23762,31 @@ def u_remote_link():
         s.respond(200, {"Content-Type": "application/octet-stream", "Content-Length": str(len(body))})
         s.write(body)
 
+    # the frames in the clear, as the shell builds them (tests/session_frames.json): the same bytes here, every type one
+    # this end knows, and each WATCH in it one this end takes
+    vec = json.loads((ROOT / "tests" / "session_frames.json").read_text(encoding="utf-8"))
+    known = {L.HELLO, L.ENROL, L.ERROR, L.READY, L.REQ, L.BODY, L.END, L.RES, L.CANCEL, L.CREDIT, L.WATCH, L.STATE}
+    assert set(vec["types"]) <= known and {f["type"] for f in vec["frames"]} <= set(vec["types"]), vec["types"]
+
+    class _NoLink:
+        def watching(self):
+            pass
+
+        def forget(self, session, tell):
+            pass
+
+    for f in vec["frames"]:
+        payload = bytes.fromhex(f["payload"])
+        assert L.frame(f["type"], f["stream"], payload).hex() == f["frame"], f"{f['name']}: this end builds other bytes"
+        if f["type"] == L.WATCH:
+            one = L.Session(_NoLink(), 1, None)
+            one.state = "open"
+            one._watch(payload)
+            assert one.state == "open" and one.watch["on"] is json.loads(payload).get("on", True), f"{f['name']}: refused here"
+        elif f["type"] == L.STATE:
+            assert set(json.loads(payload)) <= {"status", "jobs", "ask", "off"}, f"{f['name']}: a key this end never sends"
     saved = (L.POLL_LINKING, L.HANDSHAKE_S)
+    paces = (L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK)
     relay = _FakeRelay()
     with isolated_data():
         remote.forget_cache()
@@ -20652,7 +23835,7 @@ def u_remote_link():
             hello = json.loads(payload)
             relay.saw("auth", 1)
             assert kind == L.HELLO and hello == {"v": 1, "app": "9.9.9", "pc": remote.pc_name(), "person": "Test Owner", "device": "Test phone",
-                                                 "owner": True, "full": True, "groups": []} and 0 < len(hello["pc"]) <= 40, hello
+                                                 "owner": True, "full": True, "groups": [], "watch": 60} and 0 < len(hello["pc"]) <= 40, hello
             assert heard and heard[0][0] == "enrolled" and heard[0][1]["new_owner"] and remote.linked()
             me = remote.lookup(b1.public)["id"]
             # requests and answers
@@ -20712,6 +23895,154 @@ def u_remote_link():
                 if done:
                     break
             assert bytes(got) == big, "the download came through changed"
+            # what waits for the connection is counted and capped: past the cap an answer's body waits, whatever credit
+            # the browser grants, goes on once the connection has taken some, and ends if it takes nothing for too long
+            wait_for(lambda: link._waiting == 0, 5, 0.05, "the count of waiting bytes going back to nothing")
+            import types
+            held, went = L.Stream(types.SimpleNamespace(link=link, state="open", guest=None), 99, 0), []
+            with link._cv:
+                link._waiting += L.OUT_QUEUE + 1
+            writer = threading.Thread(target=lambda: (link.room(held), went.append(1)), daemon=True)
+            writer.start()
+            time.sleep(0.3)
+            assert not went, "a body went on with more than the cap already waiting"
+            with link._cv:
+                link._waiting -= L.OUT_QUEUE + 1
+                link._cv.notify_all()
+            writer.join(5)
+            assert went and not held.cancelled
+            stall = L.CREDIT_STALL_S
+            try:
+                L.CREDIT_STALL_S = 0.3
+                with link._cv:
+                    link._waiting += L.OUT_QUEUE + 1
+                try:
+                    link.room(held)
+                    raise AssertionError("a connection that takes nothing held a body for good")
+                except L.Gone:
+                    assert held.cancelled
+            finally:
+                L.CREDIT_STALL_S = stall
+                with link._cv:
+                    link._waiting -= L.OUT_QUEUE + 1
+                    link._cv.notify_all()
+            assert b1.get("/who")[0] == 200 and link._waiting >= 0
+            # a session's later questions name the key it proved: an id that answers for another key is nobody
+            bk = _FakeBrowser(relay, 66, parts["pcid"], parts["public"], key=b1.key)
+            assert bk.open()[0] == L.HELLO and relay.saw("auth", 66) and bk.get("/who")[0] == 200
+            link._sessions[66].key = os.urandom(32)
+            bk.request("GET", "/who")
+            relay.saw("drop", 66)
+            # ---- pushed status
+            def state(b, timeout: float = 3.0):
+                """The next STATE the PC sends this browser (None: none in time)."""
+                end = time.time() + timeout
+                while time.time() < end:
+                    try:
+                        kind, s, payload = b.frame(max(0.05, end - time.time()))
+                    except AssertionError:
+                        return None
+                    if kind == L.STATE:
+                        assert s == 0, s
+                        return json.loads(payload)
+                return None
+
+            def polls():
+                return [a for a in asked if a[1] in told]
+
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = 0.2, 0.1, 1.2, 0.0
+            assert not polls() and link._watcher is None, "the PC looked at its status for a page that never asked"
+            b1.send(L.WATCH, 0, b"{}")
+            assert state(b1) == {"status": {"n": 1}, "jobs": []}, "a page that starts watching isn't told the whole state"
+            assert {a[1] for a in polls()} == set(told) - {"code", "type"} and all(a[0] == "GET" and a[2] == {} and a[3] == me for a in polls())
+            # nothing changed: nothing is said, until "still so" a while later; then only the part that changed
+            t0 = time.time()
+            assert state(b1, 4.0) == {} and 0.5 < time.time() - t0 < 3.9, time.time() - t0
+            told["/api/jobs"] = [{"id": "j1", "state": "running"}]
+            assert state(b1) == {"jobs": [{"id": "j1", "state": "running"}]}
+            told["/api/status"] = {"n": 2}
+            assert state(b1) == {"status": {"n": 2}}
+            # its own request that changed something: it hears soon, not at the next look (a read doesn't hurry anything)
+            L.STATE_EVERY, L.STATE_IDLE = 30.0, 60.0
+            time.sleep(0.5)
+            told["/api/status"] = {"n": 3}
+            assert b1.get("/who")[0] == 200 and state(b1, 0.6) is None, "a read brought the state at once"
+            sid = b1.request("POST", "/echo", b"x")
+            assert state(b1, 2.0) == {"status": {"n": 3}}, "its own change wasn't told soon"
+            # a hidden tab hears once a minute, changes included; shown again, it hears what it missed soon
+            L.STATE_EVERY, L.STATE_IDLE = 0.2, 2.0
+            b1.send(L.WATCH, 0, b'{"hidden": true}')
+            time.sleep(0.3)
+            told["/api/status"] = {"n": 4}
+            t0 = time.time()
+            assert state(b1, 5.0) == {"status": {"n": 4}} and time.time() - t0 > 0.8, time.time() - t0
+            L.STATE_IDLE = 30.0
+            time.sleep(0.3)
+            told["/api/status"] = {"n": 5}
+            b1.send(L.WATCH, 0, b'{"hidden": false}')
+            assert state(b1, 2.0) == {"status": {"n": 5}}, "a tab shown again waited for its turn"
+            L.STATE_IDLE = 1.2
+            # a part too large for a frame: the page is told to ask for it, once; two parts too large together go apart
+            told["/api/jobs"] = ["x" * (L.MAX_CHUNK + 5)]
+            assert state(b1) == {"ask": ["jobs"]}
+            assert state(b1, 4.0) == {}, "a large part that didn't change was said again"
+            # ... and no more often than its pace, however often it changes (each asking costs the relay three messages):
+            # a change inside the pace waits, and is named when the pace is up, as it is then
+            L.STATE_ASK = 2.0
+            told["/api/jobs"] = ["y" * (L.MAX_CHUNK + 5)]
+            t0 = time.time()
+            assert state(b1) == {"ask": ["jobs"]}
+            for n in range(3):
+                time.sleep(0.25)
+                told["/api/jobs"] = [str(n) * (4 * L.MAX_CHUNK)]   # (longer than is kept at all: measured, named, never held)
+            heard = []
+            while not any(h and "ask" in h for h in heard) and time.time() - t0 < 8:
+                heard.append(state(b1, 1.0))
+            took = time.time() - t0
+            assert heard[-1] == {"ask": ["jobs"]} and 1.8 < took < 6 and all(h in (None, {}) for h in heard[:-1]), (took, heard)
+            told["/api/status"] = {"n": 5.5}
+            assert state(b1) == {"status": {"n": 5.5}}, "a part that fits waited behind one that doesn't"
+            L.STATE_ASK = 0.0
+            # an answer that only fits a frame once it is written with nothing spare goes as a part, and is the same value
+            wide = ["\u00e9" * 20000, {"a": [1, 2, 3], "f": 0.1, "e": 1e-07, "big": 2 ** 70, "z": -0.0, "s": "a\u2028b\"\\/\U0001f3b5", "n": None, "t": True}]
+            assert L.STATE_KEEP > len(json.dumps(wide)) > L.STATE_PART > len(json.dumps(wide, ensure_ascii=False).encode())
+            told["/api/jobs"] = wide
+            got = state(b1)
+            assert got == {"jobs": wide} and repr(got["jobs"][1]) == repr(wide[1]), str(got)[:80]
+            assert L._compact(b'{"a": NaN}') is None and L._compact(b"not json") is None and L._compact(b'"\\ud800"') is None
+            assert L._compact(b'{ "a" : [ 1 , 2 ] }') == b'{"a":[1,2]}'
+            told["/api/status"], told["/api/jobs"] = "s" * 40000, "j" * 40000
+            first, second = state(b1), state(b1)
+            assert [first, second] == [{"status": "s" * 40000}, {"jobs": "j" * 40000}], (str(first)[:40], str(second)[:40])
+            # it stops watching: nothing more is said or looked at, and the watcher's thread ends; watching again starts whole
+            b1.send(L.WATCH, 0, b'{"on": false}')
+            time.sleep(0.4)
+            n = len(polls())
+            told["/api/status"], told["/api/jobs"] = {"n": 6}, []
+            assert state(b1, 0.8) is None and len(polls()) == n, "it kept looking after the page stopped watching"
+            wait_for(lambda: link._watcher is None, 5, 0.05, "the watcher's thread ending")
+            b1.send(L.WATCH, 0, b'{"on": true}')
+            assert state(b1) == {"status": {"n": 6}, "jobs": []}
+            # an answer that isn't a plain 200 (the gate said no, the route failed): watching ends and the page is told;
+            # its requests go on as before
+            told["code"] = 403
+            told["/api/status"] = {"error": "no"}
+            assert state(b1) == {"off": True}
+            told["code"], told["/api/status"] = 200, {"n": 7}
+            assert state(b1, 0.8) is None and b1.get("/who")[0] == 200
+            b1.send(L.WATCH, 0, b"{}")
+            assert state(b1) == {"status": {"n": 7}, "jobs": []}
+            told["type"], told["/api/jobs"] = "text/html", ["<p>"]
+            assert state(b1) == {"off": True}, "something that isn't JSON was pushed as the state"
+            told["type"], told["/api/jobs"] = "application/json", []
+            # a WATCH it can't read, or on a stream: that session ends (and only that one)
+            for n, (sid, raw) in enumerate(((0, b'{"on": 1}'), (0, b"[]"), (0, b'{"hidden": "yes"}'), (0, b" " * 100), (7, b"{}")), 60):
+                bw = _FakeBrowser(relay, n, parts["pcid"], parts["public"], key=b1.key)
+                assert bw.open()[0] == L.HELLO and relay.saw("auth", n)
+                bw.send(L.WATCH, sid, raw)
+                relay.saw("drop", n)
+            assert b1.get("/who")[0] == 200 and state(b1, 0.5) is None
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = paces
             # a second session with the same device: known at once, no enrolling
             b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b1.key)
             kind, sid, payload = b2.open()
@@ -20782,7 +24113,35 @@ def u_remote_link():
                 b8.request("GET", "/hold")
             wait_for(lambda: sum(1 for a in asked if a[1] == "/hold") == L.MAX_STREAMS, 10, 0.05, "sixteen held")
             assert b8.get("/who")[0] == 429
+            # a refusal is a frame too: a session that keeps asking past its sixteen is ended after a run of them, sooner
+            # while enough is already waiting for the connection; a request let in between starts the count again
+            for _ in range(L.MAX_REFUSALS - 2):
+                b8.request("GET", "/who")
+            assert b8.get("/who")[0] == 429 and link._sessions[80]._refused == L.MAX_REFUSALS, link._sessions[80]._refused
+            b8.request("GET", "/who")
+            relay.saw("drop", 80)
             hold.set()
+            wait_for(lambda: not any(t.name.startswith("remote-80-") for t in threading.enumerate()), 10, 0.05, "the held requests ending")
+            hold.clear()
+            b9 = _FakeBrowser(relay, 81, parts["pcid"], parts["public"], key=b1.key)
+            b9.open()
+            for _ in range(L.MAX_STREAMS):
+                b9.request("GET", "/hold")
+            wait_for(lambda: len(link._sessions[81].streams) == L.MAX_STREAMS, 10, 0.05, "sixteen held again")
+            with link._cv:
+                link._waiting += L.OUT_QUEUE + 1
+            try:
+                for _ in range(L.FULL_REFUSALS):
+                    b9.request("GET", "/who")
+                wait_for(lambda: link._sessions[81]._refused == L.FULL_REFUSALS, 5, 0.05, "the refusals counted")
+                b9.request("GET", "/who")
+                relay.saw("drop", 81)
+            finally:
+                with link._cv:
+                    link._waiting -= L.OUT_QUEUE + 1
+                    link._cv.notify_all()
+            hold.set()
+            assert b1.get("/who")[0] == 200, "another session was ended with it"
             # a handshake that never finishes
             relay.note(t="open", s=90)
             relay.saw("drop", 90, 8)
@@ -20811,7 +24170,8 @@ def u_remote_link():
             assert link.status()["until"] > time.time() and link.status()["text"].endswith(f"today's share of the relay. Trying again at {at}."), link.status()["text"]
             relay.refuse = (503, {"error": "resting", "until": (time.time() + 3600) * 1000})
             link.poke()   # (looked at again: it asks, and is told the same in the ticket's answer)
-            wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700, 10, 0.05, "resting, from the ticket")
+            wait_for(lambda: link.status()["state"] == "resting" and 3000 < link.status()["until"] - time.time() < 3700   # (the text too: for twelve minutes
+                     and "resting until" in link.status()["text"], 10, 0.05, "resting, from the ticket")   # a day the rest above ends an hour away as well)
             at = time.strftime("%H:%M", time.localtime(link.status()["until"]))   # (said in this PC's own time)
             assert link.status()["text"] == f"The relay is resting until {at}; trying again then.", link.status()["text"]
             relay.refuse = (503, {"error": "slow", "until": (time.time() + 1800) * 1000})   # too many tries from this address
@@ -20847,6 +24207,7 @@ def u_remote_link():
             link.stop()
             relay.close()
             L.POLL_LINKING, L.HANDSHAKE_S = saved
+            L.STATE_EVERY, L.STATE_SOON, L.STATE_IDLE, L.STATE_ASK = paces
             remote.forget_cache()
     return f"{sessions} sessions; 1.5 MiB up and 5 MiB down within their windows; 2 MiB in {first} relay messages; reconnects with its pass"
 
@@ -20878,19 +24239,994 @@ class _RemoteAsk:
         return json.loads(bytes(self.out))
 
 
+def _trash_snap(base: Path) -> dict:
+    """Every file under a folder: {relative path: bytes}."""
+    return {f.relative_to(base).as_posix(): f.read_bytes() for f in sorted(base.rglob("*")) if f.is_file()}
+
+
+def _trash_thing(tag: str = "a"):
+    """A made-up thing in the isolated folders: a file and a folder in the covers folder, a folder in the working one."""
+    from undercover.core.config import path
+    _isolated_only()
+    out, cache = path("output_dir"), path("cache_dir")
+    (out / f"{tag}-dir" / "deep").mkdir(parents=True, exist_ok=True)
+    (cache / f"{tag}-work").mkdir(parents=True, exist_ok=True)
+    (out / f"{tag}.bin").write_bytes(b"one" * 40)
+    (out / f"{tag}-dir" / "deep" / "x.bin").write_bytes(b"two" * 50)
+    (out / f"{tag}-dir" / "y.txt").write_text("why", encoding="utf-8")
+    (cache / f"{tag}-work" / "z.bin").write_bytes(b"three" * 60)
+    return [out / f"{tag}.bin", out / f"{tag}-dir", cache / f"{tag}-work"]
+
+
+@check("the trash (core/trash.py, storage.rename_into): a thing is renamed into its folder's .trash and comes back byte for byte; nothing is "
+       "copied, replaced or removed on the way; a place that is taken refuses; a planted or damaged record is never acted on; a take that "
+       "was cut short is settled without deleting; only the PC empties, and never by itself")
+def u_trash():
+    import inspect
+    import os
+    import threading
+    from undercover.core import storage, trash
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    src = inspect.getsource(trash)
+    # renames only. The module removes through the storage guard alone, and moves through rename_into alone
+    for banned in ("import shutil", "shutil.move", "os.replace(", ".unlink(", "rmtree(", "os.remove(", "os.rmdir(", "copy", "os.rename("):
+        assert banned not in src, f"core/trash.py uses {banned}"
+    ri = inspect.getsource(storage.rename_into)
+    assert "os.rename(" in ri and "os.replace(" not in ri and "shutil.move(" not in ri and "copy(" not in ri and "copyfile" not in ri and "copytree" not in ri and "lexists(d)" in ri
+    # nothing empties on a timer
+    assert "Timer" not in src and "Thread(" not in src and "time.sleep" not in src, "the trash grew a timer"
+    calls = []
+    kind = {"check": lambda rec, parts: ({"n": rec["n"]} if isinstance(rec.get("n"), int) else (_ for _ in ()).throw(ValueError("it has no number"))),
+            "free": lambda rec: calls.append(("free", rec)), "back": lambda rec, places: calls.append(("back", rec, len(places)))}
+    with isolated_data() as t:
+        app = t / "app"
+        trash.KINDS["thing"] = kind
+        try:
+            assert trash.items() == [] and trash.marked() is None
+            # ---- there and back
+            parts = _trash_thing("a")
+            before = _trash_snap(app)
+            item = trash.take("thing", "A\u202e thing\x07", parts, {"n": 7, "extra": "dropped"})
+            assert item["kind"] == "thing" and item["label"] == "A thing" and item["state"] == "held" and item["files"] == 3, item
+            assert item["who"] == {"label": "this PC", "device": ""} and item["size"] == 120 + 150 + 3 + 300, item
+            assert not any(os.path.lexists(x) for x in parts), "a part stayed behind"
+            iid = item["id"]
+            held = _trash_snap(app)
+            assert held[f"output/.trash/{iid}/a.bin"] == before["output/a.bin"] and held[f"cache/.trash/{iid}/a-work/z.bin"] == before["cache/a-work/z.bin"]
+            assert held[f"output/.trash/{iid}/a-dir/deep/x.bin"] == before["output/a-dir/deep/x.bin"]
+            raw = (app / "output" / ".trash" / iid / "item.json").read_text(encoding="utf-8")
+            rec = json.loads(raw)
+            assert str(t) not in raw and str(t).replace("\\", "\\\\") not in raw and ":" not in "".join(x["rel"] for x in rec["parts"]), "an absolute path in an item"
+            assert rec["record"] == {"n": 7} and [(x["key"], x["rel"], x["dir"]) for x in rec["parts"]] == [
+                ("output_dir", "a.bin", False), ("output_dir", "a-dir", True), ("cache_dir", "a-work", True)], rec
+            assert [i["id"] for i in trash.items()] == [iid]
+            # a place that is taken: nothing changes (a rename never lands on something)
+            (app / "output" / "a.bin").write_bytes(b"newer")
+            snap = _trash_snap(app)
+            try:
+                trash.restore(iid)
+                raise AssertionError("restored over a file that was in the way")
+            except ModelError as e:
+                assert "a.bin" in str(e), e
+            assert _trash_snap(app) == snap and calls == []
+            (app / "output" / "a.bin").unlink()
+            got = trash.restore(iid)
+            assert got == {"id": iid, "kind": "thing", "label": "A thing", "whole": True} and _trash_snap(app) == before, "not back byte for byte"
+            assert calls == [("free", {"n": 7}), ("back", {"n": 7}, 3)] and trash.items() == []
+            assert not (app / "output" / ".trash" / iid).exists() and not (app / "cache" / ".trash" / iid).exists()
+            try:
+                trash.restore(iid)
+                raise AssertionError("restored twice")
+            except LookupError:
+                pass
+            # ---- rename_into: all or nothing, inside one folder, never onto anything
+            out = app / "output"
+            for bad in ([(out / "a.bin", app / "logs" / "a.bin")], [(out / "a.bin", out / "a-dir" / "y.txt")], [(out / "nothing", out / "n2")],
+                        [(out, out / "x")], [(out / "a-dir", out / "a-dir" / "deep" / "in-itself")], [(out / "a.bin", out / "q"), (out / "a.bin", out / "r")]):
+                try:
+                    storage.rename_into(bad, out)
+                    raise AssertionError(f"rename_into took {bad}")
+                except ModelError:
+                    pass
+            assert _trash_snap(app) == before
+            (out / "blocker").write_bytes(b"file, not a folder")
+            try:   # the second can't be made (its folder is a file): the first goes back
+                storage.rename_into([(out / "a.bin", out / "moved" / "a.bin"), (out / "a-dir" / "y.txt", out / "blocker" / "y.txt")], out)
+                raise AssertionError("renamed into a file")
+            except (OSError, ModelError):
+                pass
+            assert (out / "a.bin").read_bytes() == before["output/a.bin"] and (out / "a-dir" / "y.txt").exists() and not (out / "moved" / "a.bin").exists()
+            (out / "blocker").unlink()
+            if (out / "moved").exists():
+                (out / "moved").rmdir()
+            # ---- what can't be taken: outside the four folders, a folder itself, a trash, a link, nothing at all, an unknown kind
+            (app / "logs").mkdir(exist_ok=True)
+            (app / "logs" / "l.txt").write_text("log", encoding="utf-8")
+            vd = path("voices_dir") / "zz"
+            vd.mkdir(parents=True, exist_ok=True)
+            (vd / "meta.json").write_text("{}", encoding="utf-8")
+            (out / ".trash" / "stray").mkdir(parents=True, exist_ok=True)
+            (out / ".trash" / "stray" / "s.bin").write_bytes(b"s")
+            refused = [[app / "logs" / "l.txt"], [vd], [out], [path("cache_dir")], [out / ".trash" / "stray" / "s.bin"], [out / ".trash"], [out / "not-there"], []]
+            try:
+                os.symlink(out / "a.bin", out / "link.bin")
+                refused.append([out / "link.bin"])
+            except (OSError, NotImplementedError):
+                pass   # (no right to make links here: the rule is read above)
+            snap = _trash_snap(app)
+            for bad in refused:
+                try:
+                    trash.take("thing", "x", bad, {"n": 1})
+                    raise AssertionError(f"took {bad}")
+                except ModelError:
+                    pass
+            for bad_kind, bad_rec in (("nothing-known", {"n": 1}), ("thing", {"n": "x"})):
+                try:
+                    trash.take(bad_kind, "x", parts, bad_rec)
+                    raise AssertionError("took an unknown kind or a record its kind refuses")
+                except ModelError:
+                    pass
+            assert _trash_snap(app) == snap
+            if (out / "link.bin").is_symlink():
+                (out / "link.bin").unlink()
+            assert [(i["id"], i["state"]) for i in trash.items()] == [("stray", "unreadable")], trash.items()   # a folder that is no item: listed, left alone
+            # ---- the record is outside input every time it is read
+            item = trash.take("thing", "planted", parts, {"n": 3})
+            iid = item["id"]
+            f = out / ".trash" / iid / "item.json"
+            good = json.loads(f.read_text(encoding="utf-8"))
+            snap = _trash_snap(app)
+
+            def planted(change, why):
+                bad = json.loads(json.dumps(good))
+                change(bad)
+                f.write_text(json.dumps(bad) if not isinstance(bad.get("_raw"), str) else bad["_raw"], encoding="utf-8")
+                now = {i["id"]: i for i in trash.items()}
+                assert now[iid]["state"] == "unreadable" and now[iid]["why"], f"{why}: read as {now[iid]['state']}"
+                try:
+                    trash.restore(iid)
+                    raise AssertionError(f"{why}: restored")
+                except ModelError:
+                    pass
+                assert trash.empty(None)["removed"] == [], f"{why}: emptied without being named"
+                assert {k: v for k, v in _trash_snap(app).items() if not k.endswith("item.json")} == {k: v for k, v in snap.items() if not k.endswith("item.json")}, f"{why}: files moved"
+
+            def rel(v, n=0):
+                return lambda d: d["parts"][n].__setitem__("rel", v)
+
+            planted(lambda d: d.__setitem__("id", "0" * 12), "another item's id")
+            planted(lambda d: d.__setitem__("kind", "song-of-the-future"), "an unknown kind")
+            planted(lambda d: d.__setitem__("state", "gone"), "no state")
+            planted(lambda d: d.__setitem__("record", {"n": "seven"}), "a record its kind refuses")
+            planted(lambda d: d.__setitem__("parts", []), "no parts")
+            planted(lambda d: d.__setitem__("parts", d["parts"] * 30), "too many parts")
+            planted(lambda d: d.__setitem__("parts", d["parts"] + [dict(d["parts"][0])]), "a part twice")
+            planted(lambda d: d.__setitem__("parts", d["parts"] + [{**d["parts"][0], "rel": "A.BIN"}]), "a part twice by another spelling")
+            planted(lambda d: d["parts"][0].__setitem__("dir", "no"), "dir that isn't yes or no")
+            for key in ("voices_dir", "models_dir", "logs_dir", "nowhere", None, 3):
+                planted(lambda d, key=key: d["parts"][0].__setitem__("key", key), f"the key {key!r}")
+            for r in ("../a.bin", "a-dir/../../../x", "..", ".", "", "/abs/a.bin", "C:/Windows/x", "c:x", "a\\b", "a-dir/./y", "a-dir//y", ".trash/x/y", ".TRASH/x",
+                      "a-dir/.Trash/y", "a.bin.", " a.bin", "a.bin ", "a.bin::$DATA", "a\x00b", "a\u202eb", "x" * 401, 7, None, ["a.bin"]):
+                planted(rel(r), f"the path {r!r}")
+            planted(lambda d: d.__setitem__("_raw", "{not json"), "not JSON")
+            planted(lambda d: d.__setitem__("_raw", "[1, 2]"), "not an object")
+            planted(lambda d: d.__setitem__("_raw", json.dumps({**good, "pad": "x" * trash.MAX_ITEM})), "a huge record")
+            planted(lambda d: d.__setitem__("_raw", "[" * 100000), "a record that is all brackets")
+            # a second record for the same id, in another folder: neither is believed
+            f.write_text(json.dumps(good), encoding="utf-8")
+            (app / "cache" / ".trash" / iid / "item.json").write_text(json.dumps(good), encoding="utf-8")
+            assert {i["id"]: i["state"] for i in trash.items()}[iid] == "unreadable"
+            (app / "cache" / ".trash" / iid / "item.json").unlink()
+            # label and who are only ever text
+            f.write_text(json.dumps({**good, "label": "<b>x</b>\u202e\x00" + "y" * 500, "who": {"label": ["a"], "device": "d\x1b[0m"}, "at": "soon"}), encoding="utf-8")
+            now = {i["id"]: i for i in trash.items()}[iid]
+            assert now["state"] == "held" and len(now["label"]) <= 120 and "\u202e" not in now["label"] and now["who"] == {"label": "someone", "device": "d[0m"} and now["at"] == 0.0, now
+            # the true record again: it comes back whole
+            f.write_text(json.dumps(good), encoding="utf-8")
+            assert trash.restore(iid)["whole"] is True and _trash_snap(app) == {**before, "logs/l.txt": b"log", "models/voices/zz/meta.json": b"{}", "output/.trash/stray/s.bin": b"s"}
+            # ---- a take that was cut short is settled at the next start, deleting nothing
+            calls.clear()
+            item = trash.take("thing", "cut short", parts, {"n": 5})
+            iid = item["id"]
+            f = out / ".trash" / iid / "item.json"
+            cut = {**json.loads(f.read_text(encoding="utf-8")), "state": "taking"}
+            f.write_text(json.dumps(cut), encoding="utf-8")
+            os.rename(app / "cache" / ".trash" / iid / "a-work", app / "cache" / "a-work")   # (as if the take stopped after the first folder)
+            assert {i["id"]: i["state"] for i in trash.items()}[iid] == "interrupted"
+            assert trash.settle() == [iid] and _trash_snap(app) == {**before, "logs/l.txt": b"log", "models/voices/zz/meta.json": b"{}", "output/.trash/stray/s.bin": b"s"}
+            assert calls == [], "settling a take that never finished ran its kind's restore (its record was never taken out)"
+            # ... and when a place was taken meanwhile: what can goes back, the rest stays, listed, never emptied unless named
+            item = trash.take("thing", "cut short twice", parts, {"n": 6})
+            iid = item["id"]
+            f = out / ".trash" / iid / "item.json"
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "state": "taking"}), encoding="utf-8")
+            (out / "a.bin").write_bytes(b"someone made a new one")
+            assert trash.settle() == [iid]
+            left = {i["id"]: i for i in trash.items()}[iid]
+            assert left["state"] == "interrupted" and (out / "a-dir" / "y.txt").exists() and (app / "cache" / "a-work" / "z.bin").exists()
+            assert (out / ".trash" / iid / "a.bin").read_bytes() == before["output/a.bin"] and (out / "a.bin").read_bytes() == b"someone made a new one"
+            assert trash.empty(None) == {"removed": [], "freed": 0} and trash.settle() == [], "an interrupted item was emptied, or settled twice"
+            (out / "a.bin").unlink()
+            assert trash.restore(iid)["whole"] is False and calls == [] and (out / "a.bin").read_bytes() == before["output/a.bin"]
+            # ---- emptying: the PC's, by hand; never under the from-afar mark
+            a = trash.take("thing", "to go", _trash_thing("b"), {"n": 1})
+            storage.MOVING = True   # while Storage moves the library's folders nothing goes in, comes out or is emptied
+            try:
+                snap = _trash_snap(app)
+                for fn in (lambda: trash.take("thing", "x", parts, {"n": 1}), lambda: trash.restore(a["id"]), lambda: trash.empty(None), lambda: trash.empty([a["id"]])):
+                    try:
+                        fn()
+                        raise AssertionError("the trash worked while the library's folders were being moved")
+                    except ModelError as e:
+                        assert "being moved" in str(e)
+                assert _trash_snap(app) == snap
+            finally:
+                storage.MOVING = False
+            trash.mark({"label": "Test Owner", "name": "Test phone"}, "a check")
+            try:
+                for ids in (None, [a["id"]], ["stray"]):
+                    try:
+                        trash.empty(ids)
+                        raise AssertionError("the trash was emptied from afar")
+                    except trash.AfarRefused:
+                        pass
+            finally:
+                trash.clear()
+            assert trash.marked() is None and len(trash.items()) == 2
+            assert trash.empty(["../output", "..", ".", "", "b.bin", "nothing", 7, None]) == {"removed": [], "freed": 0} and len(trash.items()) == 2
+            got = trash.empty(None)
+            assert got["removed"] == [a["id"]] and got["freed"] > 600 and [i["id"] for i in trash.items()] == ["stray"], (got, trash.items())
+            assert trash.empty(["stray"])["removed"] == ["stray"] and trash.items() == [] and not (out / ".trash" / "stray").exists()
+            assert (out / "a.bin").exists() and (out / ".trash").is_dir(), "emptying reached outside an item"
+            # ---- a long path: it goes and comes back, or is refused with nothing moved
+            deep = out / ("d" * 40) / ("e" * 40) / ("f" * 40)
+            room = 255 - len(str(deep)) - 1
+            if room > 12:
+                deep.mkdir(parents=True)
+                lf = deep / ("g" * (room - 4) + ".bin")
+                lf.write_bytes(b"long")
+                snap = _trash_snap(app)
+                try:
+                    li = trash.take("thing", "long", [out / ("d" * 40)], {"n": 9})
+                except (OSError, ModelError):
+                    assert _trash_snap(app) == snap and trash.items() == [], "a refused long path left something moved"
+                else:
+                    trash.restore(li["id"])
+                    assert _trash_snap(app) == snap and trash.items() == []
+            # ---- two threads: a take and a restore of different things don't cross
+            x, y = trash.take("thing", "x", _trash_thing("x"), {"n": 1}), None
+            errs = []
+
+            def other():
+                try:
+                    trash.take("thing", "y", _trash_thing("y"), {"n": 2})
+                except Exception as e:   # noqa: BLE001
+                    errs.append(e)
+            th = threading.Thread(target=other)
+            th.start()
+            trash.restore(x["id"])
+            th.join(30)
+            assert not errs and [i["label"] for i in trash.items()] == ["y"] and (out / "x.bin").exists() and not (out / "y.bin").exists(), (errs, trash.items())
+            # ---- an item's folder that leads somewhere else (a junction, a link) is never followed
+            def lead(link: Path, to: Path):
+                if os.name == "nt":
+                    import _winapi
+                    _winapi.CreateJunction(str(to), str(link))   # (needs no rights; Path.is_symlink() says False for it)
+                else:
+                    os.symlink(to, link, target_is_directory=True)
+            yid = trash.items()[0]["id"]
+            away = t / "away"
+            away.mkdir()
+            for key in ("output_dir", "cache_dir"):   # the item's two folders, each swapped for one that leads away
+                os.rename(trash.root(key) / yid, away / key)
+                lead(trash.root(key) / yid, away / key)
+            snap = _trash_snap(t)
+            got = trash.items()
+            if os.name == "nt":   # (a link, elsewhere, isn't listed at all)
+                assert len(got) == 1 and got[0]["state"] == "unreadable" and "link" in got[0]["why"] and got[0]["size"] == 0, got
+            else:
+                assert got == [], got
+            try:
+                trash.restore(yid)
+                raise AssertionError("an item whose folder leads elsewhere was restored")
+            except (ModelError, LookupError) as e:
+                assert os.name != "nt" or (isinstance(e, ModelError) and "link" in str(e)), e
+            assert trash.empty([yid]) == {"removed": [], "freed": 0} and trash.empty() == {"removed": [], "freed": 0}
+            trash.settle()
+            assert _trash_snap(t) == snap and not (out / "y.bin").exists(), "something moved through a folder that leads elsewhere"
+            # one folder of the two is enough to spoil it
+            os.rmdir(trash.root("cache_dir") / yid)   # (takes the junction away, not what it leads to)
+            os.rename(away / "cache_dir", trash.root("cache_dir") / yid)
+            assert trash.items()[0]["state"] == "unreadable"
+            try:
+                trash.restore(yid)
+                raise AssertionError("an item with one folder that leads elsewhere was restored")
+            except ModelError:
+                pass
+            os.rmdir(trash.root("output_dir") / yid)
+            os.rename(away / "output_dir", trash.root("output_dir") / yid)
+            # a .trash that itself leads elsewhere: nothing in it is an item
+            os.rename(trash.root("output_dir"), away / "whole")
+            lead(trash.root("output_dir"), away / "whole")
+            snap = _trash_snap(t)
+            assert trash.items()[0]["state"] == "unreadable"
+            try:
+                trash.restore(yid)
+                raise AssertionError("an item in a trash that leads elsewhere was restored")
+            except ModelError:
+                pass
+            assert trash.empty([yid]) == {"removed": [], "freed": 0} and _trash_snap(t) == snap
+            zparts = _trash_thing("z")   # and nothing more goes into it
+            snap = _trash_snap(t)
+            try:
+                trash.take("thing", "z", zparts, {"n": 3})
+                raise AssertionError("a thing went into a trash that leads elsewhere")
+            except ModelError as e:
+                assert "link" in str(e), e
+            assert _trash_snap(t) == snap and all(p.exists() for p in zparts)
+            os.rmdir(trash.root("output_dir"))
+            os.rename(away / "whole", trash.root("output_dir"))
+            assert trash.restore(yid)["whole"] and (out / "y.bin").exists() and trash.items() == []
+        finally:
+            trash.KINDS.pop("thing", None)
+            trash.clear()
+
+
+def _trash_plant(tag: str = "1") -> dict:
+    """One of each kind the trash knows, real files in the isolated folders -> their ids."""
+    from undercover.core.config import path
+    from undercover.doubleagent import project as P
+    from undercover.frontman import edits, history as H
+    from undercover.speakeasy import speak
+    _isolated_only()
+    n = int(tag)
+    cover = H.record(_fake_cover(n, "t"))
+    ed = edits.folder(cover["id"])
+    ed.mkdir(parents=True, exist_ok=True)
+    (ed / "list.json").write_text('{"edits": []}', encoding="utf-8")
+    sp = _fake_speech(n, speak, "t")
+    sid = f"{n:02d}" + "ab" * 7
+    up, cache = path("uploads_dir"), path("cache_dir")
+    (up / f"{sid}.wav").write_bytes(b"RIFF" + bytes(200))
+    (up / f"{sid}.json").write_text(json.dumps({"id": sid, "title": f"A test song {tag}", "file": f"{sid}.wav"}), encoding="utf-8")
+    (cache / "stems" / sid).mkdir(parents=True, exist_ok=True)
+    (cache / "stems" / sid / "vocals.flac").write_bytes(b"v" * 70)
+    (cache / "keys").mkdir(exist_ok=True)
+    (cache / "keys" / f"{sid}.json").write_text('{"name": "C"}', encoding="utf-8")
+    yt = cache / "youtube_songs.json"
+    links = json.loads(yt.read_text(encoding="utf-8")) if yt.exists() else {"someone-elses": "cd" * 8}
+    yt.write_text(json.dumps({**links, f"vid{tag}": sid}, indent=1), encoding="utf-8")
+    tid = f"smoke-noir-{tag}"
+    td = path("themes_dir") / tid
+    (td / "fonts").mkdir(parents=True, exist_ok=True)
+    (td / "theme.json").write_text(json.dumps({"id": tid, "name": "Smoke noir"}), encoding="utf-8")
+    (td / "theme.css").write_text(":root{}", encoding="utf-8")
+    (td / "fonts" / "a.woff2").write_bytes(b"wOF2" + bytes(30))
+    proj = P.Project.create(f"Agent Smoke {tag}", "speaking")
+    (proj.dir / "clips").mkdir(exist_ok=True)
+    (proj.dir / "clips" / "c.wav").write_bytes(b"clip" * 25)
+    return {"cover": cover["id"], "speech": sp["id"], "song": sid, "theme": tid, "project": proj.name, "job": f"tjob{n:02d}"}
+
+
+_TRASH_OWNER = {"id": "aaaaaaaaaaaa", "name": "Test phone", "sub": "11111111-2222-3333-4444-555555555555", "label": "Test Owner", "owner": True, "full": True, "groups": []}
+_TRASH_REMADE = ("cache/stems/", "cache/keys/", "cache/previews/")   # working files: made again when needed
+_TRASH_RECORDS = ("output/history.jsonl", "cache/youtube_songs.json")
+
+
+@check("the trash from afar (app/trash_api.py, the gate's \"bin\" rule): a cover, a speech, a song, a theme and a training project deleted "
+       "through Remote are moved to the trash and each comes back byte for byte; friends, full rights off and work in use refuse first; under "
+       "the from-afar mark every delete for good refuses, by its own first line and by the audit hook; the mark never outlives its request; "
+       "emptying and Restore all are the PC's; a tray's roll-off under work asked from afar goes to the trash too")
+def u_trash_afar():
+    import inspect
+    import os
+    import shutil
+    import threading
+    from types import SimpleNamespace
+    from undercover.app import phone_api, remote_api, server, trash_api
+    from undercover.core import jobs, storage, themes, trash
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    from undercover.doubleagent import api as da_api, project as P
+    from undercover.frontman import history as H, songs
+    from undercover.safehouse import api as sh_api, library
+    from undercover.speakeasy import speak
+    owner = dict(_TRASH_OWNER)
+    plain = {**owner, "full": False}
+    friend = {**owner, "id": "bbbbbbbbbbbb", "label": "A friend", "owner": False, "full": False, "groups": ["make"]}
+    pc_headers = {"Host": "127.0.0.1:7860", "Origin": "http://127.0.0.1:7860"}
+    assert {k for k in trash.KINDS} >= {"cover", "speech", "song", "theme", "project"}
+    for m, pth in (("DELETE", "/api/library/covers/0123456789"), ("DELETE", "/api/library/speech/0123456789"), ("DELETE", "/api/speak/0123456789"),
+                   ("DELETE", "/api/library/songs/0123456789abcdef"), ("DELETE", "/api/themes/smoke-noir"), ("DELETE", "/api/train/projects/agent-smoke")):
+        assert phone_api.remote_policy(m, pth)[0] == "bin", (m, pth)
+    for m, pth in (("DELETE", "/api/library/aside/some-voice"), ("DELETE", "/api/library/voices/zz/cadence"), ("POST", "/api/library/cleanup"),
+                   ("POST", "/api/library/smaller/start"), ("POST", "/api/library/smaller/keep")):
+        assert phone_api.remote_policy(m, pth)[0] == "trash", f"{m} {pth}: for good, and open from afar"
+    assert phone_api.remote_policy("POST", "/api/trash/empty")[0] == "never" and phone_api.remote_policy("GET", "/api/trash")[0] == "owner"
+    assert phone_api.policy("GET", "/api/trash")[0] == "pc" and phone_api.policy("POST", "/api/trash/restore")[0] == "pc", "a paired phone reaches the trash"
+
+    def run(who, m, pth, body=None):
+        raw = b"" if body is None else json.dumps(body).encode()
+        ask = _RemoteAsk(who, m, pth, raw, {**pc_headers, "Content-Type": "application/json"})
+        server.RemoteHandler(ask).run()
+        assert trash.marked() is None, f"the from-afar mark outlived {m} {pth}"
+        return ask.status, (ask.json() if ask.out else None)
+
+    def first_line(fn) -> str:
+        """A function's first statement after its docstring and local imports."""
+        lines = [l.strip() for l in inspect.getsource(fn).split('"""')[-1].splitlines() if l.strip()]
+        return next(l for l in lines if not l.startswith(("from ", "import ", "def ", "#")))
+
+    with isolated_data() as t:
+        app = t / "app"
+        _snap, _trash_snap = globals()["_trash_snap"], lambda base: {k: v for k, v in _snap(base).items() if not k.startswith(("logs/", "app/logs/"))}   # (the Doctor's log grows as things are said)
+        trash_api.setup()   # (as at startup: a trip to the trash is said on the PC)
+        remote_api.NOTICES.clear()
+        marks = []
+        real_mark = trash.mark
+        trash.mark = lambda who, what="": (marks.append(what), real_mark(who, what))[1]
+        try:
+            H.record(_fake_cover(0, "n"))   # (neighbours: the cover comes back between them)
+            ids = _trash_plant("1")
+            H.record(_fake_cover(40, "n"))
+            order = [i["id"] for i in H.finished()]
+            before = _trash_snap(app)
+            routes = {"cover": f"/api/library/covers/{ids['cover']}", "speech": f"/api/library/speech/{ids['speech']}", "song": f"/api/library/songs/{ids['song']}",
+                      "theme": f"/api/themes/{ids['theme']}", "project": f"/api/train/projects/{ids['project']}"}
+            # ---- who may: not a friend, not with full rights off; and each kind's own "in use" comes first
+            for who, word in ((friend, "owner"), (plain, "Full rights")):
+                for kind, pth in routes.items():
+                    status, got = run(who, "DELETE", pth)
+                    assert status == 403 and word in got["error"], (kind, status, got)
+                for m, pth in (("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty")):
+                    assert run(who, m, pth, None if m == "GET" else {})[0] == 403, (who["label"], m, pth)
+            storage.MOVING = True
+            try:
+                for kind in ("cover", "speech", "song"):
+                    status, got = run(owner, "DELETE", routes[kind])
+                    assert status == 400 and "being moved" in got["error"], (kind, status, got)
+            finally:
+                storage.MOVING = False
+            da_api.ACTIVE[ids["project"]] = {"job": SimpleNamespace(finished=False)}
+            try:
+                status, got = run(owner, "DELETE", routes["project"])
+                assert status == 400 and "busy" in got["error"], (status, got)
+            finally:
+                da_api.ACTIVE.pop(ids["project"], None)
+            assert _trash_snap(app) == before and trash.items() == [] and not remote_api.NOTICES, "a refused delete changed something"
+            assert run(owner, "DELETE", "/api/library/covers/ffffffffff")[0] == 404 and run(owner, "DELETE", "/api/themes/no-such-theme")[0] == 404
+            # ---- the five kinds, deleted from afar
+            for kind, pth in routes.items():
+                status, got = run(owner, "DELETE", pth)
+                assert status == 200 and got.get("ok"), (kind, status, got)
+            held = trash.items()
+            assert sorted(i["kind"] for i in held) == ["cover", "project", "song", "speech", "theme"] and all(i["state"] == "held" for i in held), held
+            assert all(i["who"] == {"label": "Test Owner", "device": "Test phone"} for i in held)
+            assert {i["kind"]: i["label"] for i in held}["song"] == "A test song 1" and {i["kind"]: i["label"] for i in held}["cover"] == "Cover 1"
+            assert ids["cover"] not in [i["id"] for i in H.finished()] and ids["cover"] not in (path("output_dir") / "history.jsonl").read_text(encoding="utf-8")
+            assert ids["speech"] not in [x["id"] for x in speak._finished()] and ids["song"] not in library._song_metas()
+            assert sorted(c["id"] for c in library.covers()) == sorted(i for i in order if i != ids["cover"])
+            for gone in (lambda: themes.find(ids["theme"]), lambda: P.Project.load(ids["project"])):
+                try:
+                    gone()
+                    raise AssertionError("still listed after its delete")
+                except (LookupError, ModelError):
+                    pass
+            now = _trash_snap(app)
+            links = json.loads(now["cache/youtube_songs.json"])
+            assert links == {"someone-elses": "cd" * 8}, links
+            assert not [k for k in now if k.startswith(_TRASH_REMADE)], "working files of a deleted thing were kept"
+            everything = list(now.values())
+            lost = [k for k, v in before.items() if not k.startswith(_TRASH_REMADE) and k not in _TRASH_RECORDS and v not in everything]
+            assert not lost, f"deleted from afar and gone for good: {lost}"
+            said = [n["what"] for n in remote_api.NOTICES]
+            assert len(said) == 5 and all("trash" in w and "Restore" in w for w in said) and all(n["who"] == "Test Owner" for n in remote_api.NOTICES), said
+            assert any("the cover “Cover 1”" in w for w in said) and any("the training project" in w and ids["project"] in w for w in said), said
+            assert len(marks) >= 5, "a delete from afar ran without the mark"
+            # ---- the trash from afar: read it, restore one at a time; never empty it, never all at once
+            marks.clear()
+            status, got = run(owner, "GET", "/api/trash")
+            dump = json.dumps(got)
+            assert status == 200 and len(got["items"]) == 5 and got["size"] > 0 and str(t) not in dump and str(t).replace("\\", "\\\\") not in dump, got
+            assert all(set(i) == {"id", "kind", "label", "at", "who", "state", "files", "size"} for i in got["items"]), got["items"][0]
+            status, err = run(owner, "POST", "/api/trash/empty", {})
+            assert status == 403 and "the PC" in err["error"] and len(trash.items()) == 5
+            status, err = run(owner, "POST", "/api/trash/restore", {"all": True})
+            assert status == 403 and "at the PC" in err["error"] and len(trash.items()) == 5, (status, err)
+            for bad in ({}, {"id": "../x"}, {"id": 7}, {"id": "0" * 12}):
+                assert run(owner, "POST", "/api/trash/restore", bad)[0] == 404 and len(trash.items()) == 5, bad
+            in_the_way = path("themes_dir") / ids["theme"]   # a place that was taken meanwhile: said plainly, nothing changed
+            in_the_way.mkdir()
+            status, err = run(owner, "POST", "/api/trash/restore", {"id": {i["kind"]: i["id"] for i in held}["theme"]})
+            assert status == 409 and ids["theme"] in err["error"] and len(trash.items()) == 5, (status, err)
+            in_the_way.rmdir()
+            # a second song's stems alone: working files, removed as at the PC; the song stays and nothing goes to the trash
+            two = _trash_plant("2")
+            status, got = run(owner, "DELETE", f"/api/library/songs/{two['song']}?stems_only=1")
+            assert status == 200 and not (path("cache_dir") / "stems" / two["song"]).exists() and (path("uploads_dir") / f"{two['song']}.wav").exists()
+            assert len(trash.items()) == 5 and (path("cache_dir") / "keys" / f"{two['song']}.json").exists()
+            remote_api.NOTICES.clear()
+            marks.clear()
+            by_kind = {i["kind"]: i["id"] for i in held}
+            for kind in ("project", "theme", "song", "speech", "cover"):
+                status, got = run(owner, "POST", "/api/trash/restore", {"id": by_kind[kind]})
+                assert status == 200 and len(got["restored"]) == 1, (kind, status, got)
+            assert trash.items() == [] and marks == [], f"restoring ran under the delete mark: {marks}"
+            assert len(remote_api.NOTICES) == 5 and all("Restore" in n["what"] for n in remote_api.NOTICES), list(remote_api.NOTICES)
+            after = _trash_snap(app)
+            keep = lambda snap: {k: v for k, v in snap.items() if not k.startswith(_TRASH_REMADE) and k not in _TRASH_RECORDS
+                                 and not k.startswith(("uploads/02", "output/t02", "output/speech/", "cache/converted/t02", "cache/converted/edits/", "themes/smoke-noir-2", "cache/training/agent-smoke-2"))}
+            assert keep(after) == keep(before), sorted(set(keep(after)) ^ set(keep(before)))
+            mine = {k: v for k, v in before.items() if k.startswith(("output/speech/", "cache/converted/edits/"))}
+            assert len(mine) >= 3 and all(after.get(k) == v for k, v in mine.items()), "the speech's files or the cover's edit list didn't come back as they were"
+            assert [i["id"] for i in H.finished() if i["id"] in order] == order, "the cover's line came back out of place"
+            line = next(i for i in H.finished() if i["id"] == ids["cover"])
+            assert Path(line["output"]).is_file() and Path(line["converted_vocal"]).is_file() and line["title"] == "Cover 1"
+            assert json.loads(after["cache/youtube_songs.json"])["vid1"] == ids["song"] and ids["song"] in library._song_metas()
+            assert ids["speech"] in [x["id"] for x in speak._finished()] and themes.find(ids["theme"])[0].is_dir() and P.Project.load(ids["project"]).name == ids["project"]
+            # ---- a theme saved from afar over one of the same name: the version it replaces goes to the trash
+            def a_theme(name):
+                return {"json": {"id": "smoke-afar", "name": name}, "css": _theme_css("smoke-afar"),
+                        "fonts": [{"file": "Manrope.woff2", "data": __import__("base64").b64encode(b"wOF2xx").decode()}]}
+            there = path("themes_dir") / "smoke-afar"
+            status, _ = run(owner, "POST", "/api/themes", a_theme("One"))
+            assert status == 200 and trash.items() == [] and there.is_dir(), status   # (nothing was replaced)
+            one = {f.relative_to(there).as_posix(): f.read_bytes() for f in there.rglob("*") if f.is_file()}
+            status, _ = run(owner, "POST", "/api/themes", a_theme("Two"))
+            now_held = trash.items()
+            assert status == 200 and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["Two"], status
+            assert len(now_held) == 1 and now_held[0]["kind"] == "theme" and now_held[0]["state"] == "held" and now_held[0]["label"].startswith("smoke-afar") \
+                and now_held[0]["who"]["label"] == "Test Owner", now_held
+            was = path("themes_dir") / ".trash" / now_held[0]["id"] / "smoke-afar"
+            assert {f.relative_to(was).as_posix(): f.read_bytes() for f in was.rglob("*") if f.is_file()} == one, "the earlier version isn't whole in the trash"
+            status, err = run(owner, "POST", "/api/trash/restore", {"id": now_held[0]["id"]})   # its place is taken by the new one: said, nothing changed
+            assert status == 409 and len(trash.items()) == 1 and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["Two"], (status, err)
+            themes.delete("smoke-afar")   # (at the PC, for good: the new version, in this check's own folder)
+            assert trash.restore(now_held[0]["id"])["whole"] and trash.items() == []
+            assert {f.relative_to(there).as_posix(): f.read_bytes() for f in there.rglob("*") if f.is_file()} == one
+            real_fsutil = themes.fsutil   # the new one can't go in: the earlier version comes back out of the trash
+
+            def no_way(fn):
+                raise OSError("the folder is in use")
+            themes.fsutil = SimpleNamespace(retry=no_way)
+            try:
+                status, _ = run(owner, "POST", "/api/themes", a_theme("Three"))
+            finally:
+                themes.fsutil = real_fsutil
+            assert status >= 400 and trash.items() == [] and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["One"], status
+            assert {f.relative_to(there).as_posix(): f.read_bytes() for f in there.rglob("*") if f.is_file()} == one
+            assert not [d.name for d in path("themes_dir").iterdir() if d.name.startswith((".incoming-", ".old-"))], "a staging folder stayed behind"
+            themes.save(a_theme("Four"))   # at the PC a save over is as it was: nothing goes to the trash
+            assert trash.items() == [] and [x["name"] for x in themes.listing() if x["id"] == "smoke-afar"] == ["Four"]
+            themes.delete("smoke-afar")
+            remote_api.NOTICES.clear()
+            # ---- at the PC: Restore all and emptying
+            trash.mark(owner, "a check")
+            try:
+                H.bin_cover(two["cover"])
+                speak.delete_speech(two["speech"])
+                themes.delete(two["theme"])
+            finally:
+                trash.clear()
+            r = server._Replay("/api/trash/restore", {"all": True})
+            assert trash_api.handle(r, "POST", "/api/trash/restore") and r.status == 200 and len(r.out["restored"]) == 3 and r.out["failed"] == [] and r.out["items"] == [], r.out
+            trash.mark(owner, "a check")
+            try:
+                themes.delete(two["theme"])
+            finally:
+                trash.clear()
+            r = server._Replay("/api/trash/empty", {})
+            assert trash_api.handle(r, "POST", "/api/trash/empty") and r.status == 200 and len(r.out["removed"]) == 1 and r.out["freed"] > 0 and trash.items() == []
+            assert not (path("themes_dir") / two["theme"]).exists()
+            r = server._Replay("/api/trash", {})
+            assert trash_api.handle(r, "GET", "/api/trash") and r.out == {"items": [], "size": 0}
+            # ---- under the mark, a delete for good refuses at its own first line ...
+            item = next(i for i in H.finished() if i["id"] == ids["cover"])
+            proj = P.Project.load(ids["project"])
+            td = path("themes_dir") / ids["theme"]
+            for_good = {"cover": (sh_api._rm_cover, (item,)), "speech": (speak._rm_speech, (ids["speech"],)), "song": (songs._rm_song, (ids["song"],)),
+                        "stems": (songs._rm_song, (ids["song"], True)), "theme": (themes._drop, (td,)), "project": (proj._rm, ()), "emptying": (trash.empty, ())}
+            for name, (fn, _) in for_good.items():
+                assert first_line(fn).startswith(("trash.never_afar(", "never_afar(")), f"{name}: its delete for good doesn't start with the from-afar refusal ({first_line(fn)})"
+            snap = _trash_snap(app)
+            trash.mark(owner, "a check")
+            try:
+                for name, (fn, args) in for_good.items():
+                    try:
+                        fn(*args)
+                        raise AssertionError(f"{name}: deleted for good under the from-afar mark")
+                    except trash.AfarRefused:
+                        pass
+                assert _trash_snap(app) == snap
+                # ---- ... and the audit hook refuses what slips past: remove, rmdir, rmtree, a rename onto a file, in every library folder
+                out, up, cache, vd = path("output_dir"), path("uploads_dir"), path("cache_dir"), path("voices_dir")
+                (vd / "zz").mkdir(parents=True, exist_ok=True)
+                (vd / "zz" / "meta.json").write_text("{}", encoding="utf-8")
+                (up / "empty-dir").mkdir()
+                (out / "spare.bin").write_bytes(b"spare")
+                (t / "elsewhere").mkdir()
+                (t / "elsewhere" / "e.bin").write_bytes(b"e")
+                snap = _trash_snap(t)
+                a_file = out / f"t01.mp3"
+                tries = {
+                    "os.remove (covers)": lambda: os.remove(a_file), "Path.unlink (songs)": lambda: (up / f"{ids['song']}.wav").unlink(),
+                    "os.rmdir (songs)": lambda: os.rmdir(up / "empty-dir"), "shutil.rmtree (themes)": lambda: shutil.rmtree(td),
+                    "shutil.rmtree, errors ignored (a project)": lambda: shutil.rmtree(proj.dir, ignore_errors=True),
+                    "os.replace onto a file (covers)": lambda: os.replace(out / "spare.bin", a_file),
+                    "os.rename onto a file (songs)": lambda: os.rename(out / "spare.bin", up / f"{ids['song']}.json"),
+                    "remove (a voice)": lambda: os.remove(vd / "zz" / "meta.json"), "rmtree (a voice)": lambda: shutil.rmtree(vd / "zz"),
+                    "remove (a project's file)": lambda: os.remove(proj.dir / "project.json"),
+                    "os.replace onto a project's file": lambda: os.replace(out / "spare.bin", proj.dir / "project.json"),
+                    "a rename out of the library": lambda: os.rename(a_file, t / "elsewhere" / "gone.mp3"),
+                    "a folder renamed out of the library": lambda: os.rename(td, t / "elsewhere" / "theme"),
+                    "remove (the history)": lambda: os.remove(out / "history.jsonl"),
+                    "storage.remove_files": lambda: storage.remove_files([a_file], [out]),
+                    "storage.remove_files, a folder": lambda: storage.remove_files([], [path("themes_dir")], dirs=[td]),
+                    "a bytes path": lambda: os.remove(os.fsencode(a_file)),
+                    "another spelling": lambda: os.remove(str(a_file).upper() if os.name == "nt" else a_file),
+                }
+                for name, fn in tries.items():
+                    try:
+                        fn()
+                        raise AssertionError(f"{name}: went through under the from-afar mark")
+                    except trash.AfarRefused:
+                        pass
+                assert _trash_snap(t) == snap, "something changed under the mark"
+                # what the mark leaves alone: a rename to a free place, files outside the library, another thread
+                os.rename(out / "spare.bin", out / "spare2.bin")
+                os.remove(t / "elsewhere" / "e.bin")
+                done = []
+                th = threading.Thread(target=lambda: (os.remove(out / "spare2.bin"), done.append(trash.marked())))
+                th.start()
+                th.join(30)
+                assert done == [None] and not (out / "spare2.bin").exists(), "the mark reached another thread"
+                # working files a delete names itself, and nothing wider
+                st = cache / "stems" / "feedfacefeedface"
+                st.mkdir(parents=True)
+                (st / "v.flac").write_bytes(b"v")
+                (cache / "stems" / "other").mkdir()
+                for bad in (cache, cache / "training" / ids["project"], cache / "training", cache / ".trash" / "x", cache / "stems" / ".." / "training",
+                            cache / "stems" / ".TRASH" / "y", out / "t01.mp3", up, t / "elsewhere"):
+                    try:
+                        trash.allow(bad)
+                        raise AssertionError(f"allowed {bad}")
+                    except trash.AfarRefused:
+                        pass
+                trash.allow(st)
+                shutil.rmtree(st)
+                try:
+                    os.rmdir(cache / "stems" / "other")
+                    raise AssertionError("a neighbour of an allowed path went")
+                except trash.AfarRefused:
+                    pass
+            finally:
+                trash.clear()
+            # without the mark every one of them works, here and on any thread (the hook's first line)
+            os.rmdir(up / "empty-dir")
+            os.rmdir(cache / "stems" / "other")
+            (out / "spare.bin").write_bytes(b"1")
+            (out / "spare3.bin").write_bytes(b"2")
+            os.replace(out / "spare.bin", out / "spare3.bin")
+            os.remove(out / "spare3.bin")
+            shutil.rmtree(vd / "zz")
+            # ---- the mark is one request on one thread, whatever happens in it
+            real = server.Handler.do_DELETE
+            seen = []
+
+            def boom(self):
+                seen.append(trash.marked())
+                raise RuntimeError("a route that blew up")
+            server.Handler.do_DELETE = boom
+            try:
+                ask = _RemoteAsk(owner, "DELETE", routes["cover"], b"", pc_headers)
+                try:
+                    server.RemoteHandler(ask).run()
+                    raise AssertionError("the route's error was swallowed")
+                except RuntimeError:
+                    pass
+                assert seen and seen[0] and seen[0]["label"] == "Test Owner" and trash.marked() is None, "the mark stayed after a request that raised"
+                seen.clear()
+            finally:
+                server.Handler.do_DELETE = real
+            h = server.RemoteHandler(_RemoteAsk(owner, "DELETE", routes["cover"], b"", pc_headers))
+            assert h._gate("DELETE") is False and trash.marked() is None, "the gate alone let a delete in without the mark"
+            # ---- a tray's roll-off under work asked from afar: to the trash (at the PC it is for good, as before)
+            from undercover.core import tray
+            trash.empty(None)
+            for i in range(tray.TRAY_SIZE + 2):
+                jobs.RUNNING.job = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"})
+                try:
+                    H.record(_fake_cover(100 + i, "r"))
+                    _fake_speech(50 + i, speak, "r")
+                finally:
+                    jobs.RUNNING.job = None
+            rolled = trash.items()
+            assert rolled and {i["kind"] for i in rolled} == {"cover", "speech"} and all(i["state"] == "held" and i["who"]["label"] == "Test Owner" for i in rolled), rolled
+            n_c, n_s = len(H.finished()), len(speak._finished())
+            for i in rolled:
+                trash.restore(i["id"])
+            assert len(H.finished()) == n_c + sum(i["kind"] == "cover" for i in rolled) and len(speak._finished()) == n_s + sum(i["kind"] == "speech" for i in rolled)
+            assert jobs.running_afar() is None and jobs.afar_of_request() is None
+            jobs.ORIGIN.h = SimpleNamespace(afar=dict(owner), remote=False, device=None)
+            try:
+                assert jobs.afar_of_request() == {"label": "Test Owner", "device": "Test phone"} and jobs.Job("cover").afar == {"label": "Test Owner", "device": "Test phone"}
+            finally:
+                jobs.ORIGIN.h = None
+            assert jobs.Job("cover").afar is None
+            # a job run inside another's thread (a training's steps) hands the thread back as it found it
+            outer, seen_in = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"}, kind="train"), []
+            inner = jobs.Job("smoke-inner")
+            jobs.RUNNING.job = outer
+            try:
+                jobs.run_job(inner, lambda j: seen_in.append(jobs.RUNNING.job))
+                assert seen_in == [inner] and jobs.RUNNING.job is outer, "a nested job wiped the outer job's place"
+            finally:
+                jobs.RUNNING.job = None
+            # restore takes its kind's lock before the trash's, as that kind's delete does: no two threads can hold one each
+            assert trash.KINDS["cover"]["lock"] is H.LOCK and trash.KINDS["speech"]["lock"] is speak.LOCK
+            trash.mark(owner, "a check")
+            try:
+                H.bin_cover(ids["cover"])
+            finally:
+                trash.clear()
+            cid, got_lock, done = trash.items()[0]["id"], threading.Event(), []
+            with H.LOCK:   # (as a cover finishing would hold it)
+                th = threading.Thread(target=lambda: (got_lock.set(), done.append(trash.restore(cid)["whole"])))
+                th.start()
+                got_lock.wait(10)
+                th.join(0.5)
+                assert th.is_alive() and not done and len(trash.items()) == 1, "restore went ahead without the cover's own lock"
+                assert trash._LOCK.acquire(timeout=5), "restore waits for the cover's lock while holding the trash's: a cover finishing now would never get it"
+                trash._LOCK.release()
+            th.join(30)
+            assert done == [True] and trash.items() == []
+            jobs.RUNNING.job = SimpleNamespace(afar={"label": "Test Owner", "device": "Test phone"})   # what such a job starts carries it on
+            try:
+                assert jobs.Job("cover").afar == {"label": "Test Owner", "device": "Test phone"}
+            finally:
+                jobs.RUNNING.job = None
+            # ---- work that is started again is still its asker's: Resume, a game's pause, a restart, tonight's queue
+            from undercover.core import worklist
+            who, made = {"label": "Test Owner", "device": "Test phone"}, []
+
+            def again(spec):   # (a module's resumer: a new job with no request and no word of who asked)
+                j = jobs.Job("smoke-afar")
+                j.resume_spec = {"kind": "smoke-afar", "label": spec["label"]}
+                made.append(j)
+                return j
+            old_port, old_state = jobs.PORT, worklist._STATE
+            jobs.PORT, worklist._STATE = 7999, None   # a scratch queue file in the test's own cache
+            worklist.RESUMERS["smoke-afar"] = again
+            worklist.KINDS["smoke-afar"] = {"run": None, "estimate": lambda item: {"total": 1}, "target": lambda x: x, "label": lambda i: "a check",
+                                            "follows": None, "shown": None, "modes": (), "options": None, "person": None, "live": None}
+            try:
+                jobs.ORIGIN.h = SimpleNamespace(afar=dict(owner), remote=False, device=None)
+                try:
+                    first = jobs.Job("smoke-afar")
+                    first.resume_spec = {"kind": "smoke-afar", "label": "asked from afar"}
+                    worklist.add("smoke-afar", "queued from afar")
+                finally:
+                    jobs.ORIGIN.h = None
+                mine = jobs.Job("smoke-afar")
+                mine.resume_spec = {"kind": "smoke-afar", "label": "asked at the PC"}
+                worklist.add("smoke-afar", "queued at the PC")
+                assert first.resume_spec["afar"] == who and "afar" not in mine.resume_spec
+                assert worklist._same(first.resume_spec, {"kind": "smoke-afar", "label": "asked from afar"}), "who asked became part of what the work is"
+                worklist.remember(first)
+                worklist.remember(mine)
+                assert [s.get("afar") for s in worklist._state()["resume"]] == [who, None]
+                assert [i.get("afar") for i in worklist._state()["queue"]] == [who, None]
+                shown = worklist.status()
+                assert not any("afar" in r for r in shown["resume"] + shown["queue"]), "the queue's listing says who asked"
+                worklist._STATE = None   # (as after a restart: read from its file)
+                out = worklist.resume_all()
+                assert not out.get("problems") and [j.afar for j in made] == [who, None], (out.get("problems"), [j.afar for j in made])
+                assert made[0].resume_spec["afar"] == who and "afar" not in made[1].resume_spec   # a second pause keeps it
+                assert jobs.asked_afar() is None
+                worklist.restore([dict(first.resume_spec)], start=False)   # after a crash: the heartbeat's copy of the spec
+                worklist.resume_all()
+                assert made[-1].afar == who and worklist._state()["resume"] == []
+                # a held entry that goes to tonight's queue takes its asker along
+                worklist.QUEUE_AS["smoke-afar"] = lambda spec: ("smoke-afar", "moved to tonight")
+                worklist.restore([dict(first.resume_spec)], start=False)
+                worklist.to_queue(worklist._state()["resume"][0]["id"])
+                assert [i.get("afar") for i in worklist._state()["queue"] if i["target"] == "moved to tonight"] == [who]
+                src = inspect.getsource(worklist._run_item)
+                assert 'with jobs.asked_by(item.get("afar")):\n        job = jobs.Job("night")' in src.replace("\r\n", "\n"), "a queue item's job no longer takes its asker"
+                # what a spec says of its asker is two short strings or nothing; a spec without one changes nothing
+                with jobs.asked_by("the owner"):
+                    assert jobs.Job("smoke-afar").afar is None
+                with jobs.asked_by({"label": "L" * 500, "device": 7}):
+                    assert jobs.Job("smoke-afar").afar == {"label": "L" * 80, "device": "7"}
+                with jobs.asked_by(who):
+                    with jobs.asked_by(None):
+                        assert jobs.asked_afar() == who
+                    try:
+                        with jobs.asked_by({"label": "another"}):
+                            raise KeyError("x")
+                    except KeyError:
+                        pass
+                    assert jobs.asked_afar() == who
+                assert jobs.asked_afar() is None and jobs.Job("smoke-afar").afar is None
+            finally:
+                worklist.RESUMERS.pop("smoke-afar", None)
+                worklist.KINDS.pop("smoke-afar", None)
+                worklist.QUEUE_AS.pop("smoke-afar", None)
+                jobs.PORT, worklist._STATE = old_port, old_state
+                jobs.ORIGIN.h = None
+            # ---- a cover's line comes back with no path its item doesn't vouch for
+            elsewhere = str(t / "not-undercovers" / "x.wav")
+            trash.mark(owner, "a check")
+            try:
+                H.bin_cover(ids["cover"])
+            finally:
+                trash.clear()
+            cid = trash.items()[0]["id"]
+            f = next(x for x in (trash.root(k) / cid / "item.json" for k in trash.KEYS) if x.is_file())
+            data = json.loads(f.read_text(encoding="utf-8"))
+            kept_in = str(path("cache_dir") / "converted" / "gone-but-ours.flac")
+            named = set(data["record"]["paths"])
+            assert "output" in named and data["record"]["song"] is None, data["record"]
+            unnamed = [k for k in H.PATH_FIELDS if k not in named]
+            data["record"]["line"].update({"song": elsewhere, "stems_note": "left as it was"}, **{k: elsewhere for k in unnamed[:1]}, **{k: kept_in for k in unnamed[1:]})
+            f.write_text(json.dumps(data), encoding="utf-8")
+            assert trash.restore(cid)["whole"]
+            line = next(i for i in H._load() if i["id"] == ids["cover"])
+            assert line["song"] is None and all(line[k] is None for k in unnamed[:1]) and all(line[k] == kept_in for k in unnamed[1:]), line
+            assert Path(line["output"]).exists() and storage._inside(Path(line["output"]), path("output_dir")) and line["stems_note"] == "left as it was"
+            assert json.dumps(elsewhere)[1:-1] not in json.dumps(H._load()), "a path from outside UnderCover's folders came back in a cover's line"
+        finally:
+            trash.mark = real_mark
+            trash.clear()
+            jobs.RUNNING.job = None
+            storage.MOVING = False
+
+
+@check("the trash is left alone by everything that cleans or walks the library: Clean up, Make smaller's list, both trays' roll-off, the "
+       "startup's look at the trash and at moved folders, the listings; the vault neither copies it nor restores into it. Its files are the "
+       "same bytes after all of them, and every kind then comes back")
+def u_trash_walkers():
+    from undercover.app import trash_api
+    from undercover.core import relocate, themes, trash, tray, vault
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    from undercover.doubleagent import project as P
+    from undercover.frontman import history as H, songs
+    from undercover.safehouse import library, smaller
+    from undercover.speakeasy import speak
+    with isolated_data() as t:
+        app = t / "app"
+        try:
+            ids = _trash_plant("1")
+            trash.mark(_TRASH_OWNER, "a check")
+            try:
+                H.bin_cover(ids["cover"])
+                speak.delete_speech(ids["speech"])
+                songs.remove_song(ids["song"])
+                themes.delete(ids["theme"])
+                P.Project.load(ids["project"]).delete()
+            finally:
+                trash.clear()
+            in_trash = lambda: {k: v for k, v in _trash_snap(app).items() if "/.trash/" in k}
+            held = in_trash()
+            assert len(trash.items()) == 5 and len(held) >= 5 + 11, sorted(held)
+            assert {k.split("/")[0] for k in held} == {"output", "uploads", "themes", "cache"}
+            # the listings don't show what is in the trash
+            assert not library.covers() and not library.songs() and not [x for x in speak.list_speech() if x["id"] == ids["speech"]]
+            assert not [p for p in P.list_projects() if p.get("name") == ids["project"]] and ids["theme"] not in json.dumps(themes.listing())
+            # Clean up: every group, ticked
+            _trash_plant("2")
+            groups = library._cleanup_groups()
+            named = json.dumps({k: [str(x) for x in v.get("paths", [])] for k, v in groups.items()})
+            assert ".trash" not in named, "Clean up lists the trash"
+            library.clean_up(set(groups))
+            assert in_trash() == held, "Clean up changed the trash"
+            # Make smaller's list
+            rows = smaller.overview()
+            assert ".trash" not in json.dumps(rows, default=str) and in_trash() == held
+            # both trays roll off, at the PC
+            for i in range(tray.TRAY_SIZE + 3):
+                H.record(_fake_cover(200 + i, "w"))
+                _fake_speech(60 + i, speak, "w")
+            assert in_trash() == held and len(trash.items()) == 5, "a roll-off at the PC reached the trash"
+            # the startup: the trash's own look, and the moved-folder rewrite (a dry run of the real move, then another folder's for real)
+            trash_api.setup()
+            assert in_trash() == held and len(trash.items()) == 5
+            relocate.rewrite(str(app), str(t / "moved"), dry_run=True)
+            relocate.rewrite(str(t / "was-here-once"), str(t / "is-here-now"))
+            assert in_trash() == held
+            # the vault: nothing of the trash goes in, nothing comes out into it
+            keys = [k for _, k, _ in vault.items("everything")]
+            assert keys and not [k for k in keys if ".trash" in k.lower()], [k for k in keys if ".trash" in k.lower()][:3]
+            for key in ("covers/.trash/0123456789ab/x.mp3", "songs/.TRASH/a/b.wav", "settings/themes/.trash/a/theme.css", "training/.trash/x/project.json",
+                        "covers/.trash./x.mp3", "covers/speech/.trash /x.wav", "voices/zz/.Trash/model.pth"):
+                try:
+                    vault.target_of(key)
+                    raise AssertionError(f"the vault would restore to {key}")
+                except ModelError:
+                    pass
+            assert vault.target_of("covers/trash/x.mp3") == path("output_dir") / "trash" / "x.mp3"   # (a folder of the user's called trash is theirs)
+            assert in_trash() == held, "something walked into the trash"
+            # and all of it comes back
+            for i in trash.items():
+                trash.restore(i["id"])
+            assert trash.items() == [] and not in_trash()
+            assert ids["cover"] in [c["id"] for c in library.covers()] and ids["song"] in library._song_metas() and themes.find(ids["theme"])[0].is_dir()
+            assert ids["speech"] in [x["id"] for x in speak.list_speech()] and P.Project.load(ids["project"]).name == ids["project"]
+        finally:
+            trash.clear()
+
+
+@check("the trash on the page (web/trash.js, Storage's Trash row): Restore is offered from afar; deleting for good, emptying and Restore all "
+       "are the PC's and ask twice; the server's words are escaped; Storage loads it")
+def u_trash_page():
+    web = ROOT / "undercover" / "web"
+    page, js, rooms = ((web / n).read_text(encoding="utf-8") for n in ("index.html", "trash.js", "rooms.js"))
+    assert 'id="tr-row"' in page and 'data-open="trash"' in page and 'id="tr-body"' in page and '<script src="/static/trash.js"></script>' in page
+    row = page[page.index('id="tr-row"') - 30:page.index('id="tr-body"')]
+    assert "data-pc" not in row, "the Trash row is hidden from afar: Restore is offered there"
+    assert "trashLoad()" in rooms and "const TRASH = {" in js
+    back = js[js.index("data-trash-back="):js.index("data-trash-rm=")]
+    assert "data-pc" not in back, "Restore is hidden from afar"
+    rm = js[js.index("data-trash-rm="):js.index("trash-all")]
+    assert "data-pc" in rm and 'class="row trash-all" data-pc' in js, "deleting for good or emptying is offered from afar"
+    assert "CONFIRM_MS" in js and js.count("TRASH.ask !== id") == 1 and "4000" in js, "emptying lost its second click"
+    assert "esc(x.label)" in js and "esc(x.why" in js and "esc(x.id)" in js and "${x.label}" not in js and "${x.why}" not in js
+    assert 'dataset.client === "phone"' in js, "a paired phone is offered a trash it can't read"
+    assert "setInterval" not in js, "the page empties or polls the trash by itself"
+
+
 @check("Remote on the PC, the gate (app/server.RemoteHandler, app/phone_api.ROUTES' fifth column): every route has a rule; what the PC keeps for itself is refused for the owner too (a folder or file from outside, a window on the PC, a program, a listener, phone pairing, the yt-dlp update, Link, Unlink, Remote on or off); deletes wait for the trash; with full rights off the owner has a phone's routes and Remote's own; anyone but the owner, a removed device and an unlisted route get nothing; the PC's address, Host, Origin or a cookie on a request change nothing, and the PC's own checks refuse if one is ever reached; no answer carries a cookie; the diagnostics file holds no Remote secret")
 def u_remote_gate():
     import re
     from undercover.app import phone_api, remote_api, server
     from undercover.core import remote
     rules = {r: 0 for r in phone_api.REMOTE_RULES}
-    for m, rx, pol, what, afar in phone_api.ROUTES:
+    for m, rx, pol, what, afar, guest in phone_api.ROUTES:
         assert afar in phone_api.REMOTE_RULES, (m, rx, afar)
         assert pol != "pc" or afar != "yes", f"a PC-only route open to everyone from afar: {m} {rx}"
         assert pol != "open" or afar in ("yes", "never"), (m, rx)
+        assert guest in phone_api.GUEST_RULES and (guest is None or (afar == "yes" and pol != "pc")), f"a guest's rule on a route that isn't everyone's: {m} {rx}"
         rules[afar] += 1
     samples = PHONE_SAMPLES
     rule_of = lambda m, p: phone_api.remote_policy(m, p)[0]
+    # the guest column (sharing, being built): what a person the owner invited could ever be given is written down twice,
+    # in the table and here, row by row. A route on neither list is never a guest's, and a new row is None until both say so
+    _id = phone_api._ID
+    guests = {
+        "all": [
+        ("GET", r"/|/index\.html"), ("GET", r"/static/(manifest\.webmanifest|icon-192\.png|icon-512\.png)"), ("GET", r"/static/.+"),
+        ("GET", r"/api/status"), ("GET", r"/api/jobs"), ("GET", rf"/api/jobs/{_id}/events"),
+        ("POST", rf"/api/jobs/{_id}/cancel"), ("GET", r"/api/themes"),
+        ("GET", rf"/api/themes/{_id}/(theme\.css|preview\.png|fonts/{_id})")],
+        "make": [
+        ("GET", r"/files/.+"), ("GET", r"/api/voices"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
+        ("GET", rf"/api/songs/{_id}(/key)?"), ("POST", r"/api/upload"), ("POST", r"/api/estimate"), ("POST", r"/api/covers"),
+        ("POST", r"/api/preview"), ("POST", r"/api/songs/youtube"), ("POST", rf"/api/history/{_id}/again"), ("POST", rf"/api/history/{_id}/octaves"),
+        ("POST", rf"/api/songs/{_id}/presep"), ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)"), ("POST", r"/api/speak/estimate"),
+        ("POST", r"/api/speak/warm"), ("POST", r"/api/speak"), ("POST", rf"/api/speak/{_id}/(rename|keep|unkeep)"),
+        ("GET", r"/api/library/(summary|covers|speech|songs|voices)"), ("GET", r"/api/library/covers/zip"),
+        ("POST", rf"/api/library/(covers|speech)/{_id}/(rename|keep|unkeep)")],
+    }
+    told = {g: sorted((m, rx) for m, rx, *_, guest in phone_api.ROUTES if guest == g) for g in guests}
+    assert told == {g: sorted(rows) for g, rows in guests.items()}, "the table's guest column and this list differ"
+    guest_of = phone_api.guest_rule
+    # by example: never a guest's, whatever their groups. The one-shot (it may find, install and train voices), getting,
+    # removing and training voices, thumbs (the owner's ear), the night queue and Pause, and everything about the PC itself
+    for m, p in (("POST", "/api/auto"), ("GET", "/api/auto/plan"), ("GET", "/api/search"), ("POST", "/api/voices/install"), ("POST", "/api/voices/upload"),
+                 ("DELETE", "/api/voices/a-voice"), ("POST", "/api/speak/cadence"), ("POST", "/api/speak/newvoice"), ("GET", "/api/train/projects"),
+                 ("POST", "/api/train/projects"), ("GET", "/api/library/training"), ("GET", "/api/ear"), ("POST", "/api/ear/rate"),
+                 ("GET", "/api/work"), ("POST", "/api/work/pause"), ("POST", "/api/work/add"), ("POST", "/api/work/settings"), ("GET", "/api/work/candidates"),
+                 ("GET", "/api/addons"), ("GET", "/api/storage"), ("GET", "/api/doctor"), ("POST", "/api/doctor/full"), ("GET", "/api/vault"),
+                 ("GET", "/api/gamepause"), ("POST", "/api/gamepause"), ("POST", "/api/lowprofile"), ("POST", "/api/firstrun"),
+                 ("GET", "/api/themes/a-theme/export"), ("POST", "/api/library/voices/a-voice/display"), ("POST", "/api/library/aside/a-voice/restore"),
+                 ("GET", "/api/remote"), ("POST", "/api/remote/name"), ("POST", "/api/restart"), ("GET", "/api/trash"), ("GET", "/api/nothing-here"),
+                 ("PUT", "/api/status"), ("DELETE", "/api/history/0123456789")):
+        assert guest_of(m, p) is None, f"{m} {p} could be a guest's ({guest_of(m, p)})"
+    for m, p in samples:   # a guest's rule only ever sits on a route that is everyone's from afar and a phone's
+        assert guest_of(m, p) is None or (rule_of(m, p) == "yes" and phone_api.policy(m, p)[0] != "pc"), (m, p)
+    assert guest_of("GET", "/api/status") == "all" and guest_of("POST", "/api/covers") == "make" and guest_of("GET", "/files/output/x.mp3") == "make"
     # CI's list, by example: these are the PC's for the owner too
     for m, p in (("POST", "/api/storage/check"), ("POST", "/api/storage/move"), ("POST", "/api/vault/settings"), ("POST", "/api/vault/check"),
                  ("GET", "/api/vault/contents"), ("POST", "/api/vault/restore"), ("GET", "/api/phone"), ("POST", "/api/phone"),
@@ -20898,13 +25234,13 @@ def u_remote_gate():
                  ("POST", "/api/phone/wait"), ("POST", "/api/phone/move"), ("POST", "/api/phone/move/link"), ("GET", "/pair"), ("GET", "/move"),
                  ("POST", "/api/doctor/fix/firewall"), ("POST", "/api/doctor/fix/anything"), ("POST", "/api/open-folder"),
                  ("POST", "/api/doctor/open-logs"), ("POST", "/api/themes/import"), ("POST", "/api/library/tools/ytdlp-update"),
-                 ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"), ("GET", "/sw.js"),
+                 ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"), ("POST", "/api/remote/site"), ("GET", "/sw.js"),
                  ("GET", "/api/nothing-here"), ("PUT", "/api/status"), ("POST", "/api/status"), ("GET", "/api/remote/link")):
         assert rule_of(m, p) == "never", f"{m} {p} can be asked from afar ({rule_of(m, p)})"
     assert rule_of("POST", "/api/vault/run") == "owner" and rule_of("GET", "/api/vault") == "yes"
-    for m, p in samples:   # every delete the PC keeps from phones waits for the trash
+    for m, p in samples:   # every delete the PC keeps from phones goes to the trash (its own check), or stays the PC's
         if m == "DELETE" and phone_api.policy(m, p)[0] == "pc":
-            assert rule_of(m, p) == "trash", f"{m} {p}: a delete from afar with no trash ({rule_of(m, p)})"
+            assert rule_of(m, p) in ("bin", "trash"), f"{m} {p}: a delete from afar with no trash ({rule_of(m, p)})"
     owner = {"id": "aaaaaaaaaaaa", "name": "Test phone", "sub": "11111111-2222-3333-4444-555555555555", "label": "Test Owner", "owner": True, "full": True, "groups": []}
     plain = {**owner, "full": False}
     friend = {**owner, "id": "bbbbbbbbbbbb", "sub": "99999999-2222-3333-4444-555555555555", "label": "A friend", "owner": False, "full": False, "groups": ["make"]}
@@ -20920,7 +25256,7 @@ def u_remote_gate():
         remote.forget_cache()
         remote_api.NOTICES.clear()
         try:
-            counts = {"in": 0, "never": 0, "trash": 0, "rights": 0}
+            counts = {"in": 0, "never": 0, "trash": 0, "bin": 0, "rights": 0}   # ("bin": let in by run() alone, under its mark; never by the gate alone)
             for m, p in samples:
                 rule = rule_of(m, p)
                 # anyone but the owner: nothing, whatever their groups (sharing arrives later)
@@ -20982,6 +25318,36 @@ def u_remote_gate():
             assert status == 200 and got["linked"] and got["people"][0]["owner"] and ask.out_headers.get("Content-Type") == "application/json"
             ident = remote.identity()
             assert ident["secret"] not in card and remote.b64u(ident["key"]) not in card and "Set-Cookie" not in ask.out_headers and "Server" not in ask.out_headers
+            # pushed status: a watching page is told what its own two polls would be answered, by the same routes behind the
+            # same gate (core/remotelink.Link._tell asks them as a request does), and nothing once the device is gone
+            from undercover.core import remotelink
+
+            class _Watching:
+                def __init__(self, dev, key):
+                    self.device, self.key, self.state, self.sent, self.guest = dev, key, "open", [], None
+                    self.watch = {"on": True, "hidden": False, "soon": False, "sent": {}, "at": 0.0, "said": 0.0}
+
+                def send(self, kind, sid, payload=b"", wait=0.0):
+                    self.sent.append((kind, sid, json.loads(payload)))
+
+                def close(self, *a, **kw):
+                    self.state = "closed"
+
+            teller = remotelink.Link(lambda req: server.RemoteHandler(req).run())
+            ws = _Watching(me, keys[0])
+            teller._tell(ws, ws.watch)
+            (kind, sid, pushed), = ws.sent
+            assert (kind, sid) == (remotelink.STATE, 0) and set(pushed) == {"status", "jobs"}, pushed.keys()
+            assert pushed["status"] == run(me, "GET", "/api/status")[1] and pushed["jobs"] == run(me, "GET", "/api/jobs")[1]
+            assert pushed["status"]["client"] == "remote" and pushed["status"]["afar"]["person"] == "Test Owner" and pushed["status"]["app_folder"] is None
+            assert not any("status" in n["what"].lower() or "jobs" in n["what"].lower() for n in remote_api.NOTICES), "a pushed state was announced on the PC"
+            teller._tell(ws, ws.watch)
+            assert len(ws.sent) == 1, "the same state was pushed twice"
+            remote.set_enabled(False)
+            ws.watch["sent"].clear()
+            teller._tell(ws, ws.watch)
+            assert len(ws.sent) == 1 and ws.state == "closed", "a device was told the state with Remote off"
+            remote.set_enabled(True)
             status, got, _ = run(me, "POST", "/api/remote/device-code", {"sub": friend["sub"]})   # whatever it asks, the code is for its own account
             add = _link_parts(got["url"])
             two = remote.enrol(add["code"], _remote_proof(sign, link["pcid"], keys[1], owner["sub"]), keys[1], "Second")
@@ -20992,8 +25358,21 @@ def u_remote_gate():
             assert run(me, "POST", "/api/restart")[0] == 403, "Restart with full rights off"
             status, got, _ = run(me, "POST", "/api/remote/remove-device", {"id": two["id"]})
             assert status == 200 and got["removed"] == [two["id"]] and run(two, "GET", "/api/remote")[0] == 401
-            for p in ("/api/remote", "/api/remote/link", "/api/remote/unlink"):
+            for p in ("/api/remote", "/api/remote/link", "/api/remote/unlink", "/api/remote/site"):
                 assert run(me, "POST", p, {"on": False})[0] == 403 and remote.linked() and remote.enabled(), p
+            # the owner names the PC from afar (said on the PC); a friend doesn't; a name is text, 40 characters; nothing: the machine's again
+            machine = remote.pc_name()
+            status, got, _ = run(me, "POST", "/api/remote/name", {"name": "  The\u202e den\x07 " + "x" * 60})
+            assert status == 200 and got["name"] == remote.pc_name() == ("The den " + "x" * 60)[:40] and got["named"], got["name"]
+            assert any("named this PC" in n["what"] for n in remote_api.NOTICES)
+            assert run(friend, "POST", "/api/remote/name", {"name": "Mine now"})[0] in (401, 403) and remote.pc_name().startswith("The den")
+            r = server._Replay("/api/remote/name", {"name": "Mine now"})   # (whatever the gate lets a friend reach one day: the name is the owner's)
+            r.afar = {**friend, "name": "x"}
+            assert remote_api.handle(r, "POST", "/api/remote/name") and r.status == 403 and remote.pc_name().startswith("The den")
+            remote.forget_cache()
+            assert remote.pc_name().startswith("The den"), "the name didn't outlive a restart"
+            for nothing in ("", None, 7, "\u200b"):
+                assert run(me, "POST", "/api/remote/name", {"name": nothing})[0] == 200 and remote.pc_name() == machine and not remote.public()["named"], nothing
             # at the PC the same routes need no device, and full rights come back there
             class AtPc(server._Replay):
                 afar = None
@@ -21028,7 +25407,8 @@ def u_remote_gate():
             remote_api.NOTICES.clear()
             remote.forget_cache()
     return (f"{len(phone_api.ROUTES)} rows ({rules['yes']} open to the owner as to a phone, {rules['owner']} with full rights, {rules['remote']} Remote's own, "
-            f"{rules['trash']} waiting for the trash, {rules['never']} the PC's); {len(samples)} examples x 4 askers")
+            f"{rules['trash']} waiting for the trash, {rules['never']} the PC's); {len(samples)} examples x 4 askers; "
+            f"the guest column: {len(guests['all'])} rows for every guest, {len(guests['make'])} for one who may make, the rest never")
 
 
 @check("api: Remote, end to end on the PC's side: Link at the PC, a stand-in relay on loopback, a browser's handshake and enrolment, then the real routes through the sealed session: status says who is asking, a page file arrives whole, the routes the PC keeps are refused, a delete waits for the trash; removing the device at the PC ends its session; Unlink tells the relay and starts over")
@@ -21065,6 +25445,9 @@ def a_remote():
         s = json.loads(body)
         assert status == 200 and s["client"] == "remote" and s["afar"] == {"person": "The Owner", "device": "Test phone", "owner": True, "full": True}, s
         assert s["app_folder"] is None and s["launcher"] is None and set(headers) <= set(server._RemoteOut.PASS.values()), headers
+        at_pc = api("/api/status")["from_afar"]
+        assert at_pc["since"] > 0   # the PC's own status says what was done from afar (its tray and page say it); a visitor's doesn't
+        assert s["from_afar"] is None and at_pc["n"] >= 1 and at_pc["last"]["who"] == "The Owner" and "owner from afar" in at_pc["last"]["what"], (s["from_afar"], at_pc)
         status, headers, body = b.get("/api/voices")
         assert status == 200 and json.loads(body) is not None
         status, headers, body = b.get("/static/app.js")
@@ -21077,7 +25460,13 @@ def a_remote():
             status, _, body = b.answer(b.request(m, p, b"{}" if m == "POST" else b""))
             assert status == 403 and "error" in json.loads(body), (m, p, status)
         status, _, body = b.answer(b.request("DELETE", "/api/library/covers/0123456789"))
-        assert status == 403 and "trash" in json.loads(body)["error"]
+        assert status == 404, (status, body)   # (a delete with a trash form is let in; there is no such cover)
+        status, _, body = b.answer(b.request("POST", "/api/library/cleanup", b"{}"))
+        assert status == 403 and "trash" in json.loads(body)["error"]   # (for good, with no trash form: the PC's)
+        status, _, body = b.get("/api/trash")
+        assert status == 200 and json.loads(body)["items"] == [], (status, body)
+        status, _, body = b.answer(b.request("POST", "/api/trash/empty", b"{}"))
+        assert status == 403 and api("/api/trash") == {"items": [], "size": 0}
         # said on the PC
         st = api("/api/remote")
         assert st["linked"] and st["people"][0]["label"] == "The Owner" and st["link"]["state"] == "connected" and len(st["link"]["sessions"]) == 1, st
@@ -21211,6 +25600,33 @@ def u_remote_card():
     ok("full rights off shows off; nobody in", $("#remote-rights").getAttribute("aria-checked") === "false" && $("#remote-status").textContent === "Ready. Nobody is in right now.");
     show({ ...linked, on: false, link: base.link });
     ok("off: says so and offers Turn on", !gone($("#remote-on")) && gone($("#remote-off")) && /Remote is off/.test($("#remote-status").textContent) && !gone($("#remote-unlink")));
+    ok("one site: nothing to pick", gone($("#remote-site-row")));
+    ok("a linked PC shows its name, to change", !gone($("#remote-name-row")) && $("#remote-name").value === "DESK");
+    show({ ...linked, name: evil });
+    ok("... as text", $("#remote-name").value === evil && !$("#remote-box img"));
+    show({ name: "DESK" });
+    ok("... and not before it is linked", gone($("#remote-name-row")));
+    show({ ...linked, site: "https://two.example", sites: ["https://one.example", "https://two.example"] });
+    ok("a relay with two sites: the pick, set to this PC's", !gone($("#remote-site-row")) && $$("#remote-site option").length === 2 && $("#remote-site").value === "https://two.example"
+       && $("#remote-site").selectedOptions[0].textContent === "two.example");
+    show({ site: "https://two.example", sites: ["https://one.example", "https://two.example"] });
+    ok("the row names the site links lead to", $("#set-remote-say").textContent.includes("two.example") && !$("#set-remote-say").textContent.includes("undercover.example"));
+    // done from afar: said on the page in any room, once each, never over a real error
+    const did = (n, what, since = 7) => ({ n, since, last: { who: evil, device: "Phone", what, at: now } });
+    $("#err").hidden = true; RM.said = null; showRoom("system");
+    afarSaid(did(2, "did an old thing"));
+    ok("the first look says nothing old", $("#err").hidden);
+    afarSaid(did(3, "removed 1 device"));
+    ok("a new thing from afar is said, as text", !$("#err").hidden && $("#err").classList.contains("info") && $("#err-title").textContent === "From afar"
+       && $("#err-msg").textContent === evil + " (Phone) removed 1 device." && !$("#err img"));
+    showError("The disk is full.", "Couldn't save");
+    afarSaid(did(5, "asked for Restart"));
+    ok("a real error stays up", $("#err-title").textContent === "Couldn't save");
+    $("#err").hidden = true; afarSaid(did(5, "asked for Restart"));
+    ok("... and it is said after, with how many more", /asked for Restart\. And 1 more/.test($("#err-msg").textContent));
+    afarSaid(did(5, "came back", 9));
+    ok("a restarted UnderCover's count starts over", /came back\. And 4 more/.test($("#err-msg").textContent));
+    afarSaid(null); afarSaid({}); $("#err").hidden = true; showRoom("settings");
     show({ ...linked, unreadable: true });
     ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
     show(linked);
@@ -21404,13 +25820,13 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
+    for fn in (u_imports, u_checks_decorated, u_jobs_stay_in, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
-               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_plain_error2, u_drill_in,
-               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_link, u_remote_gate, u_remote_card,
+               u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
+               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

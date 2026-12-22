@@ -8,20 +8,22 @@ for. Audio is saved as FLAC (a lossless copy of what YouTube serves).
 
 Also the songs in uploads/ (dropped files and YouTube fetches alike): register_song, song_meta.
 """
+import contextlib
 import hashlib
 import json
 import math
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
 import soundfile as sf
 
-from ..core import fsutil, manifest, platform
+from ..core import fsutil, jobs, manifest, platform, trash
 from ..core.config import path
-from ..core.files import MAX_AUDIO_S
+from ..core.files import AUDIO_EXT, MAX_AUDIO_S
 from ..core.fsutil import retry
 from ..core.voices import ModelError
 from ..core.youtube import SongResult, _music_tracks, _short, _ydl
@@ -183,7 +185,7 @@ def download(r: SongResult, register, progress=None) -> dict:
     Returns the song metadata. Videos fetched before are reused."""
     sid = known_song(r.id)
     if sid:
-        return json.loads((path("uploads_dir") / f"{sid}.json").read_text(encoding="utf-8"))
+        return hold(sid, r.title)   # (a guest who fetches a video that is here comes to hold its song)
     if r.duration and r.duration > MAX_SONG_S:
         raise ModelError(f"'{r.title}' is {round(r.duration / 60)} minutes long. Pick a single song (under 20 minutes).")
     work = path("cache_dir") / f"yt_{uuid.uuid4().hex[:8]}"
@@ -268,9 +270,152 @@ def _peaks(p: Path, bins: int = 1200) -> tuple[list[float], float]:
     return [round(float(x) / top, 3) for x in a], seconds
 
 
+OWNER = "pc"   # among a song's holders: the owner (and the PC's own work)
+_HOLD = threading.Lock()
+_BRINGING: dict = {}   # song id -> [its lock, how many hold it or wait for it]
+
+
+@contextlib.contextmanager
+def _bringing(song_id: str):
+    """One at a time per song: whether it is here, its file and its description are read and written as one step, so
+    two people who bring the same song at the same moment both come to hold the one song."""
+    with _HOLD:
+        slot = _BRINGING.setdefault(song_id, [threading.Lock(), 0])
+        slot[1] += 1
+    try:
+        with slot[0]:
+            yield
+    finally:
+        with _HOLD:
+            slot[1] -= 1
+            if not slot[1]:
+                _BRINGING.pop(song_id, None)
+
+
+def holders(meta: dict) -> set:
+    """Who holds a song: guests' marks and OWNER. A song is named by its content, so two people who bring the same
+    file hold one song. No list: the owner's alone, as every song was before guests. In a list only OWNER and a
+    mark count; a list with neither is nobody's (never read as the owner's alone, and never as a guest's)."""
+    got = meta.get("holders")
+    if not isinstance(got, list) or not got:
+        return {OWNER}
+    return {h for h in got if h == OWNER or jobs.is_mark(h)}
+
+
+def _held_by(meta: dict) -> set:
+    """Who holds a song that is here, when someone comes to hold it too: a list with nothing in it that counts was
+    the owner's before it is anyone else's, as every other damaged description is."""
+    return holders(meta) or {OWNER}
+
+
+def _plain(name) -> str:
+    """A name someone gave a song, as it is kept: what prints, on one line, 200 characters."""
+    return "".join(c for c in str(name or "") if c.isprintable())[:200].strip()
+
+
+def _names(meta: dict) -> dict:
+    got = meta.get("names")
+    return {k: _plain(v) for k, v in got.items() if jobs.is_mark(k) and isinstance(v, str)} if isinstance(got, dict) else {}
+
+
+def _own_file(song_id: str, name) -> bool:
+    """Whether this is the name of a song's own file in uploads/: its id and one ending, never its description."""
+    return isinstance(name, str) and name != f"{song_id}.json" and re.fullmatch(rf"{song_id}(\.[a-z0-9]{{1,8}})?", name) is not None
+
+
+def _described(up: Path, song_id: str) -> dict | None:
+    """The description of a song that is here: readable, with the song's own file beside it. Else None."""
+    try:
+        old = json.loads((up / f"{song_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    f = old.get("file") if isinstance(old, dict) else None
+    return old if _own_file(song_id, f) and (up / f).is_file() else None
+
+
+def files_for(mark) -> list:
+    """The audio of the songs the guest with this mark holds (core/guest.py's index is made from these)."""
+    up = path("uploads_dir")
+    return [up / meta["file"] for meta in held(mark)]
+
+
+# a guest's form of a song: what it is and how it sounds. Never who else holds it or what they call it
+SONG_KEYS = ("id", "name", "title", "file", "url", "duration", "sample_rate", "channels", "lufs", "peaks", "source_url", "youtube_id")
+
+
+def for_guest(meta: dict, mark) -> dict:
+    """A song's description as a guest who holds it is given it: a list of its keys, under their own name for it
+    (the name they brought it by). The name on the description itself is theirs only while nobody else holds the
+    song; held with others and with no name of their own on record (a description damaged or changed by hand), it
+    is plainly "Song", never someone else's name for it. Every answer that carries a song to a guest goes through
+    here: the lists, a song by its id, and the answer to an upload or a fetch."""
+    out = {k: meta[k] for k in SONG_KEYS if k in meta}
+    alone = holders(meta) == {mark}
+    mine = _names(meta).get(mark) if jobs.is_mark(mark) else None
+    if mine:
+        out["name"], out["title"] = mine, Path(mine).stem if Path(mine).suffix.lower() in AUDIO_EXT else mine
+    elif not alone:
+        out["name"] = out["title"] = "Song"
+    if not alone:   # where it was fetched from is whoever fetched it's: theirs only while nobody else holds the song
+        out.pop("source_url", None)
+        out.pop("youtube_id", None)
+    return out
+
+
+def held(mark) -> list:
+    """The songs the guest with this mark holds, each as it is described on disk (for_guest makes the guest's form)."""
+    from ..core import guest
+    up, out = path("uploads_dir"), []
+    for f in up.glob("*.json") if up.is_dir() else ():
+        if re.fullmatch(r"[0-9a-f]{16}", f.stem):
+            meta = _described(up, f.stem)
+            if meta is not None and guest.holds(meta, mark):
+                out.append(meta)
+    return out
+
+
+def _held_one(mark, song_id) -> dict:
+    from ..core import guest
+    meta = _described(path("uploads_dir"), song_id) if isinstance(song_id, str) and re.fullmatch(r"[0-9a-f]{16}", song_id) else None
+    if meta is None or not guest.holds(meta, mark):
+        raise LookupError("That song isn't loaded anymore. Drop it in again.")
+    return meta
+
+
+def song_for(mark, song_id) -> dict:
+    """A song by its id for a guest, in a guest's form (for_guest), to send: found only if they hold it. The owner's
+    alone, another guest's and one that never was answer alike."""
+    return for_guest(_held_one(mark, song_id), mark)
+
+
+def song_to_use(mark, song_id) -> dict:
+    """The same song to work with, never to send: its description as on disk (its file, its length), under the
+    guest's own name and title for it and without the holders and the others' names. A job, a cover's title and its
+    file names are made from this, so a guest's cover of a song held with others is never called by someone else's
+    name for the song."""
+    meta = _held_one(mark, song_id)
+    mine = for_guest(meta, mark)
+    return {**{k: v for k, v in meta.items() if k not in ("holders", "names")}, "name": mine["name"], "title": mine["title"]}
+
+
+def hold(song_id: str, name: str | None = None) -> dict:
+    """A song that is here, asked for again without its file (a video fetched before) -> its description. A guest
+    who asks comes to hold it, with their name for it; nothing else about it changes."""
+    up, who = path("uploads_dir"), jobs.mark()
+    with _bringing(song_id):
+        meta = json.loads((up / f"{song_id}.json").read_text(encoding="utf-8"))
+        if who and isinstance(meta, dict) and who not in holders(meta):
+            meta = {**meta, "names": {**_names(meta), who: _plain(name or meta.get("title"))}, "holders": sorted(_held_by(meta) | {who})}
+            fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
+    return meta
+
+
 def register_song(tmp: Path, name: str, sha256_hex: str | None = None, extra: dict | None = None) -> dict:
     """Move an audio file into uploads/ (named by content hash, like the stem cache) and write its metadata.
-    Shared by dropped files and songs fetched from YouTube. Raises ValueError if it isn't readable audio."""
+    Shared by dropped files and songs fetched from YouTube. Raises ValueError if it isn't readable audio.
+    One song per content, whatever ending its bringer gave the file: a song that is here keeps its file, and the one
+    brought is dropped. Whoever brings it holds it (holders()). A guest who brings a song that is here is added to its
+    holders and changes nothing else about it: their own name for it is kept beside the first one."""
     from ..core.files import file_url
     from .remix import lufs
     up = path("uploads_dir")
@@ -281,31 +426,56 @@ def register_song(tmp: Path, name: str, sha256_hex: str | None = None, extra: di
                 h.update(chunk)
         sha256_hex = h.hexdigest()
     song_id = sha256_hex[:16]
-    dest = up / f"{song_id}{Path(name).suffix.lower() or Path(tmp).suffix.lower()}"
-    new = not dest.exists()   # (one already there was taken before: never removed here)
-    if new:
-        Path(tmp).replace(dest)
-    else:
-        Path(tmp).unlink(missing_ok=True)
-    try:
-        info = _ffprobe(dest)
-    except (ValueError, KeyError, json.JSONDecodeError):
+    suffix = Path(name).suffix.lower() or Path(tmp).suffix.lower()
+    name = _plain(name) or f"song{suffix}"
+    who = jobs.mark() or OWNER
+    with _bringing(song_id):
+        old = _described(up, song_id)
+        if old is not None and who != OWNER:
+            Path(tmp).unlink(missing_ok=True)
+            meta = {**old, "names": {**_names(old), who: name}, "holders": sorted(_held_by(old) | {who})}
+            fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
+            return meta
+        # its file: the one its description names, else one that is here with nothing readable beside it, else the
+        # one brought. Anything of the song that was here before (a file, a description in any state) was the owner's
+        # before it was anyone's: only a song nothing was known of is its bringer's alone
+        before = (up / f"{song_id}.json").exists()
+        there = [old["file"]] if old else sorted(f.name for f in up.glob(f"{song_id}*") if f.is_file() and _own_file(song_id, f.name))
+        new = not there   # (one already there was taken before: never removed here)
+        dest = up / (there[0] if there else f"{song_id}{suffix}")
         if new:
-            dest.unlink(missing_ok=True)
-        raise ValueError(f"'{name}' couldn't be read as audio. Try converting it to mp3, wav or flac.")
-    peaks, seconds = _peaks(dest)   # its length as decoded, not as its header says
-    if not seconds:   # nothing decoded (ffprobe read a header, ffmpeg found no audio): no length to judge it by
-        if new:
-            dest.unlink(missing_ok=True)
-        raise ValueError(f"'{name}' couldn't be read as audio. Try converting it to mp3, wav or flac.")
-    if seconds > MAX_AUDIO_S:
-        if new:
-            dest.unlink(missing_ok=True)
-        raise ValueError(f"'{name}' runs longer than {MAX_AUDIO_S // 3600} hours. Drop a single song instead.")
-    info["duration"] = round(seconds, 3)
-    meta = {"id": song_id, "name": name, "title": Path(name).stem, "file": dest.name, **info,
-            "lufs": round(lufs(dest), 1), "peaks": peaks, "url": file_url(dest), **(extra or {})}
-    fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
+            Path(tmp).replace(dest)
+        else:
+            Path(tmp).unlink(missing_ok=True)
+        try:
+            info = _ffprobe(dest)
+        except (ValueError, KeyError, json.JSONDecodeError):
+            if new:
+                dest.unlink(missing_ok=True)
+            raise ValueError(f"'{name}' couldn't be read as audio. Try converting it to mp3, wav or flac.")
+        peaks, seconds = _peaks(dest)   # its length as decoded, not as its header says
+        if not seconds:   # nothing decoded (ffprobe read a header, ffmpeg found no audio): no length to judge it by
+            if new:
+                dest.unlink(missing_ok=True)
+            raise ValueError(f"'{name}' couldn't be read as audio. Try converting it to mp3, wav or flac.")
+        if seconds > MAX_AUDIO_S:
+            if new:
+                dest.unlink(missing_ok=True)
+            raise ValueError(f"'{name}' runs longer than {MAX_AUDIO_S // 3600} hours. Drop a single song instead.")
+        info["duration"] = round(seconds, 3)
+        meta = {"id": song_id, "name": name, "title": Path(name).stem, "file": dest.name, **info,
+                "lufs": round(lufs(dest), 1), "peaks": peaks, "url": file_url(dest), **(extra or {})}
+        held = (_held_by(old) if old else {OWNER} if there or before else set()) | {who}
+        names = _names(old) if old else {}
+        if old and OWNER not in holders(old):   # (the first name was a guest's: it stays theirs beside the owner's)
+            names = {**{h: _plain(old.get("name")) for h in holders(old)}, **names}
+        if names:
+            meta["names"] = names
+        if held != {OWNER}:
+            meta["holders"] = sorted(held)
+        else:
+            meta.pop("holders", None)
+        fsutil.write_text(up / f"{song_id}.json", json.dumps(meta))
     return meta
 
 
@@ -316,8 +486,73 @@ def song_meta(song_id: str) -> dict:
     return json.loads(meta.read_text(encoding="utf-8"))
 
 
+def _links() -> tuple[Path, dict]:
+    yt = path("cache_dir") / "youtube_songs.json"
+    try:
+        d = json.loads(yt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    return yt, d if isinstance(d, dict) else {}
+
+
+def _bin_song(sid: str, stems_only: bool):
+    """A song deleted from afar: the song file and its description are moved to the trash, with the YouTube links
+    that led to it. Its stems and its key are working files, re-made when needed, so they are removed."""
+    if not re.fullmatch(r"[0-9a-f]{16}", sid or ""):
+        raise LookupError("That song isn't there any more.")
+    stems, key = path("cache_dir") / "stems" / sid, path("cache_dir") / "keys" / f"{sid}.json"
+    yt, links = _links()
+    if not stems_only:
+        files = sorted(f for f in path("uploads_dir").glob(f"{sid}.*") if f.is_file())
+        if not files:
+            raise LookupError("That song isn't there any more.")
+        try:
+            meta = json.loads((path("uploads_dir") / f"{sid}.json").read_text(encoding="utf-8"))
+            title = meta.get("title") or meta.get("name")
+        except (OSError, ValueError, AttributeError):
+            title = None
+        trash.take("song", title if isinstance(title, str) and title else "a song", files,
+                   {"id": sid, "links": [k for k, v in links.items() if v == sid][:64]})
+    trash.allow(stems, key)
+    if stems.exists():
+        retry(lambda: shutil.rmtree(stems))
+    if stems_only:
+        return
+    key.unlink(missing_ok=True)
+    if sid in links.values():
+        yt.write_text(json.dumps({k: v for k, v in links.items() if v != sid}, indent=1), encoding="utf-8")
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    sid, links = record.get("id"), record.get("links")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{16}", sid):
+        raise ValueError("it has no song id")
+    if any(p["key"] != "uploads_dir" or p["dir"] or "/" in p["rel"] or not p["rel"].startswith(sid + ".") for p in parts):
+        raise ValueError("its files aren't a song's")
+    links = links if isinstance(links, list) else []
+    return {"id": sid, "links": [k for k in links if isinstance(k, str) and 0 < len(k) <= 600][:64]}
+
+
+def _trash_back(record: dict, places: list):
+    yt, links = _links()
+    new = {k: record["id"] for k in record["links"] if k not in links}   # (a link that leads to another song now stays its)
+    if new:
+        yt.parent.mkdir(parents=True, exist_ok=True)
+        yt.write_text(json.dumps({**links, **new}, indent=1), encoding="utf-8")
+
+
+trash.KINDS["song"] = {"check": _trash_check, "free": lambda record: None, "back": _trash_back}
+
+
 def remove_song(sid: str, stems_only: bool = False):
-    """Delete a song's stems (and unless stems_only, the song file, its key and its YouTube link)."""
+    """Delete a song's stems (and unless stems_only, the song file, its key and its YouTube link). Asked from afar
+    the song goes to the trash (core/trash.py); at the PC it is for good."""
+    return _bin_song(sid, stems_only) if trash.marked() is not None else _rm_song(sid, stems_only)
+
+
+def _rm_song(sid: str, stems_only: bool = False):
+    """For good (the PC's)."""
+    trash.never_afar("Deleting a song or its stems")
     retry(lambda: shutil.rmtree(path("cache_dir") / "stems" / sid) if (path("cache_dir") / "stems" / sid).exists() else None)
     if stems_only:
         return

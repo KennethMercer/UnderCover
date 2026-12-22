@@ -7,6 +7,7 @@ Results live in output/speech/: <name>.wav (+ .mp3) and <id>.json describing it 
 SafeHouse lists, renames and deletes them through this file. A speech job is short GPU work like a cover: never paused.
 """
 import json
+import os
 import queue
 import re
 import shutil
@@ -19,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from ..core import fsutil, jobs, manifest, platform, tray
+from ..core import fsutil, guest, jobs, manifest, platform, trash, tray
 from ..core.config import CONFIG, path
 from ..core.files import file_url
 from ..core.jobs import Cancelled
@@ -113,7 +114,7 @@ def voices() -> list[dict]:
     for v in listed_voices():
         ex = v.extra or {}
         try:
-            p = plan(v.name)
+            p = plan(v.name, v=v)   # (the voice in hand: by name, each one re-listed every voice)
         except Exception:
             continue
         out.append({"name": v.name, **voice_info(v), "likeness": ex.get("likeness"),
@@ -598,7 +599,11 @@ def _save(y: np.ndarray, sr: int, text: str, p: dict, seconds: dict, job_id: str
             "job": job_id, "finished": round(time.time(), 3), "seed": p.get("seed", SEED),
             "directions_unknown": p.get("unknown_tags") or [],
             "directions_held": p.get("held_tags") or [], "not_english": int(p.get("not_english") or 0)}
+    by = jobs.mark()   # whose it is: a guest's mark, written with the record
+    if by:
+        meta["by"] = by
     with LOCK:
+        _claim(sid, meta)   # (its names were free: a description that still names one lost that file)
         fsutil.write_text(d / f"{sid}.json", json.dumps(meta, indent=1))
         try:
             roll_off(sid)   # the recent tray: the latest 15 stay (core/tray.py); never lets a failure here fail the speech
@@ -679,17 +684,50 @@ def _item(m: dict) -> dict:
 
 
 def _meta(sid: str) -> tuple[Path, dict]:
+    """A speech found by its id: its description's file and what it says. One whose audio is another speech's now
+    (`lost`, or the earlier of two that name one file) is not there any more."""
     if not re.fullmatch(r"[0-9a-f]{10}", sid or ""):
         raise LookupError("That speech isn't there any more.")
     f = speech_dir() / f"{sid}.json"
     try:
-        return f, json.loads(f.read_text(encoding="utf-8"))
+        m = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise LookupError("That speech isn't there any more.")
+    if isinstance(m, dict) and (m.get("lost") or (isinstance(m.get("file"), str) and m["file"] and (speech_dir() / m["file"]).is_file()
+                                                  and sid not in {x["id"] for x in _finished()})):
+        raise LookupError("That speech isn't there any more.")
+    return f, m
+
+
+def _claim(sid: str, meta: dict):
+    """The file names in `meta` have just been given to the speech sid (a new speech's free name, a rename to a free
+    name, a speech back from the trash). Another description that names its audio had lost it, or the name wasn't
+    free: its claim ends here, for good (`lost`). One that names only its mp3 loses just that name."""
+    audio, mp3 = (os.path.normcase(n) if isinstance(n, str) and n else None for n in (meta.get("file"), meta.get("mp3")))
+    mine = {n for n in (audio, mp3) if n}
+    for f in speech_dir().glob("*.json"):
+        if f.stem == sid:
+            continue
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(m, dict) or m.get("lost"):
+            continue
+        theirs = {k: os.path.normcase(m[k]) for k in ("file", "mp3") if isinstance(m.get(k), str) and m[k]}
+        if theirs.get("file") in mine:
+            m["lost"] = True
+        elif theirs.get("mp3") in mine:
+            m["mp3"] = None
+        else:
+            continue
+        fsutil.write_text(f, json.dumps(m, indent=1))
 
 
 def _finished() -> list[dict]:
-    """The stored descriptions of every finished speech (its file is there), oldest first."""
+    """The stored descriptions of every finished speech (its file is there), oldest first. One file, one speech: a
+    description whose own audio went and whose file name a later speech has since been given is not a finished
+    speech any more (the audio there is the later one's)."""
     out = []
     for f in speech_dir().glob("*.json"):
         try:
@@ -699,16 +737,49 @@ def _finished() -> list[dict]:
         if isinstance(m, dict) and re.fullmatch(r"[0-9a-f]{10}", m.get("id") or "") and (speech_dir() / m.get("file", "")).exists():
             out.append((m.get("created") or "", m.get("finished") or 0.0, m))
     out.sort(key=lambda x: x[:2])   # when it finished; `finished` breaks ties inside one second
-    return [m for _, _, m in out]
+    metas = [m for _, _, m in out]
+    metas = [m for m in metas if not m.get("lost")]   # (noted when its file's name was given to another: _claim)
+    last = {os.path.normcase(str(m.get("file"))): n for n, m in enumerate(metas)}
+    return [m for n, m in enumerate(metas) if last[os.path.normcase(str(m.get("file")))] == n]
+
+
+def files_for(mark) -> list:
+    """The files of the speech made for the guest with this mark (core/guest.py's index is made from these)."""
+    d, last = speech_dir(), {}   # (a file is the last speech's that names it, as its audio or as its mp3)
+    for m in _finished():
+        for n in (m.get("file"), m.get("mp3")):
+            if isinstance(n, str) and n and Path(n).name == n:
+                last[os.path.normcase(n)] = (m, d / n)
+    return [f for m, f in last.values() if guest.may(m, mark)]
+
+
+def dirs_for(mark) -> list:
+    """The sentences kept for the page's player, of the speech made for the guest with this mark."""
+    return [parts_dir(m["job"]) for m in _finished() if guest.may(m, mark) and re.fullmatch(r"\w+", m.get("job") or "")]
 
 
 def list_speech(everything: bool = True) -> list[dict]:
     """Saved speech, newest first, each with `kept`, `kept_at` and `recent` (in the recent tray: the latest 15).
     everything=False: just the tray (SpeakEasy's Recent)."""
     metas = _finished()
-    recent = {m["id"] for m in tray.in_tray(metas)}
+    recent = {m["id"] for m in tray.in_trays(metas)}
     out = [{**_item(m), "recent": m["id"] in recent} for m in reversed(metas)]
     return out if everything else [x for x in out if x["recent"]]
+
+
+def list_speech_for(mark, everything: bool = True) -> list[dict]:
+    """The same for a guest (sharing): their own speech only, `recent` their own tray. Nothing for anything but a mark."""
+    mine = {m["id"] for m in guest.visible(_finished(), mark)}
+    return [x for x in list_speech(everything) if x["id"] in mine]
+
+
+def speech_for(mark, sid) -> dict:
+    """A speech by its id for a guest: found only among the finished speech that is theirs. The owner's, another
+    guest's and one that never was answer alike. For rename and keep: its id is acted on only after this."""
+    for m in guest.visible(_finished(), mark):
+        if m["id"] == sid:
+            return _item(m)
+    raise LookupError("That speech isn't there any more.")
 
 
 def set_kept(sid: str, kept: bool) -> dict:
@@ -721,19 +792,43 @@ def set_kept(sid: str, kept: bool) -> dict:
             m.pop("kept", None)
             m.pop("kept_at", None)
         fsutil.write_text(f, json.dumps(m, indent=1))
-        recent = {x["id"] for x in tray.in_tray(_finished())}
+        recent = {x["id"] for x in tray.in_trays(_finished())}
         return {**_item(m), "recent": m["id"] in recent}
 
 
 def roll_off(new_id: str) -> str | None:
-    """After the speech `new_id` was saved: the tray's one leaver, if any, is deleted when it isn't kept (a kept one just
-    stays in SafeHouse). Returns the id of what was deleted. See core/tray.py for why at most one, and never a kept one."""
-    from ..core import storage
+    """After the speech `new_id` was saved: the one leaver of its maker's tray, if any, goes when it isn't kept (a kept
+    one just stays in SafeHouse). Returns the id of what went. See core/tray.py for why at most one, never a kept one,
+    and a tray per person: a guest's leaver goes to the trash."""
+    from ..core import remote, storage
     with LOCK:
-        lv = tray.leaver(_finished())
+        items = _finished()
+        new = next((m for m in items if m.get("id") == new_id), None)
+        why = tray.refusal(new, jobs.mark(), remote.current_marks)
+        if why:
+            tray.log(f"roll-off (speech): nothing removed after {str(new_id)[:40]!r}: {why}")
+            return None
+        mine = tray.whose(new)
+        lv = tray.leaver(tray.of(items, mine))
         if lv is None:
             return None
         assert lv["id"] != new_id and not lv.get("kept"), "roll-off picked the new or a kept speech"
+        if tray.whose(lv) != mine:
+            tray.log(f"roll-off (speech): nothing removed after {new_id}: {lv.get('id')} is in another tray")
+            return None
+        who = jobs.running_afar() or (trash.marked() if mine is not None else None)
+        if mine is not None and who is None:   # (a guest's leaver never goes for good, so with no one to name it stays)
+            tray.log(f"roll-off (speech): nothing removed after {new_id}: a guest's speech leaves only for the trash")
+            return None
+        if mine is not None:
+            _bin_speech(lv["id"], who)
+            tray.log(f"roll-off (speech): {lv['id']} went to the trash (a guest's tray holds that guest's latest {tray.TRAY_SIZE})")
+            return lv["id"]
+        if who is not None:   # made room for by work asked from afar: to the trash, never for good (core/trash.py)
+            _bin_speech(lv["id"], who)
+            tray.log(f"roll-off (speech): {lv['id']} \"{lv.get('title')}\" went to the trash (the speech that took its "
+                     f"place was asked from afar); the tray holds the latest {tray.TRAY_SIZE}")
+            return lv["id"]
         d = speech_dir()
         files = [d / n for n in (lv.get("file"), lv.get("mp3"), f"{lv['id']}.json") if n]   # its JSON goes last
         dirs = [parts_dir(lv["job"])] if re.fullmatch(r"\w+", lv.get("job") or "") else []
@@ -748,6 +843,13 @@ def get_speech(sid: str) -> dict:
 
 
 def delete_speech(sid: str):
+    """Asked from afar it goes to the trash (core/trash.py); at the PC it is for good."""
+    return _bin_speech(sid) if trash.marked() is not None else _rm_speech(sid)
+
+
+def _rm_speech(sid: str):
+    """For good (the PC's)."""
+    trash.never_afar("Deleting a speech")
     with LOCK:
         f, m = _meta(sid)
         for name in (m.get("file"), m.get("mp3")):
@@ -756,6 +858,45 @@ def delete_speech(sid: str):
         f.unlink(missing_ok=True)
         if re.fullmatch(r"\w+", m.get("job") or ""):
             shutil.rmtree(parts_dir(m["job"]), ignore_errors=True)   # its sentences, kept for the page's player
+
+
+def _bin_speech(sid: str, who: dict | None = None):
+    """A speech deleted from afar: its audio and its description are moved to the trash. Its sentences in the working
+    folder are re-made when needed, so they are removed. who: for the tray's roll-off under a job asked from afar."""
+    with LOCK:
+        f, m = _meta(sid)
+        names = [n for n in (m.get("file"), m.get("mp3")) if isinstance(n, str) and n and Path(n).name == n]
+        trash.take("speech", m.get("title") or "a speech", [speech_dir() / n for n in names] + [f],
+                   {"id": sid, **({"by": m["by"]} if "by" in m else {})}, who=who)
+        if re.fullmatch(r"\w+", m.get("job") or ""):
+            d = parts_dir(m["job"])
+            trash.allow(d)
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    sid = record.get("id")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{10}", sid):
+        raise ValueError("it has no speech id")
+    if (any(p["key"] != "output_dir" or p["dir"] or not re.fullmatch(r"speech/[^/]+", p["rel"]) for p in parts)
+            or f"speech/{sid}.json" not in [p["rel"] for p in parts]):
+        raise ValueError("its files aren't a speech's")
+    by = record.get("by")   # (whose it was, for the room a guest's things take: its description is in the trash with it)
+    return {"id": sid, **({"by": by} if jobs.is_mark(by) else {})}
+
+
+def _trash_back(record: dict, places: list):
+    """Its files are back at their names: nothing else names them now."""
+    with LOCK:
+        try:
+            m = json.loads((speech_dir() / f"{record['id']}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(m, dict):
+            _claim(record["id"], m)
+
+
+trash.KINDS["speech"] = {"check": _trash_check, "free": lambda record: None, "back": _trash_back, "lock": LOCK}
 
 
 def rename_speech(sid: str, name: str) -> dict:
@@ -784,6 +925,7 @@ def rename_speech(sid: str, name: str) -> dict:
                 except OSError:   # can't go back either: the record follows the file, so the speech still lists
                     m[k], stuck = new.name, True
             if stuck:
+                _claim(sid, m)
                 fsutil.write_text(f, json.dumps(m, indent=1))
             if isinstance(e, PermissionError):
                 raise SpeakError(f"\"{held.name}\" is open somewhere (a download or a player?), so the speech "
@@ -794,6 +936,7 @@ def rename_speech(sid: str, name: str) -> dict:
         if m.get("mp3"):
             m["mp3"] = name + ".mp3"
         m["title"] = name
+        _claim(sid, m)   # (the names were free: a description that still names one lost that file)
         fsutil.write_text(f, json.dumps(m, indent=1))
         return _item(m)
 

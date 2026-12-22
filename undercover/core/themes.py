@@ -24,7 +24,7 @@ import stat
 import zipfile
 from pathlib import Path
 
-from . import fsutil, storage
+from . import fsutil, jobs, storage, trash
 from .config import path
 from .voices import ModelError
 
@@ -279,12 +279,15 @@ def find(theme_id: str) -> tuple[Path, bool]:
     raise LookupError("No such theme.")
 
 
-def listing() -> list[dict]:
+def listing(shipped_only: bool = False) -> list[dict]:
     """Shipped + library themes: id, shipped, theme.json (what's readable), ok + problems, the urls the page uses. A library
-    theme whose id a shipped one took later (an update) is listed too, marked, so it can be deleted or shared."""
-    _sweep()
+    theme whose id a shipped one took later (an update) is listed too, marked, so it can be deleted or shared.
+    shipped_only: the themes that come with UnderCover and nothing of the library's, which is not looked at or tidied
+    (a guest's list: the owner's own themes are the owner's)."""
+    if not shipped_only:
+        _sweep()
     out, seen = [], set()
-    for root, shipped in ((SHIPPED, True), (library(), False)):
+    for root, shipped in ((SHIPPED, True),) if shipped_only else ((SHIPPED, True), (library(), False)):
         if not root.is_dir():
             continue
         for d in sorted(root.iterdir()):
@@ -362,6 +365,8 @@ def _stage() -> Path:
 
 
 def _drop(d: Path):
+    """For good: a library theme's folder, or one being put in place (the PC's)."""
+    trash.never_afar("Deleting a theme")
     storage.remove_files([], [library()], dirs=[d])
 
 
@@ -375,17 +380,23 @@ def _place(staged: Path, theme_id: str, replace: bool) -> Path:
         if (SHIPPED / theme_id).exists():
             raise FileExistsError(f"{theme_id} is the name of a theme that comes with UnderCover; give yours another name.")
         _guard()
-        old = None
+        old = held = None
         if target.exists():
             if not replace:
                 raise FileExistsError(f"You already have a theme called {theme_id}.")
-            old = library() / f".old-{secrets.token_hex(4)}"   # aside first: if the new one can't go in, it comes back
-            fsutil.retry(lambda: os.replace(target, old))
+            who = jobs.afar_of_request()
+            if who is not None:   # saved over from afar: the version it replaces goes to the trash, never for good
+                held = trash.take("theme", f"{theme_id}, as it was before a save", [target], {"id": theme_id}, who=who)
+            else:
+                old = library() / f".old-{secrets.token_hex(4)}"   # aside first: if the new one can't go in, it comes back
+                fsutil.retry(lambda: os.replace(target, old))
         try:
             fsutil.retry(lambda: os.replace(staged, target))
         except OSError:
             if old is not None:
                 fsutil.retry(lambda: os.replace(old, target))
+            if held is not None:
+                trash.restore(held["id"])
             raise
         if old is not None:
             _drop(old)
@@ -511,5 +522,20 @@ def delete(theme_id: str) -> dict:
     if not d.is_dir() or d.is_symlink():
         find(theme_id)   # LookupError if there's none at all
         raise ThemeError("Themes that come with UnderCover can't be deleted.")
+    if trash.marked() is not None:   # asked from afar: its folder goes to the trash
+        trash.take("theme", theme_id, [d], {"id": theme_id})
+        return {"ok": True, "id": theme_id, "trash": True}
     _drop(d)
     return {"ok": True, "id": theme_id}
+
+
+def _trash_check(record: dict, parts: list) -> dict:
+    tid = record.get("id")
+    if not isinstance(tid, str) or not ID.fullmatch(tid):
+        raise ValueError("it has no theme id")
+    if len(parts) != 1 or parts[0]["key"] != "themes_dir" or not parts[0]["dir"] or parts[0]["rel"] != tid:
+        raise ValueError("its files aren't a theme's")
+    return {"id": tid}
+
+
+trash.KINDS["theme"] = {"check": _trash_check, "free": lambda record: None, "back": lambda record, places: None}

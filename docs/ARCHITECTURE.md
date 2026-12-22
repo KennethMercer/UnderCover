@@ -304,6 +304,104 @@ logged in `logs/server.log`. At most one track leaves per finish, never a kept o
 a failing roll-off removes nothing and never fails the cover or speech. `/api/history` and `/api/speak/recent` return
 the tray only; the library lists everything. Each property is proved in `tests/smoke.py`.
 
+A tray per person (sharing, off until its last part): a cover's line and a speech's description carry the mark of the
+guest they were made for (`by`, written once with the thing by `core.jobs.mark()`; the owner's have none), and a
+person's tray is the things with that mark. `core/tray.py` reads a mark one way (`whose`: no mark is the owner's,
+sixteen hex is that person's, anything else is nobody's and is in no tray), so a guest's sixteenth pushes out that
+guest's oldest and nobody else's. A guest's leaver goes to the trash, where it keeps its mark, never for good. Before
+anything moves, under the list's lock, `tray.refusal` asks that the new thing's mark is the one the work is being done
+for and is the owner's or a current person's (`core.remote.current_marks`); a refusal removes nothing and logs ids
+only. A removed guest's things keep their mark and are never rolled off again.
+
+What a guest may reach (`core/guest.py`; nothing asks yet, the gate does in its own part): a cover, a speech or a
+job whose mark is theirs to the letter (`may`, `visible`), a song they hold (`holds`), and nothing else, the owner's
+and another guest's alike. A guest never names a path: `/files/` resolves the path it would open and asks whether
+that real path is in the index of the guest's own files (`app/guest_api.files`, made when asked from
+`history.files_for`, `speak.files_for` and `songs.files_for`; a path counts only inside UnderCover's folders and
+outside every trash, by `core.trash.place`). So a dressed-up name or a link opens a file of theirs or nothing.
+One path, one thing, in every list, decided when the path is given: a new cover or speech takes a free name, a
+rename moves to a free name, a thing comes back from the trash to its own. Under the store's lock, any other line or
+description that still names that path had lost its file, and its claim ends there (`lost`, set by `_claim` in
+`frontman/history.py` and `speakeasy/speak.py`). A lost one is not finished (`history.finished`, `speak._finished`):
+it is in no list, no tray and no index, and found by its id it isn't there any more (`history._standing`,
+`speak._meta`). Two from before that note that name one file: the later has it. A cover's line is marked only when
+its own stored path is the one given. A line stored somewhere else, which finds a file in the output folder by name
+alone (its folder is away, or the app's folder moved before paths were rewritten), is never marked: while it is read
+it gives way to the line stored at that path, and it is listed again when its own file is back.
+
+What a guest is given is built for a guest, from a list of the keys it has, never the owner's answer with keys taken
+out (`app/guest_api.py`; nothing asks yet): the status (`STATUS_KEYS`: one word for the models, whether work is paused,
+how many jobs are ahead as a number, their own running job), their jobs and a job's live events (`JOB_KEYS`,
+`EVENT_KEYS`: no log, engine settings, graphics numbers or result), the covers page's starting values as shipped.
+What a guest's job waits for is one of a few words with our own sentence (`WAITS`), never the id or the name of the
+job in front. Their lists are their own things, each row a list of its own keys too (`RECENT_KEYS`, `COVER_KEYS`,
+`SPEECH_KEYS`, `SONG_ROW_KEYS`): `recent_covers`, `recent_speech`, the Library's covers, speech and songs and its
+header of counts. A song goes to a guest through `songs.for_guest` (`SONG_KEYS`): under the name they brought it by,
+with no other holder and no other name, and with where it was fetched from only while nobody else holds it. To work
+with a song (a job's title, a cover's title and file names) the gate takes `songs.song_to_use`: the description under
+the guest's own name. By id a thing is found only among a guest's own (`guest_api.job`, `pipeline.cover_for`,
+`speak.speech_for`, `songs.song_for`); the owner's, another guest's and one that never was answer alike. What
+`job`, `cover_for` and `song_to_use` return is for acting on and is never sent.
+
+The sentence a guest's job carries is decided the same way (`guest_api._said`). Ended: ours for how it ended (`ENDS`),
+and the end wins over a wait it ended in; of the engine's own sentences only those in `SAID` go out, word for word,
+since a job that ends itself calls its sentence plain even when it names a folder, a drive or the graphics card.
+Waiting: ours (`WAITS`). Running: the engine's, unless it names something of the PC's (a path in any shape, one of
+its folders by name), then "Working…".
+
+What a guest may cost the owner is one table, `core/guest.BOUNDS`, read only through `bound(name, own)` so a number
+moves in one place and can later be a person's own: 5 GB on the disk, 20 songs or 1 GB brought an hour, 10 fetched,
+60 searches, a song of 12 minutes, a speech of 5,000 characters. `spend` counts what isn't a job by the hour (all
+of an ask or none, under one lock; in memory, so a restart starts the hour again), `check` refuses what is too long
+or can't be measured, and `guest_api.disk(mark)` adds up everything of a guest's on the disk: covers with their edit
+lists, speech with its sentences, songs held (in full for each holder) with their working files, and what of
+theirs is in the trash, which is why moving a thing there frees nothing. `guest_api.check_room` refuses new work at
+the bound and deletes nothing. A guest's jobs are counted per person (`jobs._phone_cap`), not per device. A refusal
+is `guest.OverBound` with a plain sentence. The gate asks these; nothing does yet.
+
+The gate for a guest (`app/server.RemoteHandler._gate_guest`, sharing, switched off). A person who is not the
+owner is let in only with sharing on and a mark of their own (`core/remote.comes_in`), asked where the session is
+let in (`Session._open`, before the relay is asked to vouch) and again at the gate. A route is a guest's when
+`ROUTES`' sixth column gives it to every guest or to a group they have. A guest's request is answered under a
+phone's rules, never as the PC's own, and only from the guest's own table (`app/guest_api.ANSWERS`, reached through
+the first line after the gate in `do_GET`, `do_POST` and `do_DELETE`): nothing in the owner's routes is reached for
+a guest, and a guest's route with no line there answers "not yet". Built so far: the page and its files, status,
+their jobs, a job's live progress, Cancel, and the themes that come with UnderCover (never the owner's own; a
+guest's read tidies nothing in the owner's themes folder); and what a guest reads: the covers page's data as
+shipped, their own recent covers and speech and their own library, a song they hold and its key, a file whose
+real path is one of theirs (`_file(may=)`: resolved once, asked, and that path opened), every voice on the PC by a
+list of keys (`VOICE_KEYS`: never its source, the owner's thumbs or its training), SpeakEasy's voices, Readers,
+plan and estimate by their keys (never where a voice's pitch was measured from: the engine words that with the
+person's name). A voice a guest names is found by `guest_api.voice`: by its name as the lists give it, among the
+voices people pick from, so one no list shows answers as one that isn't there; a reading's speed and nudge are
+held to finite numbers in range first. A refusal of the engine's is said to a guest only when it names nothing of the
+PC's. A check lists the routes still to build; the list must be empty before sharing is switched on.
+
+A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
+Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and
+the owner is let in while a guest holds a place (the guest's page open longest ends, told only that the PC is full)
+(`Link.vouch`). The relay's day: the relay takes from this PC's day for everything a let-in page causes, so one
+count per guest (`Link._charge`) holds all of it: a message sent for their page (`_sender`), a message that
+arrives from it whatever is in it (`_relay_data`), `LET_IN` for each page let in (held equal to the relay's
+`CLIENT_COST` by a check) and one for the note that drops it; by the relay's day (UTC), in memory. A page ended
+here is still the guest's to pay for until the relay has the note: its number is remembered (`Link._ended`) and
+what arrives for it is counted and never fed. A guest's vouch tells the relay how many messages it may pass on from the page
+(`{"t":"auth","s":N,"left":M}`): a slice (`SLICE`), never more than is left of their share or of all guests'
+(`Link.left`), for the relay to end the page there itself. As the page uses it the PC tells the relay a new total
+(`{"t":"left","s":N,"left":M}`, `Link._more`: M counted from when the page was let in, a slice beyond what has
+arrived). The owner's vouch has no such field: no limit. At 1,000 for a
+guest or 4,000 for all guests their open pages end then, and nothing more is answered, watched or let in for a
+guest until the day turns (`Link.spent`); the sentence says how long that is. The queue: a guest's bytes
+waiting for the connection have their own share (1 MiB, all guests 2 MiB), and the owner's body waits only for the
+owner's own bytes, so it is never queued behind more than the guests' share (`Link._full`, `room`).
+
+A removed guest's work stops: after every Remote route that writes (a person removed, a device removed with everyone
+it invited, the PC unlinked, and any way added later), `remote_api._drop_work` (in `handle`, after Remote's lock is
+let go: the order is a list's lock, then Remote's, never the other way) asks every job made for someone who is no
+longer a person here to stop (`jobs.drop_strays`), and a job that reaches the worker anyway never starts
+(`jobs.for_someone` in `run_job`). The owner's and the PC's own jobs are never asked; a record that can't be read
+lets no guest's job run. What the guest finished stays, the owner's to keep or delete.
+
 ### Jobs
 
 `core.jobs.Job(kind, title=None)` with SSE events at `/api/jobs/<id>/events`. `GET /api/jobs` lists jobs running or
@@ -644,8 +742,13 @@ redo included, and a kept edit's `edited_from: <id>`, which `/api/history` passe
   stretch picked from one word to another, and a bar that sends each choice through `.../edits/price` first, so what it says is the
   gate's own sentence and the fit's. Keep always asks first. A redraw keeps the keyboard on the control it was on, and what the page
   says goes through one live region beside it (`#shape-say`), so a screen reader hears each sentence once. Heard words, sentences, notes and titles are shown as text, never as
-  HTML (a lint in `tests/smoke.py` checks it). In basic view a changed stretch is underlined in one colour; Deep Cover adds the plan as
-  a strip, each word in its singer's colour, and who made each edit.
+  HTML (a lint in `tests/smoke.py` checks it). In basic view a changed stretch is underlined in one colour; Deep Cover adds, each word in
+  its singer's colour and who made each edit, and for a duet **the bands**: the lead's plan as bands over its take's waveform
+  (`edits.peaks_of`, 600 bins kept in `peaks.json` beside the list, drawn again for a new list), the backing's row only where it
+  doesn't follow the lead. A band picks its words, so the bar is its menu; an edge between two singers drags, or walks with the arrow
+  keys, to the places `snap()` would land on (ticks on the rail), and is sent as an edit by times: the stretch between where it was
+  and where it lands goes to the singer it grew into. Every change is an ordinary edit (undo, Keep, the gate) and sings its stretch
+  again.
 
 ### The one-shot's checks and gates
 
@@ -902,15 +1005,18 @@ the browser's shell; sharing with friends comes next.
   keys), a PC's secret or its signed pass, then a one-minute ticket for the WebSocket. Logins, secrets and passes
   travel only in POST bodies. Unlinking a PC closes its connection at once. The sites whose pages may use the relay
   are one setting (`SITES` in `config.js`); `GET /relay/sites` publishes them signed with the relay's key (typ
-  `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point. Until the host sets `RELAY_OPEN`
-  to "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: a first deploy publishes its key's
-  list before anyone can connect.
+  `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point. With `RELAY_OPEN`
+  anything but "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: the first deploy published
+  its key's list before anyone could connect, and the relay opened after that.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
   account (as a visitor, or as the owner of a PC) or to one of two small ceilings (connections no PC has vouched for
   yet; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
   a PC that isn't registered or isn't online costs its account the one call that says so. After a PC vouches for a
   session its messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block;
-  each `Relay` tells it the PC's vouches promptly and when the PC goes. No one account can fill the shared ceilings:
+  each `Relay` tells it the PC's vouches promptly and when the PC goes. A vouch may say how many messages that page
+  may still send (a guest's share, as the PC reckons it): the relay passes that many on and ends the page at the next,
+  as if the PC had dropped it; a vouch that doesn't say sets no limit. The PC may later set such a page's figure again
+  (the whole count since the vouch), so a guest's share goes out a slice at a time. No one account can fill the shared ceilings:
   each has a small daily allowance of connections no PC vouches for (an owner at their own PC is charged to that PC's
   share instead, so others can't keep them out), and tries at a PC's secret are held per address
   (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
@@ -927,8 +1033,22 @@ the browser's shell; sharing with friends comes next.
 - **The session protocol** (`remote/web/session.js`): after the handshake, every sealed message is one frame
   (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one),
   then HTTP-shaped streams (request, body, end, answer, cancel, credit) with a window each way, so neither end holds
-  more than a window per stream.
+  more than a window per stream. On the PC, an answer's body also waits while 8 MiB are already waiting for the
+  connection, so what is queued can't grow faster than the connection carries it. A device is asked after by a short
+  id: there is one device per id, and every later question names the key the session proved.
   `tests/session_frames.json` holds the frames as bytes for both ends.
+- **Pushed status** (`core/remotelink.py`: `WATCH`, `STATE`, `Link._tell`): the page asks `/api/status` and `/api/jobs`
+  every few seconds, and across the relay each of those would cost two messages. So HELLO offers `"watch"` (the longest
+  the PC stays silent, in seconds), the shell sends `WATCH {on, hidden}` on stream 0, and the PC then sends `STATE` on
+  stream 0: the whole state at first, afterwards only the part that changed (looked at every 5 s, 1 s after a request
+  of that session that wasn't a GET, once a minute for a hidden tab), `{}` once a minute when nothing did,
+  `{"ask": [part]}` for a part too large for one frame, and `{"off": true}` when watching ended on the PC. A part
+  is written again with nothing spare before it is measured (no spaces, text as UTF-8: the same JSON value), and one
+  that still doesn't fit is named in `ask` at most every 15 s, since the page's fetch makes it three messages where a
+  part is one; a change inside those 15 s is named when they are up. Each part
+  is the answer the device's own GET would get at that moment: the PC asks its own routes through the same handler
+  and gate (`Kept`, a stream that keeps its answer), so a pushed state says nothing a request wouldn't, and an answer
+  that isn't a plain 200 ends the watching. Nothing is looked at for a page that never sent `WATCH`.
 - **The sealed frame** (`remote/web/host.js`, `shim.js`): the PC's own page, from `v/<hash>/` for its version, runs in
   a sandboxed `srcdoc` frame with no same-origin access, no network (`connect-src 'none'`) and no way to navigate
   (the shell's `frame-src 'none'`; a blocked navigation ends the session). The shim inside it carries `fetch`,
@@ -936,6 +1056,11 @@ the browser's shell; sharing with friends comes next.
   passes only allow-listed headers and content types back to it, and serves the frame only files inside its own
   version folder (judged after the browser's own resolving). `versions.json` has a `min`: a PC older than it is
   asked to update.
+  With a PC that pushes its status (`WATCH`, `STATE`), the shell keeps each session's latest status and jobs and the
+  shim answers the page's polls of `/api/status` and `/api/jobs` from them while they are fresh (the PC's `watch` plus
+  15 s). A part the PC says is too large is fetched once for each time it says so. A stale push, a `STATE` that
+  doesn't read or the PC's `off` sends the page back to polls, which reach the PC only now and then (and never from a
+  hidden tab).
 
 The relay's rules run against stand-ins for Cloudflare's objects in `remote/tests`; `tests/smoke.py` runs them when
 Node 20+ or Deno is installed.
@@ -952,11 +1077,33 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   diagnostics file leave it out. A device is known by its static key, proven by the Noise handshake. An unknown device
   may do one thing: enrol, with a single-use code this PC minted (128 bits, ten minutes, used up by any try) and the
   relay's signed word on who is signed in. That assertion must be EdDSA, signed by a key the PC pins for its host
-  (`remote.CATCAVE`, or another host's profile chosen when linking), made for this PC and this device key, at most
+  (`remote.HOME`, or another host's profile chosen when linking; the default host's relay address and keys are always the app's own, never a stored copy: one key, `uc-enrol-goundercover-1`, which signs the relay's tickets, passes, proofs and site list; a new key is a new version of the app), made for this PC and this device key, at most
   five minutes long and in date. A Link code makes the first account to use it the owner, and nobody else after; an
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
   and so does choosing another host before anyone has linked.
+- **Guests and invites** (being built, behind `remote.SHARING`, which is off: no invite is made or taken). An
+  invite is a third kind of code, the owner's alone: one use, a day, three an hour, eight people on a PC counting the
+  invites still out. Whoever redeems it becomes a new person under the owner's name for them, with the account's own
+  name kept beside it, the groups the invite gave (only `make` can be given today, and that is asked again when the
+  invite is used), one device, and a **mark**: sixteen random hex characters that will say whose a job, a cover or a
+  song is. The mark is looked up from the session's device and never read from a request; the owner has none; a
+  removed person's mark is retired and never given again, Unlink included. Enrolling changes nothing in the record
+  until every check has passed. `full` is the owner's alone. Until the gate reads the route table's sixth column a
+  guest's device reaches nothing.
+- **The relay's site list.** A relay may be reached from more than one site. It says which in a list it signs with
+  the same pinned key (`GET <relay>/sites`: a compact JWS, `typ` `uc-sites`, claims `{sites, v, iat}`: one to eight bare
+  https origins, the list's number, when it was signed). The PC asks for it as it connects, at most every six hours
+  (`remotelink.Link._ask_sites`), and keeps it (`remote.keep_sites`) only if it was signed within the last day, its
+  number isn't lower than the kept list's, and it isn't another list under the same number: a host raises `v` with
+  every change, so a site it took off can't be handed back. A proof of who someone is has `typ` `uc-enrol`; neither
+  passes as the other. Link and Add a device links lead to the list's first site, or to the owner's pick from it
+  (`POST /api/remote/site`, at the PC only; the card shows the pick when there is more than one site). With no list
+  the profile's pinned site is the only one. A refused list changes nothing and is said in the Doctor's log. So the
+  relay's signing key also says where links lead, and a kept list is only ever its key's: it is stored with the kid
+  that signed it and the relay it was asked of, and is dropped (with its number) when the profile no longer pins that
+  kid or names that relay, at Unlink, and with another host. Addresses are taken in one written form (`remote._address`:
+  a host name in lower case, no default port, no last slash), and a list's sites must be written that way already.
 - **A session** (`remotelink.Session`) is one browser, by the relay's session number. After the handshake every frame
   is one sealed Noise message: `[type u8][stream u32][payload]`. HELLO says who the device is and what this PC is
   called, or that it must enrol; a known device answers READY, and it is vouched for, listed and marked as used on
@@ -971,25 +1118,62 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   request in memory and its gate reads one thing, the fifth column of `app/phone_api.ROUTES`. `yes`: the owner's
   devices, as a paired phone (audio files only, a phone's cap on work) unless full rights are on. `owner`: the owner
   with "full rights from afar" on, answered as the PC's own page would be, written to the Doctor's log and kept as a
-  notice when it changes something. `trash`: a delete, refused from afar until deletes go to a trash they can be
-  recovered from. `remote`: Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
+  notice when it changes something. `bin`: a delete that has a trash form (a cover, a speech, a song, a theme, a
+  training project): the owner's with full rights, moved to the trash instead of deleted (below). `trash`: a delete
+  with no trash form (a set-aside voice, Delete cadence, Clean up, Make smaller), refused from afar. `remote`:
+  Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
   folder or file from outside UnderCover (storage moves, the vault's folder and restore, importing a theme file),
   opening a window on the PC, Doctor fixes, the phone link and pairing, the yt-dlp update, and Link, Unlink, Remote
   on or off, or switching full rights back on. A route that isn't in the table is `never`. Until sharing is built,
-  only the owner's devices come in. A device is looked up again on every request and between a stream's events, so
+  only the owner's devices come in. The table's sixth column is ready for it: per route, what a person the owner
+  invited would need (`all`: every guest; `make`: one who may make covers and speech; nothing: never a guest's,
+  which is every route that isn't `yes` and every new row until someone decides otherwise). A row holds one route,
+  or routes with the same answer for a guest; the gate doesn't read the column yet. A device is looked up again on every request and between a stream's events, so
   Remove ends what it was doing. Host, Origin, cookies and addresses are not read at all, and the checks for the PC's
   own page refuse if a remote request ever reaches one. Only a few response headers pass (never Set-Cookie: Remote
   has no cookies), and a job feed's keep-alive comments are dropped.
+- **The trash** (`core/trash.py`, `app/trash_api.py`, `web/trash.js`): nothing asked from afar is deleted for good.
+  A `bin` delete renames the thing into `<its folder>/.trash/<item id>/<the same relative path>` (uploads, output,
+  themes or the working folder: a rename inside one folder, so it takes no space and moves with the library), with
+  an `item.json` beside it: `{id, kind, label, at, who, state, parts: [{key, rel, dir}], record}`, paths as a folder
+  key and a relative path only. `core/storage.rename_into` is the only mover: `os.rename`, everything checked before
+  anything moves, never onto something that exists, all or nothing. Restore renames everything back where it was
+  (refused, with nothing changed, when something is in the way) and its kind puts its record back (a cover's history
+  line, a song's YouTube links). Each kind's module registers `{check, free, back}` in `trash.KINDS`.
+  **The from-afar mark:** `RemoteHandler.run()` marks its thread for a `bin` request and clears it in a `finally`.
+  Under the mark each kind's delete takes its trash form; the delete for good is a separate function whose first
+  line refuses (`trash.never_afar`); and an audit hook (`sys.addaudithook`, added at the first mark, first line: is
+  this thread marked?) refuses `os.remove`, `os.rmdir`, `shutil.rmtree`, a rename onto something that exists under
+  the library and working folders and a rename that would carry anything out of them, except the re-made working files that delete named itself (`trash.allow`: stems,
+  a key, a speech's sentences; never a training project or a trash). `item.json` is read as outside input every
+  time: an item that doesn't check out, or whose folder is a link or a junction, is listed as unreadable and nothing
+  acts on it; nothing goes into a trash folder that is itself a link. A take that was cut short is
+  settled at the next start without deleting anything. Emptying is by hand, at the PC only; nothing empties on a
+  timer. A tray's roll-off under a job that was asked from afar goes to the trash too (`jobs.running_afar`), and who
+  asked stays with work that waits: a resume entry and a queue item keep it, so the job that Resume, a game's pause,
+  a restart or tonight's queue makes from them is its asker's again (`jobs.asked_by`). A theme saved from afar over
+  one of the same name sends the version it replaces to the trash (Restore needs its place free first). The
+  vault neither copies a `.trash` nor restores into one. Routes: `GET /api/trash` (the PC; the owner from afar),
+  `POST /api/trash/restore` (`{id}`; `{all: true}` at the PC only), `POST /api/trash/empty` (the PC only). On the
+  page it is the Trash row of SafeHouse's Storage room.
 - **Routes** (`app/remote_api.py`): `GET /api/remote` (the card: on, linked, the host, people and devices, the
   connection, what was done from afar lately), `POST /api/remote {on}`, `/api/remote/link` (a link and its QR; the
   address's fragment carries the PC's name, public key, the code and the hash of its secret, and a browser never sends
   a fragment to a server), `/api/remote/unlink`, `/api/remote/rights`, `/api/remote/device-code`,
-  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`.
+  `/api/remote/remove-device`, `/api/remote/remove-person`, `/api/remote/may-add`, `/api/remote/name` (what this PC
+  is called on its people's screens: the owner's own name for it, else the machine's; the PC, or the owner from afar),
+  `/api/remote/site` (PC only).
 - **The card** (`web/index.html` `#set-remote-row` and `#remote-box`, `web/rooms.js` `loadRemote`/`renderRemote`; PC
   only, in Settings under Your phone): Link to Discord shows the link's QR and address once, with its ten minutes;
-  after that the devices with Remove, Add a device, the owner's full rights from afar, the last things done from afar,
+  after that the devices with Remove, Add a device, the owner's full rights from afar, this PC's name, the site its
+  links lead to (only when the relay lists several), the last things done from afar,
   Turn Remote off and Unlink this PC. It is hidden, and Link refused, until `core/remote.OFFERED` is flipped by the
   release that opens Remote (a PC that is linked keeps its card; a test copy always has it).
+- **Said on the PC.** Everything announced from afar (an enrolment, Remote's own routes, every `pc`-class action) is
+  a line in the Doctor's log and a notice (`remote_api.announce`). The PC's own `/api/status` carries `from_afar`
+  (`{n, since, last}`: how many since UnderCover started, when that was, and the newest); a phone's and a visitor's don't. The tray icon
+  (`trayicon.afar_notice`) and the PC's page in any room (`rooms.js` `afarSaid`) say each new one once, the newest
+  with how many more; neither says anything old at its first look, and the page never covers a real error.
 - **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a
   phone, and so are a phone's own (`[data-phone]`).
 
@@ -1054,6 +1238,29 @@ The installer and the app survive version mismatches and fix common problems the
   yt-dlp. Roll back: `state.json` keeps the last known good pair. Say so:
   `logs/doctor.log` and the System room, with a Deep Cover switch to turn it off. The venv's pinned pair
   (`installer/requirements/common.txt`) is the last resort and is never upgraded.
+- Updates in place (1.3, `core/update.py`, `app/update_api.py`, `installer/update-helper.ps1`). Once a day, after a
+  random delay, and on Check now, the app fetches `release.json` and `release.json.sig` from goundercover.app (no
+  redirect), and from GitHub's latest release too when that host can't be read, and at least once a week whatever it said (up
+  to three redirects, https, GitHub's own hosts only). The newer valid answer wins. A release counts only with an Ed25519
+  signature over `undercover-release/1\n` plus the file's exact bytes, from a key pinned in `update.RELEASE_KEYS`
+  (two, the second a spare); it's checked before the file is parsed, and no setting, variable or file adds a key.
+  Then come the fields: a version strictly newer than this one and never older than the newest this PC has seen, the
+  installer's address exactly this repository's asset for that version, and the notes on its release page. Below the
+  release's `min_from` the System room shows the release page and no Update button. Tests, sandbox ports and source
+  checkouts never install; tests and sandboxes never check.
+  Update (the PC only: `never` from afar, refused for phones) downloads the installer into `<install>/update/`, a
+  folder no setting chooses, under a name built from its version. The download is capped at the signed size and hashed
+  as it arrives. The running version's own signed installer is fetched the same way, to put it back if needed. While
+  something is being made, it waits ("Update when it's done"). Then voice work pauses with its resume spec, and
+  `platform.start_update_helper` starts the helper (PowerShell by its full path, every value as `$env:UC_*`) and the
+  app quits. The helper waits for the app's processes to end, opens the installer so nothing can write or delete it,
+  hashes it through that handle against the hash it was given, and runs it silently (no add-on ids, no licence) while
+  the handle is held. It then starts UnderCover and waits up to 3 minutes for it to answer. If the installer failed
+  or the new version never answered, the helper puts the running version back from its own installer, the same way.
+  The next start reads `pending.json` and the helper's `result.json`, says what happened in the System room, and
+  removes the installers by their built names. Releases are signed with `installer/release_key.py` and
+  `installer/sign_release.py`. The key file is sealed with a passphrase (scrypt, AES-256-GCM) and kept outside both
+  repositories; the maintainer types the passphrase.
 - A recorded manifest (`manifest.json` in the app folder, git-ignored; `core/manifest.py`): Python, venv, backend and torch
   file, GPU and driver, every pinned package's installed version, the tools, every model file's size and SHA-256.
   `kind: "installed"` is written by setup at its end; `"observed"` by the app, once, for an older or hand-built install.

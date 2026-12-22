@@ -3,6 +3,7 @@
 Every module's GPU work is a Job run by `gpu_worker`, so the models stay loaded and jobs queue. Long voice work
 (training) runs queued jobs between its steps (`Control.service`), so covers don't wait for it.
 """
+import contextlib
 import os
 import queue
 import re
@@ -206,6 +207,87 @@ def phone_of_request() -> str | None:
     return dev.get("id") if isinstance(dev, dict) else None
 
 
+_MARK = re.compile(r"[0-9a-f]{16}")
+
+
+def _pid(who) -> str | None:
+    """A guest's mark in what is known of an asker, or None (the owner, the PC, or nothing that is a mark)."""
+    pid = who.get("pid") if isinstance(who, dict) else None
+    return pid if is_mark(pid) else None
+
+
+def is_mark(v) -> bool:
+    """A guest's mark as it is written: sixteen hex. Nothing else is one (and nothing else is read as none)."""
+    return isinstance(v, str) and _MARK.fullmatch(v) is not None
+
+
+def afar_of_request() -> dict | None:
+    """Who asked from afar (UnderCover Remote) for what this thread is answering: {label, device}, and for a guest
+    {pid} (their mark: core/remote.py); None at the PC or for a phone."""
+    who = getattr(getattr(ORIGIN, "h", None), "afar", None)
+    if not isinstance(who, dict):
+        return None
+    pid = _pid(who)
+    return {"label": str(who.get("label") or "someone"), "device": str(who.get("name") or ""), **({"pid": pid} if pid else {})}
+
+
+RUNNING = threading.local()   # .job = the job this thread is running now (run_job)
+ASKED = threading.local()     # .afar = who asked for the work this thread is starting again (asked_by)
+
+
+def _asker(who) -> dict | None:
+    """Who asked, as kept with work that waits (a resume entry, a queue item): two short strings or nothing."""
+    if not isinstance(who, dict):
+        return None
+    pid = _pid(who)   # (a guest's work that waits is still theirs when it starts again)
+    return {"label": str(who.get("label") or "someone")[:80], "device": str(who.get("device") or "")[:80], **({"pid": pid} if pid else {})}
+
+
+@contextlib.contextmanager
+def asked_by(who):
+    """Work that is started again (Resume, after a game's pause, after a restart, from tonight's queue) is still its
+    asker's: a Job made inside this is from afar when the first one was, so what it makes room for goes to the trash
+    too. who: what the waiting work kept ({label, device}), or None."""
+    before, was = getattr(ASKED, "afar", None), getattr(ASKED, "again", False)
+    ASKED.afar, ASKED.again = _asker(who) or before, True
+    try:
+        yield
+    finally:
+        ASKED.afar, ASKED.again = before, was
+
+
+def asked_afar() -> dict | None:
+    return getattr(ASKED, "afar", None)
+
+
+def _made_for() -> dict | None:
+    """Who a job made on this thread now is for. Work being started again (asked_by) is its first asker's, whoever
+    started it again and whatever job this thread is running: if nobody asked for it from afar it is the owner's, so
+    it never takes a guest's mark from the request or the job that set it going (it is still "from afar" when they
+    are: what it makes room for goes to the trash)."""
+    now = afar_of_request() or running_afar()
+    if not getattr(ASKED, "again", False):
+        return now
+    return asked_afar() or (now and {k: v for k, v in now.items() if k != "pid"})
+
+
+def running_afar() -> dict | None:
+    """Who asked from afar for the job this thread is running, or None. What such a job makes room for by removing
+    goes to the trash instead (core/trash.py): nothing asked from afar deletes for good."""
+    return getattr(getattr(RUNNING, "job", None), "afar", None)
+
+
+def mark() -> str | None:
+    """Whose the thing this thread is making is: a guest's mark, or None for the owner's and the PC's own. It is read
+    from the request this thread is answering, else from the job this thread is running, and from nothing else: no
+    thread carries a mark of its own from one job or request to the next. A thing and its mark are written together;
+    a thing with no mark is the owner's, so a mark that is lost costs a guest the thing and never hands them one."""
+    who = getattr(getattr(ORIGIN, "h", None), "afar", None)
+    if isinstance(who, dict):
+        return _pid(who)
+    return _pid(running_afar())
+
+
 _CAP_LOCK = threading.Lock()
 _MADE: dict = {}   # id -> a phone's job made but not in JOBS yet (counted from the moment it's made; see _Jobs)
 MADE_S = 60.0      # a job made and never put in JOBS (its route failed after) stops counting after this
@@ -220,11 +302,15 @@ def _phone_cap(job: "Job"):
         for k in [k for k, j in _MADE.items() if now - j.created > MADE_S]:
             _MADE.pop(k)
         every = {**_MADE, **dict(JOBS)}
-        mine = [j for j in every.values() if getattr(j, "device", None) == job.device and j.kind not in UNCAPPED]
+        by = job.by   # a guest is counted as one person, whichever of their devices asked: a second phone isn't a second share
+        same = ((lambda j: getattr(j, "by", None) == by and getattr(j, "device", None)) if by is not None   # (asked from a device:
+                else (lambda j: getattr(j, "device", None) == job.device))          # what a job starts for itself was never counted)
+        mine = [j for j in every.values() if same(j) and j.kind not in UNCAPPED]
+        who, pc = ("You have", ".") if by is not None else ("This phone has", ", or start it on the PC.")
         if sum(not j.finished for j in mine) >= PHONE_JOBS:
-            raise TooManyJobs(f"This phone has {PHONE_JOBS} jobs waiting or running already. Wait for one to finish, or start it on the PC.")
+            raise TooManyJobs(f"{who} {PHONE_JOBS} jobs waiting or running already. Wait for one to finish{pc}")
         if sum(now - j.created < 3600 for j in mine) >= PHONE_JOBS_HOUR:
-            raise TooManyJobs(f"This phone has started {PHONE_JOBS_HOUR} jobs in the last hour. Wait a while, or start it on the PC.")
+            raise TooManyJobs(f"{who} started {PHONE_JOBS_HOUR} jobs in the last hour. Wait a while{pc}")
         _MADE[job.id] = job
 
 
@@ -271,11 +357,29 @@ def _secs(v) -> float | None:
 
 
 class Job:
+    @property
+    def by(self) -> str | None:
+        """The mark of the guest it was made for, or None (the owner's)."""
+        return _pid(getattr(self, "afar", None))
+
+    @property
+    def resume_spec(self):
+        return getattr(self, "_resume_spec", None)
+
+    @resume_spec.setter
+    def resume_spec(self, spec):
+        """The spec carries who asked from afar, so the job that Resume (or a restart) makes from it is theirs too."""
+        who = getattr(self, "afar", None)
+        if isinstance(spec, dict) and who and "afar" not in spec:
+            spec = {**spec, "afar": dict(who)}
+        self._resume_spec = spec
+
     def __init__(self, kind: str, title: str | None = None):
         self.id = uuid.uuid4().hex[:12]
         self.kind = kind
         self.origin = getattr(ORIGIN, "h", None)   # which request made it (not serialised; only compared)
         self.device = phone_of_request()   # the phone that asked for it (None: the PC)
+        self.afar = _made_for()   # who asked from afar: also for what such a job starts, and when its work is started again
         self.created = time.time()
         self.state = "queued"     # (before the count: another phone request's count reads this one from then on)
         if self.device and kind not in UNCAPPED:
@@ -286,7 +390,7 @@ class Job:
         self.cancel = False
         self.result = None
         self.pausing = False      # Pause at the top of the page: stop cleanly, then resume later
-        self.resume_spec = None   # how to start this work again (worklist.resume)
+        self.resume_spec = None   # how to start this work again (worklist.resume); says who asked from afar, if anyone
         self.project = None       # the training project it writes under (cache/training/<name>), once it knows
         self.control = None       # trainer Control, for jobs that train
         self.retry_req = None     # (route, body) that started it: Retry on a failed one (app/server.py, phase 10)
@@ -833,6 +937,33 @@ def serve_between(before=None):
         run_job(other, fn)
 
 
+def for_someone(job: "Job") -> bool:
+    """Whether a job may still run for whom it was made: the owner's and the PC's own always, a guest's only while
+    its mark is a person's on this PC (core/remote.py). A record that can't be read lets no guest's job run."""
+    by = job.by
+    if by is None:
+        return True
+    try:
+        from . import remote
+        return by in remote.current_marks()
+    except Exception:   # noqa: BLE001 - not knowing is a no
+        return False
+
+
+def drop_strays() -> list:
+    """Ask every job made for a guest who is no longer a person here to stop: the waiting ones end when their turn
+    comes, the running one at its next look (as Cancel does). -> their ids. Called once Remote's record has changed
+    and its lock is let go (a person removed, the PC unlinked): never while Remote's lock is held."""
+    with _CAP_LOCK:
+        every = list({**_MADE, **dict(JOBS)}.values())
+    gone = []
+    for j in every:
+        if not j.finished and not for_someone(j):
+            j.cancel = True
+            gone.append(j.id)
+    return gone
+
+
 def run_job(job: "Job", fn):
     """Run one queued GPU job (also called between training steps, so covers don't wait for training)."""
     if STATUS.get("gpu_problem"):
@@ -844,7 +975,7 @@ def run_job(job: "Job", fn):
         job.finish("error", message=f"Only {low[1] / 1e9:.1f} GB free on drive {low[0]}. "
                                     "Free some space (Library → Clean up) and try again.")
         return
-    if job.cancel:
+    if job.cancel or not for_someone(job):   # (made for a guest who has been removed since: it never starts)
         job.finish("cancelled", message="Cancelled.")
         return
     if storage.MOVING:   # SafeHouse is moving UnderCover's files: nothing may read or write them meanwhile
@@ -861,7 +992,11 @@ def run_job(job: "Job", fn):
         job.state = "running"
     for attempt in (1, 2):
         try:
-            fn(job)
+            outer, RUNNING.job = getattr(RUNNING, "job", None), job   # (a training runs other jobs between its steps, on its thread)
+            try:
+                fn(job)
+            finally:
+                RUNNING.job = outer
         except Cancelled:
             job.finish("cancelled", message="Cancelled.")
         except Exception as e:

@@ -76,7 +76,7 @@
   <div class="workbar" id="workbar" hidden role="status" aria-live="polite">
     <span class="who" id="wb-who"></span>
     <div class="wb-main" id="wb-main" tabindex="0" role="link" aria-label="Open DoubleAgent"><span id="wb-text"></span><div class="bar" id="wb-bar" hidden><i></i></div></div>
-    <div class="wb-btns"><button class="linkbtn" id="wb-more" type="button" hidden></button><button class="btn" id="wb-pause" type="button">Pause</button><button class="btn primary" id="wb-resume" type="button" hidden>Resume</button><button class="linkbtn" id="wb-forget" type="button" hidden title="Forget the paused work instead of resuming it">Dismiss</button><button class="linkbtn" id="wb-open" type="button" title="Open SafeHouse's Running room">Running</button></div>
+    <div class="wb-btns"><button class="linkbtn" id="wb-up-notes" type="button" hidden>What's new</button><button class="btn primary" id="wb-up-go" type="button" hidden>Update</button><button class="linkbtn" id="wb-more" type="button" hidden></button><button class="btn" id="wb-pause" type="button">Pause</button><button class="btn primary" id="wb-resume" type="button" hidden>Resume</button><button class="linkbtn" id="wb-forget" type="button" hidden title="Forget the paused work instead of resuming it">Dismiss</button><button class="linkbtn" id="wb-open" type="button" title="Open SafeHouse's Running room">Running</button></div>
   </div>
 </div>
 
@@ -216,7 +216,7 @@
             <div class="seg" id="fm-duet-way" role="group" aria-labelledby="fm-duet-way-l">
               <button type="button" data-v="turns">Take turns</button>
               <button type="button" data-v="lines" hidden>Line by line</button>
-              <!-- "I'll choose" (Deep Cover: draw the split on the song) comes back with its editor, after 1.2 -->
+              <!-- "I'll choose" lives on a made cover: Shape it's bands (Deep Cover, shape.js shBands) -->
             </div>
             <p class="meta" id="fm-duet-note"></p>
             <div class="strip" id="fm-duet-strip" aria-hidden="true" hidden></div>
@@ -624,6 +624,8 @@
       <div class="fopen" id="smaller" hidden><div class="vt-body" id="sm-body"></div></div>
       <button class="frow" type="button" data-open="aside" aria-expanded="false" data-find="set aside, moved, missing voices, restore, put back"><b>Set aside</b><span class="what" id="as-what">voices UnderCover moved out of the way</span><span class="num" id="as-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
       <div class="fopen" id="aside" hidden><div class="vt-body" id="as-body"></div></div>
+      <button class="frow" id="tr-row" type="button" data-open="trash" aria-expanded="false" data-find="trash, bin, deleted, restore, bring back, undo delete, recover, remote, from afar"><b>Trash</b><span class="what" id="tr-what">what's deleted from afar waits here, never gone for good</span><span class="num" id="tr-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="trash" hidden><div class="vt-body" id="tr-body"></div></div>
     </section>
     <section class="panel grp" id="st-keep"><h3 class="grp-h">Keep it safe</h3>
       <button class="frow" type="button" data-open="vault" aria-expanded="false" data-find="backup, back up, vault, copy, safe, another drive, external drive, restore, files"><b>Vault</b><span class="what">a copy of what can't be downloaded again, on another drive</span><span class="num" id="vt-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
@@ -697,7 +699,10 @@
         <small id="lib-ytdlp-st"></small><span class="kv2" id="lib-ytdlp" data-deep></span>
         <label class="check" data-deep data-pc><input type="checkbox" id="lib-ytdlp-auto"><span>Update by itself when YouTube starts refusing videos</span></label></span>
         <button class="btn" id="lib-ytdlp-go" type="button" data-pc>Check for a fix</button></div>
-      <div class="sys" id="sys-about" data-find="version, about, update, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span></span>
+      <div class="sys" id="sys-about" data-find="version, about, update, updates, check for updates, new version, upgrade, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span>
+        <small id="sys-update" aria-live="polite" hidden></small>
+        <span class="row sys-up" id="sys-update-acts" data-pc></span>
+        <label class="check" data-pc><input type="checkbox" id="sys-update-auto"><span>Check for updates once a day. One small request to UnderCover's site or GitHub, with nothing about you in it; nothing installs until you press Update.</span></label></span>
         <button class="linkbtn" id="sys-logs" type="button" data-deep data-pc>Open logs</button></div>
     </div>
     <section class="rn-sec" id="sys-news" data-find="changes, changelog, release notes, updates, new">
@@ -798,6 +803,10 @@
         <div class="row" id="remote-add-row" hidden><button class="btn" id="remote-add" type="button">Add a device</button></div>
         <div class="setting" id="remote-rights-row" hidden data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
           <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
+        <div class="setting" id="remote-name-row" hidden data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>
+          <input type="text" id="remote-name" maxlength="40" autocomplete="off" aria-label="This PC's name"></div>
+        <div class="setting" id="remote-site-row" hidden data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
+          <select id="remote-site" class="select" aria-label="Where links lead"></select></div>
         <div class="rn-list" id="remote-notices"></div>
         <p class="meta phone-foot"><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
       </div>
@@ -929,10 +938,12 @@
 <script src="/static/oneshot.js"></script>
 <script src="/static/library.js"></script>
 <script src="/static/rooms.js"></script>
+<script src="/static/update.js"></script>
 <script src="/static/findset.js"></script>
 <script src="/static/vault.js"></script>
 <script src="/static/smaller.js"></script>
 <script src="/static/aside.js"></script>
+<script src="/static/trash.js"></script>
 <script src="/static/themes.js"></script>
 <script src="/static/work.js"></script>
 <script src="/static/jobsheet.js"></script>

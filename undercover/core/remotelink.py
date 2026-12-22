@@ -13,6 +13,12 @@ A session, in order:
   3. requests. Each is a stream: REQ {m, p, h, n} then n bytes of BODY and END from the browser; RES {s, h}, BODY, END
      from here. CANCEL ends a stream from either side. CREDIT {bytes} lets the other side send that many more body
      bytes on the stream (each side starts with a window), so neither end can be made to hold more than a window.
+  4. pushed status, if the browser asks: WATCH {on, hidden} (stream 0), and from then on this PC sends STATE (stream 0)
+     when what GET /api/status or GET /api/jobs would answer that device has changed: {"status": ..., "jobs": ...}
+     with only the part that changed, {} once a minute when nothing did, {"ask": [part]} for a part too large for one
+     frame (the page asks for it itself), {"off": true} when watching ended here. Each part is asked the way a request
+     is (serve(), as that device), so the gate that answers its requests decides this too. An open page then asks for
+     neither, which is most of what a page costs the relay.
 
 A frame is one sealed Noise message: [type u8][stream u32][payload]. Frames for a session are sealed and queued under
 one lock, so the order on the wire is the order of the nonces. What is queued goes out in batches (core/relaywire.py):
@@ -23,6 +29,7 @@ session that hasn't shown a known key.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 import threading
@@ -37,21 +44,57 @@ HELLO, ENROL, ERROR, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x1
 READY = 0x04   # the browser's answer to HELLO (stream 0, nothing in it): its first sealed frame. A handshake's first
 #                message can be sent again by whoever carried it; a frame that opens can only come from the key's holder,
 #                so a known device is vouched for, listed and marked as used on that frame and not before.
+WATCH, STATE = 0x20, 0x21   # pushed status: WATCH from the browser, STATE from here (both stream 0, JSON)
 HEAD = 5                       # type and stream number
 MAX_PLAIN = 65535 - 16         # one Noise message, less its tag
 MAX_CHUNK = MAX_PLAIN - HEAD   # body bytes in one frame
 OUT_WINDOW = 2 << 20           # body bytes we may send on a stream before the browser grants more
+OUT_QUEUE = 8 << 20            # sealed bytes waiting for the connection, all sessions together: past it, an answer's body waits
 IN_WINDOW = 1 << 20            # body bytes a browser may send on a stream before we grant more
 MAX_STREAMS = 16               # requests in flight per session
 MAX_UPLOADS = 4                # of those, requests with a body
+MAX_REFUSALS = 64              # requests refused for being too many, in a row: the next one ends the session
+FULL_REFUSALS = 4              # ... and this few while enough is already waiting for the connection (OUT_QUEUE)
 MAX_REQ = 16384                # a REQ's JSON
 MAX_PATH = 2048
+MAX_WATCH = 64                 # a WATCH's JSON
 HANDSHAKE_S = 10.0             # from "open" to a finished handshake, and from HELLO to ENROL or to a first frame
 WAITING = 4                    # sessions not yet vouched for
 SESSIONS = 8                   # vouched sessions (the relay's own number)
+# guests (sharing): what they may take of the connection, so the owner is never shut out of their own PC by them
+GUEST_SESSIONS = 2             # one guest's pages at once: a third ends their oldest
+GUESTS_SESSIONS = 6            # all guests' pages together, of SESSIONS; and the owner is let in even then (vouch)
+GUEST_DAY = 1000               # what the relay takes from this PC's day because of one guest (the relay's day: UTC),
+GUESTS_DAY = 4000              # and because of all guests together: half of what it carries for a PC, the rest the owner's
+LET_IN = 8                     # what the relay takes for a page this PC lets in (remote/worker/config.js CLIENT_COST)
+SLICE = 200                    # how many messages the relay may pass on from a guest's page beyond what this PC has counted
+ENDED_KEPT = 256               # guests' pages ended here whose numbers are remembered, newest first to stay (Link._ended)
+GUEST_QUEUE = 1 << 20          # sealed bytes of one guest's waiting for the connection, past it their body waits,
+GUESTS_QUEUE = 2 << 20         # and of all guests' together: the most an answer of the owner's is ever queued behind
+FULL = "This PC is full. Try again in a moment."
+ELSEWHERE = "You opened this PC on another page, so this one closed."
+DAY_SPENT = "That's a guest's share of this PC's connection for today."
+
+
+def day_spent() -> str:
+    """DAY_SPENT, and how long until the share starts again: the relay's day turns at 00:00 UTC, which for the one
+    reading may be this evening, so it is said as time to go."""
+    left = 86400 - time.time() % 86400
+    hours = round(left / 3600)
+    return f"{DAY_SPENT} It starts again in " + ("under an hour." if left < 3600 else f"about {hours} hour{'s' if hours != 1 else ''}.")
 FAST_S, FEED_S = 0.02, 0.1     # how long a frame waits for company
 CREDIT_STALL_S = 120.0         # a response the browser stopped taking
 PING_S, QUIET_S = 45.0, 150.0  # keep-alive; nothing heard this long means the connection is dead
+SITES_EVERY = 6 * 3600.0       # how often the relay's site list is asked for
+STATE_EVERY = 5.0              # a watching page hears of a change within this long,
+STATE_SOON = 1.0               # or this long after a request of its own that changed something;
+STATE_IDLE = 60.0              # with nothing new it hears "still so" this often (HELLO's "watch"), and a hidden tab hears
+#                                of changes this often too
+STATE_PARTS = (("status", "/api/status"), ("jobs", "/api/jobs"))
+STATE_PART = MAX_CHUNK - 64    # one part's JSON: it shares a frame with its name
+STATE_KEEP = 3 * STATE_PART    # an answer is kept up to this long, to see whether it fits a frame once written with nothing spare
+STATE_ASK = 15.0               # a part too long for a frame is named for the page to fetch at most this often: each time
+#                                costs three relay messages (the naming, the page's request, its answer) where a part costs one
 POLL_LINKING = (15.0, 10.0, 120.0, 30.0)  # while a Link code is out and nobody is linked, the relay is asked whether this
 #                                           PC is registered yet: first after 15 s (the link has to be opened and
 #                                           signed in to), every 10 s until two minutes, then every 30 s. Each try
@@ -174,6 +217,7 @@ class Stream:
     def write(self, data: bytes):
         view = memoryview(data)
         while view:
+            self.session.link.room(self)   # (credit says the browser will take it; this says the connection has)
             with self._cv:
                 deadline = time.monotonic() + CREDIT_STALL_S
                 while self._credit <= 0 and not self.cancelled:
@@ -198,7 +242,49 @@ class Request:
         self.who, self.method, self.path, self.headers, self.length, self.stream = who, method, path, headers, length, stream
 
     def still_valid(self) -> dict | None:
-        return None if self.stream.cancelled or self.stream.session.state != "open" else remote.still_valid(self.who["id"])
+        s = self.stream.session
+        return None if self.stream.cancelled or s.state != "open" else remote.still_valid(self.who["id"], s.key)
+
+
+class Kept:
+    """A stream that keeps its answer and sends nothing: how this PC asks itself what a device would be told (pushed
+    status). It has no body to read. An answer too long to become a part (STATE_KEEP) is measured and not kept."""
+
+    def __init__(self, session: "Session"):
+        self.session, self.id, self.length = session, 0, 0
+        self.cancelled, self.done, self.feed_s = False, False, FAST_S
+        self.status, self.headers, self.body, self.over = 0, {}, bytearray(), False
+        self._sum = hashlib.blake2b(digest_size=16)
+
+    def read(self, n: int) -> bytes:
+        return b""
+
+    def respond(self, status: int, headers: dict):
+        self.status, self.headers = status, dict(headers)
+
+    def write(self, data: bytes):
+        self._sum.update(data)
+        if self.over or len(self.body) + len(data) > STATE_KEEP:
+            self.over = True
+            self.body.clear()
+        else:
+            self.body += data
+
+    def end(self):
+        self.done = True
+
+    def digest(self) -> bytes:
+        return self._sum.digest()
+
+
+def _compact(raw: bytes) -> bytes | None:
+    """An answer's JSON written again with nothing spare (no spaces, text as UTF-8 and not as escapes): the same value
+    in fewer bytes. None when it isn't a part: not JSON, or still too long for a frame."""
+    try:
+        out = json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    return out if len(out) <= STATE_PART else None
 
 
 class Session:
@@ -212,6 +298,17 @@ class Session:
         self.streams: dict[int, Stream] = {}
         self._out = threading.Lock()      # seal and queue as one step
         self._last = 0                    # the highest stream number seen (they only go up)
+        self._refused = 0                 # requests refused in a row for being too many (a refusal is a frame too)
+        self.watch: dict | None = None    # pushed status, once the browser asked: {on, hidden, soon, sent, at, said}
+        self.vouched = False              # let in at the relay (Link.vouch): from then the relay charges this PC for it
+        self.arrived = 0                  # relay messages from this page since it was let in, and how many in all the
+        self.allowed = None               # relay has been told it may pass on (a guest's page; None: no limit)
+
+    @property
+    def guest(self) -> str | None:
+        """Whose session this is when it is a guest's (the person's account), None for the owner's or one not known yet."""
+        d = self.device
+        return None if d is None or d.get("owner") is True else str(d.get("sub") or "")
 
     # ---- out
     def send(self, kind: int, stream: int, payload: bytes = b"", wait: float = FAST_S):
@@ -270,6 +367,8 @@ class Session:
             return
         if kind == REQ:
             return self._request(sid, body)
+        if kind == WATCH:
+            return self._watch(body) if sid == 0 else self.close()
         s = self.streams.get(sid)
         if s is None:   # a frame for a stream that has ended: late, and harmless
             return
@@ -306,15 +405,22 @@ class Session:
     def _hello(self):
         d = self.device
         self.send(HELLO, 0, json.dumps({"v": 1, "app": self.link.version, "pc": remote.pc_name(), "person": d["label"], "device": d["name"],
-                                        "owner": d["owner"], "full": d["full"], "groups": d["groups"]}).encode("utf-8"))
+                                        "owner": d["owner"], "full": d["full"], "groups": d["groups"],
+                                        # pushed status is on offer: the longest this PC stays silent to a page that watches
+                                        "watch": int(STATE_IDLE)}).encode("utf-8"))
 
     def _open(self) -> bool:
         """A frame from this device opened: it holds its key. Vouch for it at the relay, list it, mark it as used."""
-        if remote.still_valid(self.device["id"]) is None:
+        who = remote.still_valid(self.device["id"], self.key)
+        if who is None:
             self.close()
             return False
-        if not self.link.vouch(self):
-            self.close(error="This PC is full. Try again in a moment.")
+        if not remote.comes_in(who):   # (not the owner, and nobody this PC makes things for: never vouched for)
+            self.close(error=remote.NOT_SHARED)
+            return False
+        why = self.link.vouch(self)
+        if why:
+            self.close(error=why)
             return False
         self.state = "open"
         remote.touch(self.device["id"])
@@ -337,6 +443,31 @@ class Session:
         if self._open():   # (ENROL was a sealed frame: the key's holder sent it)
             self._hello()
 
+    def _watch(self, body: bytes):
+        """WATCH {on, hidden}: the page wants to be told when its status or its jobs change (or, on: false, no longer
+        does). hidden: its tab isn't shown, so once a minute will do. Sent again whenever either changes; what the page
+        was last told is kept, so a second WATCH never brings the whole state again."""
+        try:
+            w = json.loads(body.decode("utf-8")) if len(body) <= MAX_WATCH else None
+        except ValueError:
+            w = None
+        if not isinstance(w, dict) or type(w.get("on", True)) is not bool or type(w.get("hidden", False)) is not bool:
+            return self.close(error="a request this PC couldn't read")
+        old = self.watch or {"on": False, "hidden": False, "soon": False, "sent": {}, "asked": {}, "at": 0.0, "said": 0.0}
+        on, hidden = w.get("on", True), w.get("hidden", False)
+        if not on:
+            self.watch = {**old, "on": False, "sent": {}, "asked": {}}   # (watching again later starts from the whole state)
+            return
+        self.watch = {**old, "on": True, "hidden": hidden, "soon": old["soon"] or not old["on"] or (old["hidden"] and not hidden)}
+        self.link.watching()
+
+    def nudge(self):
+        """Something this session did may have changed what it watches: it hears soon, not at the next look."""
+        w = self.watch
+        if w is not None and w["on"]:
+            w["soon"] = True
+            self.link.watching()
+
     def _request(self, sid: int, body: bytes):
         try:
             r = json.loads(body.decode("utf-8")) if len(body) <= MAX_REQ else None
@@ -355,12 +486,17 @@ class Session:
             if name and isinstance(v, str) and len(v) <= 1024 and v.isprintable():
                 headers[name] = v
         s = Stream(self, sid, length)
-        who = remote.still_valid(self.device["id"])
+        who = remote.still_valid(self.device["id"], self.key)
         if who is None:
             return self.close()
+        if self.link.spent(self.guest):   # (a guest's share of the relay's day is used up: nothing more is answered today)
+            return self.close(error=day_spent())
         live = list(self.streams.values())   # (a snapshot: request threads remove their streams as they finish)
         busy = len(live) >= MAX_STREAMS or (length and sum(1 for x in live if x.length) >= MAX_UPLOADS)
-        if busy:
+        if busy:   # a refusal is a frame like any other, and nothing holds it back: a session that keeps asking is ended
+            self._refused += 1
+            if self._refused > (FULL_REFUSALS if self.link.full(self.guest) else MAX_REFUSALS):
+                return self.close()
             try:
                 s.respond(429, {"Content-Type": "application/json"})
                 self.send(BODY, sid, b'{"error": "Too many requests at once from this page."}')
@@ -368,6 +504,7 @@ class Session:
             except Gone:
                 pass
             return
+        self._refused = 0
         self.streams[sid] = s
         req = Request(who, r["m"], r["p"], headers, length, s)
         threading.Thread(target=self._answer, args=(req,), daemon=True, name=f"remote-{self.n}-{sid}").start()
@@ -387,6 +524,8 @@ class Session:
                 pass
             if self.streams.get(s.id) is s:
                 del self.streams[s.id]
+            if req.method != "GET":
+                self.nudge()
 
 
 class Link:
@@ -400,12 +539,23 @@ class Link:
         self._ws = None
         self._sessions: dict[int, Session] = {}
         self._cv = threading.Condition()   # the out queue
-        self._queue: deque = deque()       # ("data", session number, sealed) | ("note", text)
+        self._queue: deque = deque()       # ("data", session number, sealed, the guest whose it is or None) | ("note", text)
         self._due: float | None = None
         self._queued = 0
+        self._waiting = 0                  # sealed bytes queued or on their way into the connection (room())
+        self._waiting_g: dict = {}         # ... of those, each guest's
+        self._day_lock = threading.Lock()
+        self._day: tuple = ("", {})        # the relay's day, and what it took in it because of each guest (_charge)
+        self._ended: dict = {}             # a guest's let-in page ended here: its number -> the guest, until the relay
+        #                                    opens or closes that number or the connection ends. Until the relay has our
+        #                                    drop note it still passes on, and takes one for, what that page sends
         self._polls = 0                    # tries since a Link code went out
+        self._sites = ("", 0.0)            # the relay whose site list was asked for, and when it may be asked again
         self._poll_t0 = time.monotonic()   # ... and when it did
         self._status = {"state": "off", "text": "", "until": None, "since": time.time()}
+        self._wcv = threading.Condition()  # the watcher's (pushed status): its thread, and "look again"
+        self._watcher: threading.Thread | None = None
+        self._wkick = 0
 
     # ---- for the app
     def start(self):
@@ -416,6 +566,8 @@ class Link:
 
     def stop(self):
         self._stop.set()
+        with self._wcv:
+            self._wcv.notify_all()
         self.poke()
         t = self._thread
         if t is not None and t is not threading.current_thread():
@@ -451,13 +603,94 @@ class Link:
 
     # ---- for sessions
     def queue(self, session: Session, sealed: bytes, wait: float):
+        g = session.guest
         with self._cv:
-            self._queue.append(("data", session.n, sealed))
+            self._queue.append(("data", session.n, sealed, g))
             self._queued += len(sealed)
+            self._waiting += len(sealed)
+            if g is not None:
+                self._waiting_g[g] = self._waiting_g.get(g, 0) + len(sealed)
             due = time.monotonic() + (0 if self._queued >= relaywire.MAX_BATCH // 2 else wait)
             if self._due is None or due < self._due:
                 self._due = due
             self._cv.notify_all()
+
+    def _full(self, g: str | None) -> bool:
+        """(under _cv) Enough is waiting already, for whose answer this is. A guest's: their own share, all guests'
+        share, or the whole. The owner's: the owner's own bytes only, so what guests have waiting never holds an
+        answer of the owner's back (it is queued behind at most GUESTS_QUEUE of theirs)."""
+        guests = sum(self._waiting_g.values())
+        if g is None:
+            return self._waiting - guests > OUT_QUEUE
+        return self._waiting_g.get(g, 0) > GUEST_QUEUE or guests > GUESTS_QUEUE or self._waiting > OUT_QUEUE
+
+    def full(self, g: str | None = None) -> bool:
+        """More than the cap is waiting for the connection already (g: for a guest, their share of it)."""
+        with self._cv:
+            return self._full(g)
+
+    def spent(self, g: str | None, more: int = 0) -> bool:
+        """Whether a guest's share of the relay's day is used up (more: or would be, by this much): theirs, or all
+        guests' together. The relay takes from this PC's day for everything a let-in page causes, so a guest inside
+        their own allowance could otherwise spend the owner's and lock them out until the day turns. Counted
+        here (_charge), in memory, by the relay's day (UTC)."""
+        if g is None:
+            return False
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        with self._day_lock:
+            day, by = self._day
+            return day == today and (by.get(g, 0) + more >= GUEST_DAY or sum(by.values()) + more >= GUESTS_DAY)
+
+    def left(self, g: str) -> int:
+        """What is left of a guest's share of the relay's day, theirs or all guests', the smaller; never below
+        nothing. A slice of it goes with the vouch for a page of theirs ({"t":"auth","s":N,"left":M}): how many
+        messages the relay may pass on from the page before it ends it as if this PC had dropped it, so the share
+        is kept where the messages are taken as well as here; _more raises it as the page uses it. The owner's
+        vouch carries no such field: no limit."""
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        with self._day_lock:
+            day, by = self._day
+            mine, everyone = (by.get(g, 0), sum(by.values())) if day == today else (0, 0)
+        return max(0, min(GUEST_DAY - mine, GUESTS_DAY - everyone))
+
+    def _charge(self, g: str | None, n: int = 1):
+        """Count what the relay takes from this PC's day because of a guest: one for each relay message sent for
+        their page (_sender), one for each that arrives from it (_relay_data: a page can send without end frames
+        that ask for nothing), LET_IN each time a page of theirs is let in (vouch: a third page ends the oldest, so
+        they can come in again and again) and one for the note that drops it (forget). At the share their open
+        pages end then, not at their next request: a page that only sends never asks."""
+        if g is None:
+            return
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        with self._day_lock:
+            if self._day[0] != today:
+                self._day = (today, {})
+            by = self._day[1]
+            by[g] = by.get(g, 0) + n
+            over = by[g] >= GUEST_DAY or sum(by.values()) >= GUESTS_DAY
+        if over:
+            for s in list(self._sessions.values()):
+                if s.state == "open" and self.spent(s.guest):
+                    s.close(error=day_spent())
+
+    def room(self, stream: Stream):
+        """An answer's body waits here while enough is already waiting for the connection. A browser can grant credit
+        faster than the connection carries bytes, and a file is read faster still: without this, what is queued would
+        grow as fast as the disk reads. A connection that takes nothing for too long ends the stream."""
+        g = stream.session.guest
+        if self.spent(g):   # (a guest's share of the day ran out while their answer was on its way: it stops here,
+            stream.cancelled = True   # not only at their next request: sixteen long answers would run far past it)
+            stream.session.close(error=day_spent())
+            raise Gone("a guest's share of the day is used up")
+        with self._cv:
+            deadline = time.monotonic() + CREDIT_STALL_S
+            while self._full(g) and not stream.cancelled and stream.session.state != "closed":
+                if time.monotonic() >= deadline:
+                    stream.cancelled = True
+                    break
+                self._cv.wait(min(1.0, max(0.01, deadline - time.monotonic())))
+        if stream.cancelled:
+            raise Gone("the connection stopped taking bytes")
 
     def _note(self, note: dict):
         with self._cv:
@@ -465,17 +698,147 @@ class Link:
             self._due = time.monotonic()
             self._cv.notify_all()
 
-    def vouch(self, session: Session) -> bool:
-        if sum(1 for s in list(self._sessions.values()) if s.state == "open") >= SESSIONS:
-            return False
-        self._note({"t": "auth", "s": session.n})
-        return True
+    # ---- pushed status
+    def watching(self):
+        """A session watches, or something one watches may have changed: the watcher looks now. Its thread lives only
+        while some session watches."""
+        with self._wcv:
+            self._wkick += 1
+            if self._watcher is None or not self._watcher.is_alive():
+                self._watcher = threading.Thread(target=self._watch_loop, daemon=True, name="remote-watch")
+                self._watcher.start()
+            self._wcv.notify_all()
+
+    def _watch_loop(self):
+        while True:
+            with self._wcv:
+                kick = self._wkick
+            nxt = None
+            for s in list(self._sessions.values()):
+                w = s.watch
+                if self._stop.is_set() or s.state != "open" or w is None or not w["on"]:
+                    continue
+                due = w["at"] + (STATE_SOON if w["soon"] else STATE_IDLE if w["hidden"] else STATE_EVERY)
+                if time.monotonic() >= due:
+                    try:
+                        self._tell(s, w)
+                    except Gone:
+                        pass
+                    except Exception:   # (a fault of ours: this session's watching ends and it is told; the others' goes on)
+                        w["on"], w["sent"], w["asked"] = False, {}, {}
+                        try:
+                            s.send(STATE, 0, b'{"off":true}')
+                        except Gone:
+                            pass
+                    due = time.monotonic() + (STATE_IDLE if w["hidden"] else STATE_EVERY)
+                if w["on"] and s.state == "open":
+                    nxt = due if nxt is None else min(nxt, due)
+            with self._wcv:
+                if self._wkick != kick:
+                    continue
+                if nxt is None or self._stop.is_set():
+                    self._watcher = None
+                    return
+                self._wcv.wait(max(0.05, nxt - time.monotonic()))
+
+    def _tell(self, s: Session, w: dict):
+        """Tell one watching session what changed since it was last told. Each part is what its own GET would answer
+        this device now, asked through serve() as a request is, so nothing is said that a request wouldn't be; an answer
+        that isn't a plain 200 ends the watching, and the page asks for itself again."""
+        w["soon"], w["at"] = False, time.monotonic()
+        if self.spent(s.guest):   # (a page that only watches is sent to as well)
+            return s.close(error=day_spent())
+        new, parts, ask = {}, [], []
+        for name, path in STATE_PARTS:
+            who = remote.still_valid(s.device["id"], s.key)
+            if who is None:
+                return s.close()
+            kept = Kept(s)
+            self.serve(Request(who, "GET", path, {}, 0, kept))
+            if s.watch is not w or not w["on"] or s.state != "open":   # (it stopped watching, or left, meanwhile)
+                return
+            if kept.status != 200 or not kept.headers.get("Content-Type", "").startswith("application/json"):
+                w["on"], w["sent"], w["asked"] = False, {}, {}
+                return s.send(STATE, 0, b'{"off":true}')
+            if kept.digest() == w["sent"].get(name):
+                continue
+            body = None if kept.over else _compact(bytes(kept.body))
+            if body is None:   # too long for a frame: the page is told to fetch it, and no more often than STATE_ASK
+                if name in w["asked"] and w["at"] - w["asked"][name] < STATE_ASK:
+                    continue   # (not marked as sent: it is named when its turn comes, as it is then)
+                w["asked"][name] = w["at"]
+                ask.append(name)
+            else:
+                parts.append(b'"' + name.encode() + b'":' + body)
+            new[name] = kept.digest()
+        if ask:
+            parts.append(b'"ask":' + json.dumps(ask).encode())
+        if not parts and w["at"] - w["said"] < STATE_IDLE - STATE_EVERY:   # (so the silence never outlasts what HELLO said)
+            return
+        whole = b"{" + b",".join(parts) + b"}"
+        for payload in ([whole] if len(whole) <= MAX_CHUNK else [b"{" + p + b"}" for p in parts]):
+            s.send(STATE, 0, payload)
+        w["sent"].update(new)
+        w["said"] = w["at"]
+
+    def vouch(self, session: Session) -> str:
+        """Let a session in at the relay -> "" , or the sentence that says why not. The relay holds SESSIONS places.
+        A guest has GUEST_SESSIONS of them (their oldest page ends for a newer one) and guests together
+        GUESTS_SESSIONS; the owner is always let in while a guest holds a place (the guest's page open longest
+        ends, told only that the PC is full: not that the owner has just come in). A guest whose share of the
+        relay's day is used up, or would be by coming in, is not let in."""
+        opened = sorted((s for s in list(self._sessions.values()) if s.state == "open" and s is not session), key=lambda s: s.n)
+        guests = [s for s in opened if s.guest is not None]
+        g = session.guest
+        if g is None:
+            if len(opened) >= SESSIONS:
+                if not guests:
+                    return FULL
+                guests[0].close(error=FULL)
+        else:
+            if self.spent(g, LET_IN):
+                return day_spent()
+            mine = [s for s in guests if s.guest == g]
+            for old in mine[:max(0, len(mine) - GUEST_SESSIONS + 1)]:
+                old.close(error=ELSEWHERE)
+                opened.remove(old)
+                guests.remove(old)
+            if len(guests) >= GUESTS_SESSIONS or len(opened) >= SESSIONS:
+                return FULL
+        session.vouched = True
+        if g is not None:   # (a first slice, never the whole of what is left: every page of theirs would be given it)
+            session.allowed = min(SLICE, max(0, self.left(g) - LET_IN))
+        self._note({"t": "auth", "s": session.n} if g is None else {"t": "auth", "s": session.n, "left": session.allowed})
+        self._charge(g, LET_IN)
+        return ""
+
+    def _more(self, s: Session):
+        """A guest's page has used most of what the relay was told it may pass on: tell it a new total
+        ({"t":"left","s":N,"left":M}, M counted from when the page was let in), a slice beyond what has arrived and
+        never beyond what is left of the guest's share. So what the relay can pass on before this PC has counted it
+        is a slice a page, however many pages a guest opens and ends."""
+        if s.allowed is None or s.state != "open" or s.allowed - s.arrived > SLICE // 2:
+            return
+        total = s.arrived + min(SLICE, max(0, self.left(s.guest) - 1))   # (less the note's own cost)
+        if total > s.allowed:
+            s.allowed = total
+            self._note({"t": "left", "s": s.n, "left": total})
+            self._charge(s.guest)
 
     def forget(self, session: Session, tell: bool):
         if self._sessions.get(session.n) is session:
             del self._sessions[session.n]
         if tell:
             self._note({"t": "drop", "s": session.n})
+            if session.vouched:   # (a page never let in is paid for by the visitor's own share at the relay, not this PC's)
+                g = session.guest
+                if g is not None:
+                    with self._day_lock:
+                        self._ended.pop(session.n, None)
+                        self._ended[session.n] = g
+                        while len(self._ended) > ENDED_KEPT:
+                            self._ended.pop(next(iter(self._ended)))
+                self._charge(g)
 
     # ---- the connection
     def _set(self, state: str, text: str = "", until: float | None = None):
@@ -525,6 +888,27 @@ class Link:
                 self._wake.wait(wait)
         self._set("off")
 
+    def _ask_sites(self, prof: dict):
+        """The relay's signed site list, asked for as this PC connects: at most every SITES_EVERY seconds per relay,
+        an hour after a try that got nothing. Whatever goes wrong, the list this PC has stays (core/remote.keep_sites)."""
+        relay, due = self._sites
+        if relay == prof["relay"] and time.monotonic() < due:
+            return
+        self._sites = (prof["relay"], time.monotonic() + 3600.0)
+        try:
+            req = urllib.request.Request(prof["relay"] + "/sites", headers={"Accept": "application/jose"})
+            with tls.urlopen_direct(req, timeout=10) as r:
+                raw = r.read(remote.MAX_JWS + 1)
+            remote.keep_sites(raw.decode("ascii").strip(), prof["relay"])
+            self._sites = (prof["relay"], time.monotonic() + SITES_EVERY)
+        except urllib.error.HTTPError as e:
+            if e.code not in (404, 429, 503):   # (no list: the pinned site is the only one; busy or resting: the ticket says so)
+                self.notify("sites", {"why": f"the relay answered {e.code}"})
+        except remote.RemoteError as e:
+            self.notify("sites", {"why": str(e)})
+        except (OSError, ValueError):   # (unreachable: the ticket says so next)
+            pass
+
     def _ticket(self, ident: dict, prof: dict) -> str:
         """A one-minute ticket from the relay, for this PC's pass (no secret shown) or its secret."""
         held = remote.relay_pass()
@@ -573,6 +957,7 @@ class Link:
             raise _Later(POLL_LINKING[0], "linking", "Waiting for the link to be opened.")
         if self._status["state"] not in ("linking", "resting", "unregistered"):   # (asking again says what it said, until answered)
             self._set("connecting")
+        self._ask_sites(prof)
         ticket = self._ticket(ident, prof)
         url = ("wss:" if prof["relay"].startswith("https://") else "ws:") + prof["relay"].split(":", 1)[1] + "/pc/" + ident["pcid"]
         ws = wsclient.connect(url, protocols=["undercover.v1", "ticket." + ticket], context=tls.context())
@@ -626,8 +1011,11 @@ class Link:
             self._sessions.clear()
             with self._cv:
                 self._queue.clear()
-                self._queued, self._due = 0, None
+                self._queued, self._due, self._waiting = 0, None, 0
+                self._waiting_g.clear()
                 self._cv.notify_all()
+            with self._day_lock:   # (the numbers were this connection's: the next one starts them again)
+                self._ended.clear()
             ws.close()
 
     def _closed(self, code: int):
@@ -662,6 +1050,9 @@ class Link:
         if not isinstance(note, dict) or type(note.get("s")) is not int or not 0 < note["s"] < 2**32:
             return
         n, old = note["s"], self._sessions.get(note["s"])
+        if note.get("t") in ("close", "open"):   # (the relay has done with that number, or gives it out anew)
+            with self._day_lock:
+                self._ended.pop(n, None)
         if note.get("t") == "close":
             if old is not None:
                 old.close(tell=False)
@@ -679,6 +1070,15 @@ class Link:
             msgs = relaywire.unpack(batch)
         except relaywire.WireError:   # (only the relay could send this: nothing to close but the connection itself)
             raise wsclient.WsError("a relay message that couldn't be read") from None
+        s = self._sessions.get(n)
+        if s is not None and s.vouched:   # (one relay message from a let-in page, whatever is in it: the relay took one for it)
+            s.arrived += 1
+            self._charge(s.guest)
+            self._more(s)
+        elif s is None:   # a guest's page ended here a moment ago: the relay took one for this too. Counted, and nothing is fed
+            with self._day_lock:
+                g = self._ended.get(n)
+            return self._charge(g)
         for m in msgs:
             s = self._sessions.get(n)
             if s is None:
@@ -695,17 +1095,33 @@ class Link:
                     return
                 items, self._queue = list(self._queue), deque()
                 self._queued, self._due = 0, None
+            taken, taken_g = sum(len(i[2]) for i in items if i[0] == "data"), {}
+            for i in items:
+                if i[0] == "data" and i[3] is not None:
+                    taken_g[i[3]] = taken_g.get(i[3], 0) + len(i[2])
             try:
-                run_n, run = None, []
+                run_n, run, run_g = None, [], None
                 for item in items + [("end",)]:
                     if item[0] == "data" and (run_n is None or item[1] == run_n):
-                        run_n = item[1]
+                        run_n, run_g = item[1], item[3]
                         run.append(item[2])
                         continue
                     for batch in (relaywire.batches(run) if run else []):
                         ws.send(relaywire.with_session(run_n, batch))
-                    run_n, run = (item[1], [item[2]]) if item[0] == "data" else (None, [])
+                        self._charge(run_g)   # (one message at the relay, taken from this PC's day)
+                    run_n, run, run_g = (item[1], [item[2]], item[3]) if item[0] == "data" else (None, [], None)
                     if item[0] == "note":
                         ws.send(item[1])
             except (wsclient.WsError, relaywire.WireError):
                 return   # (the reader sees the same failure and reconnects)
+            finally:
+                with self._cv:
+                    if self._ws is ws:   # (what a connection that ended still held was written off with it)
+                        self._waiting = max(0, self._waiting - taken)
+                        for g, n in taken_g.items():
+                            left = self._waiting_g.get(g, 0) - n
+                            if left > 0:
+                                self._waiting_g[g] = left
+                            else:
+                                self._waiting_g.pop(g, None)
+                    self._cv.notify_all()

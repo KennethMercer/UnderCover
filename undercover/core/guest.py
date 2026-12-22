@@ -1,0 +1,159 @@
+"""What a guest may reach (sharing; nothing asks yet: the gate does, in its own part).
+
+One rule: a guest reaches a thing only if its mark is theirs. Anything else is answered as a thing that isn't there,
+the owner's and another guest's alike. A mark is read one way (core/tray.whose), so a thing whose mark can't be read
+is nobody's here too, and a guest with no mark reaches nothing.
+
+- `may(thing, mark)`: a cover's line, a speech's description or a job.
+- `visible(things, mark)`: a list, narrowed.
+- `holds(song, mark)`: a song is held, not made (frontman/songs.py): the guest is among its holders.
+- files: a guest never names a path. `/files/` resolves the path it would open, as it always has, and then asks
+  whether that very path is in the index of this guest's files (`index`, `names`): the paths their own things name
+  in the stores, each inside UnderCover's own folders and outside every trash (core/trash.place). A short name, a
+  trailing dot, another stream of the file or a link fails by not being in the index, not by a rule on names. The
+  index is made when it is asked for, from the stores as they are then, so a path a guest's thing had and someone
+  else's thing has now is no longer theirs.
+- what a guest may cost the owner: one table (`BOUNDS`), read only through `bound()`, so a number moves in one
+  place and, later, per person. `spend` counts what isn't a job (a song brought, a song fetched, a search) by the
+  hour; `check` refuses a song or a speech that is too long and new work once the guest's things have filled
+  their room on the disk (app/guest_api.disk adds it up). A refusal is an `OverBound` with a plain sentence.
+  Nothing here deletes anything.
+"""
+import os
+import threading
+import time
+from pathlib import Path
+
+from . import jobs, trash, tray
+
+
+def may(thing, mark) -> bool:
+    """Whether the guest with this mark may reach this thing: its own mark is that one, to the letter."""
+    if not jobs.is_mark(mark):
+        return False
+    if isinstance(thing, jobs.Job):
+        return thing.by == mark
+    return tray.whose(thing) == mark
+
+
+def visible(things, mark) -> list:
+    """The things in a list that this guest may reach, order kept."""
+    return [t for t in things if may(t, mark)]
+
+
+def holds(song, mark) -> bool:
+    """Whether this guest is among a song's holders, as its description lists them."""
+    got = song.get("holders") if isinstance(song, dict) else None
+    return jobs.is_mark(mark) and isinstance(got, list) and any(h == mark for h in got if isinstance(h, str))
+
+
+def file_key(p) -> str | None:
+    """A file as the index names it: its real path, in the case the OS compares in. None unless it lies inside
+    UnderCover's own folders and outside every trash."""
+    try:
+        real = Path(p).resolve()
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return None
+    return os.path.normcase(str(real)) if trash.place(real) is not None else None
+
+
+def index(paths) -> frozenset:
+    """The index of a guest's files, from the paths their things name in the stores."""
+    return frozenset(k for k in (file_key(p) for p in paths if p) if k)
+
+
+def names(idx, resolved) -> bool:
+    """Whether the index names this file. resolved: the real path the caller would open, already resolved."""
+    return isinstance(idx, frozenset) and os.path.normcase(str(resolved)) in idx
+
+
+# -- what a guest may cost the owner -----------------------------------------------------------------------------------
+BOUNDS = {
+    "disk": 5 * 1024 ** 3,            # bytes: everything of theirs on the disk, the trash included
+    "uploads": 20,                    # songs brought in an hour
+    "upload_bytes": 1024 ** 3,        # and their bytes in an hour
+    "fetches": 10,                    # songs fetched from a link in an hour (they go out from the owner's address)
+    "searches": 60,                   # searches in an hour
+    "song_s": 12 * 60,                # a song's length, seconds (a running job is never interrupted)
+    "speech_chars": 5000,             # one speech's text
+}
+HOURLY = ("uploads", "upload_bytes", "fetches", "searches")
+HOUR = 3600
+OVER = {
+    "disk": "Your things on this PC have reached the room a guest has here ({n}). Ask the PC's owner to make room.",
+    "uploads": "A guest can bring {n} songs an hour to this PC. Try again in a while.",
+    "upload_bytes": "A guest can bring {n} of songs an hour to this PC. Try again in a while.",
+    "fetches": "A guest can fetch {n} songs an hour from links on this PC. Try again in a while.",
+    "searches": "A guest can search {n} times an hour on this PC. Try again in a while.",
+    "song_s": "A guest's song can be up to {n} long on this PC.",
+    "speech_chars": "A guest's speech can be up to {n} characters on this PC.",
+}
+_SPENT: dict = {}   # (mark, what) -> [(when, how much)] within the hour. In memory: a restart starts the hour again
+_SPENT_LOCK = threading.Lock()
+
+
+class OverBound(Exception):
+    """A guest asked for more than a guest may have here: its message says so plainly (the gate answers 429).
+    what: the bound's name."""
+
+    def __init__(self, message: str, what: str | None = None):
+        super().__init__(message)
+        self.what = what
+
+
+def _whole(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def bound(name: str, own=None) -> int:
+    """A bound's number. own: the person's own numbers, when the owner has set some ({name: number}); one that
+    isn't a whole number of zero or more is not believed, and the table's stands."""
+    v = own.get(name) if isinstance(own, dict) else None
+    return v if _whole(v) else BOUNDS[name]
+
+
+def _words(name: str, n: int) -> str:
+    if name in ("disk", "upload_bytes"):
+        return f"{n / 1024 ** 3:g} GB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.0f} MB"
+    if name == "song_s":
+        return f"{n / 60:g} minutes" if n >= 120 else f"{n} seconds"
+    return f"{n:,}"
+
+
+def _over(name: str, own=None) -> OverBound:
+    return OverBound(OVER[name].format(n=_words(name, bound(name, own))), name)
+
+
+def check(name: str, amount, own=None):
+    """Refuse (OverBound) what is past a bound that is a size and not a count by the hour: a song's seconds, a
+    speech's characters (at most the bound), or the bytes of everything of theirs on the disk (new work is
+    refused once they have reached it). An amount that isn't a number is refused too: what can't be measured
+    isn't let in."""
+    if name not in BOUNDS or name in HOURLY:
+        raise ValueError(name)
+    lim = bound(name, own)
+    if not isinstance(amount, (int, float)) or isinstance(amount, bool) or amount != amount or amount < 0:
+        raise OverBound("That can't be measured, so it can't be used here.", name)
+    if amount >= lim if name == "disk" else amount > lim:
+        raise _over(name, own)
+
+
+def spend(mark, costs: dict, own=None, now: float | None = None):
+    """Count what a guest uses that isn't a job, by the hour: costs is {name: how much} with names from HOURLY (a
+    song brought is {"uploads": 1, "upload_bytes": its size}). All of it is counted, or none and OverBound says
+    which bound: checked and counted under one lock, so two asks at once can't both take the last one. What is
+    counted stays counted, whatever became of the work."""
+    if not isinstance(costs, dict) or not costs or any(k not in HOURLY or not _whole(n) for k, n in costs.items()):
+        raise ValueError("costs")
+    if not jobs.is_mark(mark):
+        raise OverBound("That isn't open to you on this PC.")
+    now = time.time() if now is None else now
+    with _SPENT_LOCK:
+        for k in [k for k, v in _SPENT.items() if not any(now - at < HOUR for at, _ in v)]:
+            _SPENT.pop(k)
+        for name, n in costs.items():
+            if sum(c for at, c in _SPENT.get((mark, name), ()) if now - at < HOUR) + n > bound(name, own):
+                raise _over(name, own)
+        for name, n in costs.items():
+            if n:
+                _SPENT[(mark, name)] = [(at, c) for at, c in _SPENT.get((mark, name), ()) if now - at < HOUR] + [(now, n)]

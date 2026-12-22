@@ -34,7 +34,7 @@ from ..doubleagent import night  # noqa: F401 - registers the overnight queue's 
 from ..doubleagent import cadence  # noqa: F401 - registers the cadence items (phase 4) and the engines' add-ons
 from ..speakeasy import api as speakeasy_api
 from ..speakeasy import speak  # noqa: F401 - registers SpeakEasy's user-facing errors
-from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, lowprofile_api, phone_api, remote_api, themes_api, vault_api
+from . import doctor_api, ear_api, firstrun, firstrun_api, gamepause_api, guest_api, lowprofile_api, phone_api, remote_api, themes_api, trash_api, update_api, vault_api
 
 UCFG = CONFIG["ui"]
 PKG = Path(__file__).resolve().parents[1]   # the undercover package
@@ -261,11 +261,38 @@ class _Counted:
         return getattr(self._f, k)
 
 
+# Windows' device names, which name a device and not a file in any folder (with or without an extension, and older
+# Windows reads "con .txt" as the device too).
+_DEVICE = re.compile(r"(?i)(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)( *\..*)?")
+_PAGE_PIECE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _inside(root: Path, rel: str, strict: bool = False) -> Path | None:
+    """`root / rel` when the text of `rel` can only name something plainly inside `root`, else None. Asked before
+    anything touches the disk: on Windows a path that begins with two slashes or backslashes names another computer
+    (\\\\host\\share), and resolving it (or asking whether it is a file) makes this PC go there and sign in as its user.
+    So: pieces split on "/" only, none empty (no doubled or leading slash), none "." or "..", no backslash, colon or
+    control character anywhere, no device name, no piece ending in a dot or a space (Windows drops those). `strict`
+    (the page's own files): each piece letters, digits, ".", "_" and "-" only. The joined path must then start with
+    the root's own parts; the caller still resolves it and checks it is inside, for links on the disk."""
+    if not rel or "\\" in rel or ":" in rel or any(ord(ch) < 32 or ord(ch) == 127 for ch in rel):
+        return None
+    pieces = rel.split("/")
+    for piece in pieces:
+        if piece in ("", ".", "..") or piece[-1] in ". " or _DEVICE.fullmatch(piece):
+            return None
+        if strict and not _PAGE_PIECE.fullmatch(piece):
+            return None
+    f = root.joinpath(*pieces)
+    return f if f.parts[:len(root.parts)] == root.parts and len(f.parts) == len(root.parts) + len(pieces) else None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "UnderCover"
     protocol_version = "HTTP/1.1"
     timeout = 30   # (1.1 hardening) every read of a request, on every listener: a client that stalls is dropped
     OPEN_S = 60.0  # the link: a request has this long from its first byte to show its token (an open route, to finish)
+    guest = None   # a guest's mark, on a guest's request through Remote and on nothing else (RemoteHandler._gate_guest)
 
     def handle_one_request(self):
         """The link's listener: a deadline for the whole request until its token is shown, so a client that sends a byte
@@ -530,26 +557,29 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
         try:
+            if self.guest is not None:   # a guest's request: answered from the guest's own table, and by nothing below
+                return guest_api.answer(self, "GET", p)
             if p == "/api/work":
                 from ..core import worklist
                 return self._json(worklist.status())
             if (train_api.handle(self, "GET", p) or safehouse_api.handle(self, "GET", p)
                     or frontman_api.handle(self, "GET", p) or speakeasy_api.handle(self, "GET", p)
                     or doctor_api.handle(self, "GET", p) or phone_api.handle(self, "GET", p)
-                    or remote_api.handle(self, "GET", p)
+                    or remote_api.handle(self, "GET", p) or trash_api.handle(self, "GET", p)
                     or themes_api.handle(self, "GET", p) or ear_api.handle(self, "GET", p)
-                    or vault_api.handle(self, "GET", p) or gamepause_api.handle(self, "GET", p)):
+                    or vault_api.handle(self, "GET", p) or gamepause_api.handle(self, "GET", p)
+                    or update_api.handle(self, "GET", p)):
                 return
             if p in ("/", "/index.html"):
-                return self._static(WEB / "index.html")
+                return self._static("index.html")
             if p in ("/move", "/away"):   # the page that moves a phone paired before the link onto it
-                return self._static(WEB / "move.html")
+                return self._static("move.html")
             if p == "/sw.js":   # the phone app's service worker (1.2): only where a phone can register one
-                return self._static(WEB / "sw.js") if self.away else self._error("Not found", 404)
+                return self._static("sw.js") if self.away else self._error("Not found", 404)
             if p == "/pair":
-                return self._static(WEB / "pair.html")
+                return self._static("pair.html")
             if p.startswith("/static/"):
-                return self._static(WEB / p.removeprefix("/static/"))
+                return self._static(p.removeprefix("/static/"))
             if p.startswith("/files/"):
                 return self._file(p, download="download" in q)
             if p == "/api/status":
@@ -579,6 +609,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "device": self.device and self.device["name"],
                                    "afar": self.afar and {"person": self.afar["label"], "device": self.afar["name"],
                                                           "owner": self.afar["owner"], "full": self.afar["full"]},
+                                   # things done from afar, for the PC only: its tray icon and its page say each new one
+                                   "from_afar": None if self.remote or self.afar else remote_api.said(),
                                    "moving": bool(storage.MOVING),   # (a Storage move: an upload refused meanwhile may arrive as a drop)
                                    "move": _move_state() if self.remote and not self.away else None,
                                    # which install answers (phase 25: setup's yt-dlp step waits only for its own server)
@@ -637,6 +669,8 @@ class Handler(BaseHTTPRequestHandler):
         before = set(JOBS)
         jobs.ORIGIN.h = self   # jobs made while answering this request remember it (a concurrent request's don't)
         try:
+            if self.guest is not None:   # a guest's request: answered from the guest's own table, and by nothing below
+                return guest_api.answer(self, "POST", p)
             m = re.fullmatch(r"/api/jobs/(\w+)/retry", p)
             if m:
                 return self._retry(m.group(1))
@@ -660,10 +694,10 @@ class Handler(BaseHTTPRequestHandler):
         if (train_api.handle(self, "POST", p) or safehouse_api.handle(self, "POST", p)
                 or frontman_api.handle(self, "POST", p) or speakeasy_api.handle(self, "POST", p)
                 or doctor_api.handle(self, "POST", p) or phone_api.handle(self, "POST", p)
-                or remote_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
+                or remote_api.handle(self, "POST", p) or trash_api.handle(self, "POST", p) or themes_api.handle(self, "POST", p)
                 or ear_api.handle(self, "POST", p) or vault_api.handle(self, "POST", p)
                 or gamepause_api.handle(self, "POST", p) or lowprofile_api.handle(self, "POST", p)
-                or firstrun_api.handle(self, "POST", p)):
+                or firstrun_api.handle(self, "POST", p) or update_api.handle(self, "POST", p)):
             return
         if p == "/api/voices/install":
             return self._start_install(self._body())
@@ -730,9 +764,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self._gate("DELETE"):
             return
+        from ..core import trash
         from ..core.voices import ModelError, remove_to_aside
         p = urlparse(self.path).path
         try:
+            if self.guest is not None:   # a guest's request: answered from the guest's own table, and by nothing below
+                return guest_api.answer(self, "DELETE", p)
             if (train_api.handle(self, "DELETE", p) or safehouse_api.handle(self, "DELETE", p)
                     or speakeasy_api.handle(self, "DELETE", p) or themes_api.handle(self, "DELETE", p)):
                 return
@@ -752,6 +789,10 @@ class Handler(BaseHTTPRequestHandler):
             self._error(str(e))
         except LookupError as e:
             self._error(str(e), 404)
+        except trash.AfarRefused as e:   # a delete for good was reached by a request from afar (core/trash.py)
+            from ..core.doctor import log as doctor_log
+            doctor_log(f"The trash: refused, nothing deleted. {e}")
+            self._error("That would delete something for good, which is never done from afar. Nothing was deleted; do it at the PC.", 403)
         except PermissionError:
             # still open after fsutil.retry's ~3 s: usually a player streaming it, here or in another app
             self._error("Windows wouldn't let go of that file: something still has it open (a player on this page, or "
@@ -760,9 +801,13 @@ class Handler(BaseHTTPRequestHandler):
             self._error(friendly(e), 500)
 
     # static + files
-    def _static(self, f: Path):
-        """A page file. no-cache as before (the browser asks every time), now with an ETag: an unchanged file is a 304
-        with no body. Over the network (a phone) text files go gzipped when the browser takes it."""
+    def _static(self, rel: str):
+        """A page file, by its path under the page's folder. no-cache as before (the browser asks every time), now with
+        an ETag: an unchanged file is a 304 with no body. Over the network (a phone) text files go gzipped when the
+        browser takes it."""
+        f = _inside(WEB, rel, strict=True)
+        if f is None:
+            return self._error("Not found", 404)
         f = f.resolve()
         if WEB.resolve() not in f.parents or not f.is_file():
             return self._error("Not found", 404)
@@ -788,16 +833,23 @@ class Handler(BaseHTTPRequestHandler):
         if not fresh:
             self.wfile.write(body)
 
-    def _file(self, url_path: str, download: bool):
+    def _file(self, url_path: str, download: bool, may=None):
+        """A file under one of the app's own folders. may: a guest's rule (app/guest_api.may_file), asked of the real
+        path this request would open, resolved once here, and that same path is the one opened."""
         parts = url_path.split("/", 3)  # ['', 'files', root, rel]
         roots = _roots()
         if len(parts) < 4 or parts[2] not in roots:
             return self._error("Not found", 404)
         root = roots[parts[2]]
-        f = (root / unquote(parts[3])).resolve()
+        f = _inside(root, unquote(parts[3]))
+        if f is None:
+            return self._error("That file no longer exists.", 404)
+        f = f.resolve()
         if root not in f.parents or not f.is_file():
             return self._error("That file no longer exists.", 404)
         if self.remote and f.suffix.lower() not in AUDIO_EXT:   # a phone plays and downloads audio, nothing else (phase 11)
+            return self._error("That file no longer exists.", 404)
+        if may is not None and not may(f):   # (not theirs: answered as a file that isn't there)
             return self._error("That file no longer exists.", 404)
         self._send_file(f, download)
 
@@ -842,8 +894,10 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(chunk)
 
     # SSE
-    def _sse(self, job_id: str):
-        job = JOBS.get(job_id)
+    def _sse(self, job_id: str, job=None, through=None):
+        """A job's events as they come. job, through: a guest's (app/guest_api.py): the job it already looked up as
+        theirs, and what makes each event a guest's."""
+        job = job or JOBS.get(job_id)
         if not job:
             return self._error("That job isn't running anymore.", 404)
         self.send_response(200)
@@ -869,7 +923,7 @@ class Handler(BaseHTTPRequestHandler):
             if not new:
                 self.wfile.write(b": keepalive\n\n")
             for ev in new:
-                self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                self.wfile.write(f"data: {json.dumps(through(ev) if through else ev)}\n\n".encode())
             self.wfile.flush()
             if done:
                 self.close_connection = True
@@ -1298,7 +1352,14 @@ class RemoteHandler(Handler):
         do = {"GET": self.do_GET, "POST": self.do_POST, "DELETE": self.do_DELETE}.get(self.command)
         if do is None:
             return self._error("Not found", 404)
-        do()
+        from ..core import trash
+        rule, _, what = phone_api.remote_policy(self.command, urlparse(self.path).path)
+        try:
+            if rule == "bin":   # a delete with a trash form: from here to the answer this thread deletes nothing for
+                trash.mark(self.afar, what)   # good (core/trash.py). Set before the gate: the mark only ever refuses
+            do()
+        finally:
+            trash.clear()   # one request, this thread, whatever happened in it
         if not self.wfile.answered:   # (a route that returned without a word)
             self.req.stream.respond(500, {})
 
@@ -1308,29 +1369,49 @@ class RemoteHandler(Handler):
 
     def _gate(self, method: str) -> bool:
         """Remote's gate, alone (app/phone_api.ROUTES' fifth column): the device must still be on this PC; a route that
-        isn't listed, or is the PC's, is refused for everyone; until sharing arrives only the owner's devices come in;
-        with full rights the owner's request is answered as the PC's own, without them as a phone's."""
-        self._read, self.set_cookie, self.device = None, None, None
+        isn't listed, or is the PC's, is refused for everyone; with full rights the owner's request is answered as the
+        PC's own, without them as a phone's. Anyone else: _gate_guest."""
+        self._read, self.set_cookie, self.device, self.guest = None, None, None, None
         who = self.req.still_valid()
         if who is None:
             return self._no("This device isn't on this PC any more.", 401)
         self.afar = who
         p = urlparse(self.path).path
         rule, pol, what = phone_api.remote_policy(method, p)
-        if not who["owner"]:
-            return self._no("Only this PC's owner can use it from afar for now.")
+        if who["owner"] is not True:
+            return self._gate_guest(method, p, who)
         if rule == "never":
             return self._no(f"That needs the PC ({what}): it can't be done from afar.")
         if rule == "trash":
             return self._no(f"That deletes something ({what}). From afar it waits for the trash; until then it's done at the PC.")
-        if rule == "owner" and not who["full"]:
+        if rule in ("owner", "bin") and not who["full"]:
             return self._no(f"Full rights from afar are switched off on this PC ({what}).")
+        if rule == "bin":   # a delete with a trash form runs under the from-afar mark, or not at all (run() sets it)
+            from ..core import trash
+            if trash.marked() is None:
+                return self._no(f"That deletes something ({what}); it's done at the PC.")
         self.remote = not who["full"]
         if self.remote:   # (a phone's rules: audio files only, its own cap on jobs)
             self.device = {"id": "remote-" + who["id"], "name": who["name"], "hash": None}
         if rule == "owner" and (method != "GET" or re.search(r"/(bundle|bundle\.zip|export)$", p)):
             remote_api.announce(who, what)
         from ..core import remote as remote_core
+        remote_core.touch(who["id"])
+        return True
+
+    def _gate_guest(self, method: str, p: str, who: dict) -> bool:
+        """A person the owner invited. Let in at all (core/remote.comes_in: sharing on, a mark of their own); the route
+        is one a guest may have (app/phone_api.ROUTES' sixth column: every guest's, or their group's; a route that
+        isn't "yes" from afar never is); then answered under a phone's rules and never as the PC's own, with their mark
+        in self.guest, which sends the request to the guest's own table (app/guest_api.answer) and nowhere else."""
+        from ..core import remote as remote_core
+        if not remote_core.comes_in(who):
+            return self._no(remote_core.NOT_SHARED if remote_core.SHARING else "Only this PC's owner can use it from afar for now.")
+        need, groups = phone_api.guest_rule(method, p), who.get("groups")
+        if need is None or (need != "all" and not (isinstance(groups, list) and need in groups)):
+            return self._no(guest_api.NOT_A_GUESTS)
+        self.remote, self.guest = True, who["pid"]
+        self.device = {"id": "guest-" + who["pid"], "name": who["name"], "hash": None}   # (a phone's rules; the cap on jobs is the person's)
         remote_core.touch(who["id"])
         return True
 
@@ -1617,6 +1698,16 @@ def main():
         voices_mod.discard_staged(older_than=6 * 3600)
     except Exception as e:   # noqa: BLE001 - never block startup
         print(f"Couldn't clear the voice check's leftovers: {e}", flush=True)
+    try:   # in-place updates (1.3): what the last one did (said once in the System room), then the daily check (only on
+        # UnderCover's own port, never in test mode)
+        from ..core import update
+        last = update.after_start()
+        if last:
+            print(f"Update {last['from']} -> {last['to']}: {'done' if last['ok'] else 'did not take'}"
+                  f"{' (the running version was put back)' if last['rolled_back'] else ''}", flush=True)
+        update.daily(jobs.PORT, UCFG["port"])
+    except Exception as e:   # noqa: BLE001 - never block startup
+        print(f"Couldn't start the update check: {e}", flush=True)
     _install_console_handler()
     _clean_old_previews()
     threading.Thread(target=gpu_worker, daemon=True, name="gpu").start()
@@ -1646,6 +1737,10 @@ def main():
         remote_api.setup(lambda req: RemoteHandler(req).run(), about.VERSION)
     except Exception as e:   # noqa: BLE001 - never block startup
         print(f"Remote couldn't start: {e}", flush=True)
+    try:   # the trash: what deletes from afar left; a take that was cut short is settled, nothing is ever emptied here
+        trash_api.setup()
+    except Exception as e:   # noqa: BLE001 - never block startup
+        print(f"The trash couldn't be looked at: {e}", flush=True)
     _start_tray(port)
     url = f"http://{host}:{port}/"
     print(f"UnderCover is running at {url}\nKeep this window open while you use it. Press Ctrl+C to stop.")
