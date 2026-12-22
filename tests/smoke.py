@@ -51,13 +51,39 @@ except (AttributeError, ValueError):
     pass
 
 
+STRAY = []   # the kinds of jobs that finished with no test folders set (_jobs_stay_in)
+
+
+def _jobs_stay_in():
+    """A job that finishes "done" writes how long it took under cache_dir (core/jobs._eta_learn). In a check that never
+    entered isolated_data() that is the app's own cache, and from the main checkout the user's: on 2026-12-21 a check
+    that finished a job outside its folders replaced the user's record with a test's three numbers. Run from a worktree
+    nothing showed it. So for every check: such a record is refused and its job's kind kept, and the check fails."""
+    from undercover.core import jobs, storage
+    if getattr(jobs._eta_learn, "real", None) is None:
+        real = jobs._eta_learn
+
+        def learn(job):
+            if storage.ALLOWED_ROOTS is None:
+                if job.state == "done" and job.started:
+                    STRAY.append(job.kind)
+                return
+            return real(job)
+        learn.real = real
+        jobs._eta_learn = learn
+
+
 def check(name):
     def deco(fn):
         def run(*a, **kw):
             t0 = time.time()
             try:
                 _link_on()
+                _jobs_stay_in()
                 note = fn(*a, **kw)
+                if STRAY:
+                    raise AssertionError(f"a job ({', '.join(STRAY)}) finished outside isolated_data(), during this check or in a thread an earlier one "
+                                         "left: its time record would be written to the app's own cache")
                 RESULTS.append((True, name))
                 print(f"  PASS  {name}" + (f"  ({note})" if note else "") + f"  [{time.time() - t0:.1f}s]", flush=True)
             except Exception as e:   # noqa: BLE001 - report and carry on
@@ -65,6 +91,8 @@ def check(name):
                 print(f"  FAIL  {name}: {type(e).__name__}: {e}", flush=True)
                 if "--verbose" in sys.argv:
                     traceback.print_exc()
+            finally:
+                STRAY.clear()
         return run
     return deco
 
@@ -1010,6 +1038,35 @@ def u_da_mode():
     c.finish("done", message="ready")
     assert (a.snapshot().get("voice"), b.snapshot().get("voice"), c.snapshot().get("voice")) == ("v-auto", "v-queue", None)
     return "mode kept and passed on, refused where it doesn't apply; Checking it at 0.975; voice in the snapshot"
+@check("a job that finishes outside a check's own folders has its time record refused and is named, so its check fails (2026-12-21: one replaced the "
+       "user's record, from the main checkout only); inside them the record is written there")
+def u_jobs_stay_in():
+    from undercover.core import jobs, storage
+
+    def finished():
+        j = jobs.Job("cover")
+        j.push(stage="waiting", message="waiting")
+        j.finish("done")
+    saved = jobs._ETA_FILE, storage.ALLOWED_ROOTS
+    assert not STRAY and getattr(jobs._eta_learn, "real", None) is not None
+    try:
+        jobs._ETA_FILE, storage.ALLOWED_ROOTS = {}, None   # (no test folders: what a check that forgot isolated_data() runs with)
+        finished()
+        assert STRAY == ["cover"] and jobs._ETA_FILE == {}, (STRAY, jobs._ETA_FILE)   # named, and nothing learned or written
+        STRAY.clear()
+        with isolated_data() as t:
+            finished()
+            f = jobs._eta_file()
+            assert not STRAY and storage._inside(f, t) and "waiting" in json.loads(f.read_text(encoding="utf-8"))["cover"]["stages"], f
+    finally:
+        jobs._ETA_FILE, storage.ALLOWED_ROOTS = saved
+        STRAY.clear()
+    # and the decorator turns a named job into a failed check
+    src = Path(__file__).read_text(encoding="utf-8")
+    assert "_jobs_stay_in()\n                note = fn(*a, **kw)\n                if STRAY:\n                    raise AssertionError" in src.replace("\r\n", "\n")
+    return "refused and named with no test folders; written inside them"
+
+
 @check("test mode refuses writes outside the test's folders (the real config.toml, phone.json, anywhere in the app); no module binds the config's path at import")
 def u_write_guard():
     """2026-10-13: a vault check held the real config's path from an import made before its sandbox, and appended to the
@@ -22888,6 +22945,11 @@ def u_remote_shares():
        "only if they hold it, under their own name for it and with nobody else's; the Library's lists and header count their things and say nothing "
        "of the PC; the covers page starts from the shipped values; a live event carries no log, settings or result")
 def u_guest_views():
+    with isolated_data():   # (it finishes jobs: a finished job writes its time record under cache_dir)
+        return _guest_views()
+
+
+def _guest_views():
     from types import SimpleNamespace
     from undercover.app import guest_api
     from undercover.core import jobs, worklist
@@ -25757,7 +25819,7 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
+    for fn in (u_imports, u_checks_decorated, u_jobs_stay_in, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
