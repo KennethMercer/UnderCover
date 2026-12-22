@@ -622,6 +622,45 @@ def _speak(h, mark):
     return h._json({**_ours(out, SPOKEN_KEYS), "plan": _ours(out["plan"], PLAN_KEYS)})
 
 
+# -- a name and a keep for their own things -----------------------------------------------------------------------------
+# A guest's rename changes the name a cover or a speech is listed under and nothing else: no file moves, and no file's
+# name on this PC is ever chosen by a guest (so no answer can say whether a file of some name is here). Keep and
+# unkeep set the flag the trays read. Each looks the thing up as theirs first (cover_for, speech_for: the owner's,
+# another guest's and one that never was answer alike), and answers with their own row of it.
+NAME_CHARS = 120
+NO_NAME = "Type a name."
+
+
+def _name(body: dict) -> str:
+    """The name a guest gives: one line of text, without what a file's name can't hold, of a bounded length."""
+    name = body.get("name")
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]+', "_", name).strip().strip(".")[:NAME_CHARS].strip() if isinstance(name, str) else ""
+    if not name:
+        raise speak.SpeakError(NO_NAME)
+    return name
+
+
+def _named_kept(h, mark, kind, item_id, what):
+    body = h._body()   # (read what the page sent, or it's taken for the start of its next request on the same connection)
+    if kind == "covers":
+        pipeline.cover_for(mark, item_id)
+        if what == "rename":
+            history.update(item_id, title=_name(body), title_set=True)
+        else:
+            history.set_kept(item_id, what == "keep")
+        row = next((c for c in library_covers(mark) if c["id"] == item_id), None)
+        if row is None:   # (gone in the meantime: as one that isn't there)
+            raise LookupError("That cover isn't there any more.")
+        return h._json(row)
+    speak.speech_for(mark, item_id)
+    row = speak.set_title(item_id, _name(body)) if what == "rename" else speak.set_kept(item_id, what == "keep")
+    return h._json(_rows([row], SPEECH_KEYS)[0])
+
+
+def _speech_named_kept(h, mark, item_id, what):
+    return _named_kept(h, mark, "speech", item_id, what)
+
+
 # -- what a guest asks of YouTube ---------------------------------------------------------------------------------------
 # A search and a song from a link go out from the owner's address, so: each is counted by the hour before anything
 # goes out, one of each at a time for a person, and a guest never names an address. A song is asked for by a YouTube
@@ -785,6 +824,8 @@ ANSWERS = [
     ("POST", r"/api/speak/estimate", _speak_estimate),
     ("POST", r"/api/speak/warm", _speak_warm),
     ("POST", r"/api/speak", _speak),
+    ("POST", r"/api/speak/([0-9a-f]{10})/(rename|keep|unkeep)", _speech_named_kept),
+    ("POST", r"/api/library/(covers|speech)/([0-9a-f]{10})/(rename|keep|unkeep)", _named_kept),
     ("GET", r"/api/songs/search", _search),
     ("POST", r"/api/songs/youtube", _fetch),
     ("GET", r"(/api/themes)", _themes),

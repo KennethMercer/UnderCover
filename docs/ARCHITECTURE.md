@@ -410,6 +410,10 @@ numbers held to their ranges, a Reader and a pace only by SpeakEasy's own names.
 person's cap, with their room asked right before it is made (`before`, as a cover's). The answer goes by its keys and
 never says how much is waiting on the PC. Opening SpeakEasy warms nothing for a guest: their first speech starts the
 engine, and its estimate says so.
+A guest's rename (`guest_api._named_kept`) changes the name a cover or a speech is listed under and nothing else: no
+file moves and no file's name is chosen by a guest (`speak.set_title`, a cover's `title`), so no answer can say
+whether a file of some name is on the PC. Keep and unkeep set the flag the trays read. Each acts only on a thing
+found as the guest's own first (`pipeline.cover_for`, `speak.speech_for`).
 A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
