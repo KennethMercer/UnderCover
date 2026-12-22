@@ -14569,7 +14569,8 @@ def u_landing_page():
     sm = re.search(r"// ---- markup cleaning begins.*?// ---- markup cleaning ends", shell["shim.js"], re.S)
     assert sm, "shim.js's markup cleaning block"
     block = sm.group(0)
-    assert re.findall(r"inner\.set\.call\((\w+), ", block) == ["t"] and 'const t = D.createElement("template");' in block, "the cleaning writes HTML only into a template"
+    assert re.findall(r"inner\.set\.call\(([\w]+), ", block) == ["copy", "this"] and "const copy = ctx.cloneNode(false);" in block \
+        and 'if (!/<link/i.test(s)) return inner.set.call(this, s);' in block, "the cleaning parses into a detached copy; text with a link never reaches the page's own setter"
     assert not re.search(r"\beval\(|new Function\(|\.(innerHTML|outerHTML)\s*=", block), "the cleaning block runs text or writes markup"
     shell["shim.js"] = shell["shim.js"].replace(block, "")
     for name, src in shell.items():
@@ -14665,8 +14666,9 @@ def u_remote_page_release():
     # into HTML text and never parses a document from text
     for js in sorted((ROOT / "undercover" / "web").glob("*.js")):
         src = js.read_text(encoding="utf-8")
-        hit = re.search(r"\.rel\b|relList|[\"']rel[\"']|<link|DOMParser|parseHTMLUnsafe|execCommand", src, re.I)
-        assert not hit, f"{js.name} sets a rel or parses links from text ({hit.group(0)}): the frame's shim cleans only HTML text"
+        hit = re.search(r"\.rel\b|relList|[\"']rel[\"']|<link|DOMParser|parseHTMLUnsafe|execCommand|outerHTML\s*=|setHTMLUnsafe|"
+                        r"createContextualFragment|document\.write|attachShadow|shadowRoot", src, re.I)
+        assert not hit, f"{js.name} uses {hit.group(0)}: in the sealed frame the page may set a rel never, and parse HTML text only with innerHTML or insertAdjacentHTML"
     return f"{version} -> v/{h}: {len(files)} files, {size / 1e6:.2f} MB, {len(local)} page refs, {urls} CSS urls; min {vj['min']}; {len(named)} folder(s) kept"
 
 

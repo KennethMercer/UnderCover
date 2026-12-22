@@ -123,7 +123,7 @@ async function renderList() {
     rename.className = "btn";
     rename.textContent = "Rename here";
     rename.addEventListener("click", async () => {
-      const n = prompt("A name for this PC, on this browser only:", p.label || p.pcName || "");
+      const n = prompt("A name for this PC, on this browser only:", p.label || "");   // (never the PC's own words as a default)
       if (n !== null) { await store.savePc({ ...p, label: n.trim().slice(0, 60) }); renderList(); }
     });
     const forget = document.createElement("button");
@@ -159,7 +159,10 @@ function status(text, state = "busy") {
 }
 
 // A PC's name as the shell shows it: the person's own name for it, or the PC's name for itself, quoted as its words
-function pcTitle(p) { return p.label || (p.pcName ? `“${p.pcName}”` : "UnderCover PC"); }
+function pcTitle(p) {
+  const own = typeof p.pcName === "string" ? p.pcName.replace(/\p{Cf}/gu, "").slice(0, 40) : "";
+  return p.label || (own ? `“${own}”` : "UnderCover PC");
+}
 
 // Try again, in the bar and in the ended panel: offered together or not at all
 function retryable(on) {

@@ -71,7 +71,7 @@ export function cleanPc(p) {
   // label: the name the person gave it here (Rename); pcName: the name the PC gives itself in its hello, shown only
   // as the PC's own words (the maintainers' notes, CounterIntelligence, CI-106)
   return { pcid: p.pcid, key: p.key, label: typeof p.label === "string" ? p.label.slice(0, MAX_LABEL) : "",
-           pcName: typeof p.pcName === "string" ? p.pcName.slice(0, 40) : "",
+           pcName: typeof p.pcName === "string" ? p.pcName.replace(/\p{Cf}/gu, "").slice(0, 40) : "",   // (no direction marks or other invisible format characters)
            person: typeof p.person === "string" ? p.person.slice(0, MAX_LABEL) : "", owner: p.owner === true,
            added: Number.isFinite(p.added) ? p.added : Date.now(), seen: Number.isFinite(p.seen) ? p.seen : 0,
            registered: p.registered === true };   // registered: this browser linked it to the Discord account (Forget unlinks it)

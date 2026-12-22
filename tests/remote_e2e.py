@@ -1111,15 +1111,30 @@ def leaks(run: Run, page: Page, w: World, ctx):
             document.body.appendChild(box);
             box.innerHTML = "<b>x</b>" + link("preconnect", "pre") + link("dns-prefetch", "dns") + link("prefetch", "fetch") + link("preload", "load");
             box.insertAdjacentHTML("beforeend", link("Preconnect", "pre2"));
-            box.appendChild(document.createRange().createContextualFragment(link("preconnect", "pre3")));
-            const d = document.createElement("div"); box.appendChild(d); d.outerHTML = link("preconnect stylesheet", "pre4");
-            box.append(...new DOMParser().parseFromString(link("preconnect", "pre5"), "text/html").head.childNodes);
             box.insertAdjacentHTML("beforeend", '<link rel="pre&#99;onnect" href="https://pre6.example.invalid/">');   // an entity in the rel
             box.insertAdjacentHTML("beforeend", '<template><link rel="preconnect" href="https://pre7.example.invalid/"></template>');
             box.appendChild(box.lastChild.content.cloneNode(true));   // a template's contents, carried in
-            const host = document.createElement("div"); box.appendChild(host);
-            host.attachShadow({ mode: "open" }).innerHTML = link("preconnect", "pre8");
-            if (typeof Document.parseHTMLUnsafe === "function") box.append(...Document.parseHTMLUnsafe(link("preconnect", "pre9")).head.childNodes);
+            // texts that a second parse would read differently (CounterIntelligence's, report 76)
+            const twice = ['<noscript><style></noscript><link rel=preconnect href=https://tw1.example.invalid/></style></noscript>',
+                           '<noscript><!--</noscript><link rel=preconnect href=https://tw2.example.invalid/>--></noscript>',
+                           '<form><math><mtext></form><form><mglyph><style></math><link rel=preconnect href=https://tw3.example.invalid/>'];
+            for (const s of twice) { const d = document.createElement("div"); box.appendChild(d); d.innerHTML = s; }
+            const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); box.appendChild(svg);
+            svg.innerHTML = '<foreignObject><link rel=preconnect href=https://tw4.example.invalid/></foreignObject><desc><link rel=preconnect href=https://tw5.example.invalid/></desc>';
+            box.lastChild.insertAdjacentHTML("afterend", '<noscript><style></noscript><link rel=preconnect href=https://tw6.example.invalid/></style></noscript>');
+            // every other way to parse HTML text, or to make a shadow root, is refused in the frame
+            const refused = [];
+            for (const [what, f] of [["outerHTML", () => { const d = document.createElement("div"); box.appendChild(d); d.outerHTML = link("preconnect", "x1"); }],
+                                     ["createContextualFragment", () => document.createRange().createContextualFragment(link("preconnect", "x2"))],
+                                     ["DOMParser", () => new DOMParser().parseFromString(link("preconnect", "x3"), "text/html")],
+                                     ["parseHTMLUnsafe", () => Document.parseHTMLUnsafe(link("preconnect", "x4"))],
+                                     ["setHTMLUnsafe", () => document.createElement("div").setHTMLUnsafe(link("preconnect", "x5"))],
+                                     ["attachShadow", () => document.createElement("div").attachShadow({ mode: "open" })],
+                                     ["write", () => document.write(link("preconnect", "x6"))],
+                                     ["execCommand", () => document.execCommand("insertHTML", false, link("preconnect", "x7"))]]) {
+              try { f(); } catch (e) { refused.push(what); }
+            }
+            window.__refused = refused;
             let made = "none", realm = "none";
             try {   // a second realm to find WebRTC in: a nested frame's about:blank (frame-src doesn't stop that document)
               const f = document.createElement("iframe");
@@ -1148,6 +1163,9 @@ def leaks(run: Run, page: Page, w: World, ctx):
     run.ok(made == "none / refused: SecurityError" and not w.udp,
            "the frame's WebRTC is gone before any page script and stays gone: no constructor, none in a nested frame's realm, "
            "and a STUN server of ours heard no packet", (made, len(w.udp)))
+    refused = page.js("window.__refused", ctx)
+    run.ok(refused == ["outerHTML", "createContextualFragment", "DOMParser", "parseHTMLUnsafe", "setHTMLUnsafe", "attachShadow", "write", "execCommand"],
+           "every other way to parse HTML text, and shadow roots, are refused in the frame", refused)
     rtc = page.js("Object.getOwnPropertyNames(window).filter(k => /RTC/.test(k)).concat(typeof RTCPeerConnection)", ctx)
     run.ok(rtc == ["undefined"], "no RTC name is left on the frame's window", rtc)
     run.ok(not hinted, "the frame's resource hints (dns-prefetch, preconnect, prefetch, preload) reached no other host", hinted)

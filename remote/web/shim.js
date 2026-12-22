@@ -57,67 +57,70 @@
     try { delete W[k]; } catch (e) { /* kept below */ }
     if (k in W) try { Object.defineProperty(W, k, { value: undefined, writable: false, configurable: false }); } catch (e) { /* none left to try */ }
   }
-  // Resource hints are outside it too: a <link rel=preconnect> (or dns-prefetch) reaches its host whatever the policy
-  // says. So HTML text the page puts into a document is parsed first in an inert template, where nothing is fetched,
-  // and every <link> whose rel isn't one the page itself uses (stylesheet, icon) is taken out before the nodes go in;
-  // a document parsed from text (DOMParser, parseHTMLUnsafe) is cleaned the same way before the page gets it (CI-107).
-  // Text without "<link" (in any case) passes untouched. Links built by script aren't covered: no script of a PC's
-  // runs here, and the page's own code never sets a rel (tests/smoke.py checks that).
   // ---- markup cleaning begins (the one place the shim touches HTML text; tests/smoke.py reads it apart)
+  // Resource hints are outside it too: a <link rel=preconnect> (or dns-prefetch) reaches its host whatever the policy
+  // says. The page puts HTML text into itself only with innerHTML and insertAdjacentHTML (tests/smoke.py checks that);
+  // both are parsed once, into a detached copy of the context element (same document, same name: the same parse), every
+  // <link> whose rel isn't one the page uses (stylesheet, icon) is taken out of that tree, and the nodes are moved in.
+  // Text is never written back and parsed twice. Every other way to parse HTML text, and shadow roots, throw here
+  // (the maintainers' notes, CounterIntelligence, CI-107). Text without "<link" (in any case) passes as before.
   (function () {
     const KEEP = new Set(["stylesheet", "icon"]);
     const own = (o, k) => o && Object.getOwnPropertyDescriptor(o, k);
-    const inner = own(Element.prototype, "innerHTML");
-    function scrub(root) {   // root: a fragment or a document, never the live page
+    const inner = own(Element.prototype, "innerHTML"), adjacent = own(Element.prototype, "insertAdjacentHTML").value;
+    function scrub(root) {   // root: a detached element or fragment, never the live page
       for (const l of root.querySelectorAll("link")) {
         const rel = (l.getAttribute("rel") || "").toLowerCase().split(/[\t\n\f\r ]+/).filter(Boolean);
         if (!rel.length || !rel.every(r => KEEP.has(r))) l.remove();
       }
-      for (const t of root.querySelectorAll("template")) scrub(t.content);
-    }
-    function clean(html) {
-      const s = String(html);
-      if (!/<link/i.test(s)) return s;
-      const t = D.createElement("template");
-      inner.set.call(t, s);
-      scrub(t.content);
-      return inner.get.call(t);
-    }
-    const setter = (proto, k) => {
-      const d = own(proto, k);
-      if (d && d.set) Object.defineProperty(proto, k, Object.assign({}, d, { set(v) { d.set.call(this, clean(v)); } }));
-    };
-    const method = (proto, k, at, how) => {
-      const d = own(proto, k);
-      if (d && typeof d.value === "function") {
-        const f = d.value;
-        Object.defineProperty(proto, k, Object.assign({}, d, { value: how || function () { const a = [...arguments]; if (a.length > at) a[at] = clean(a[at]); return f.apply(this, a); } }));
+      for (const e of root.querySelectorAll("*")) {
+        if (e.content instanceof DocumentFragment) scrub(e.content);   // a template's contents
+        if (e.shadowRoot) scrub(e.shadowRoot);
       }
+    }
+    function parsed(ctx, text) {   // the nodes the text makes in ctx, cleaned, as a fragment
+      const copy = ctx.cloneNode(false);
+      inner.set.call(copy, text);
+      const from = copy instanceof HTMLTemplateElement ? copy.content : copy;   // (a template's text becomes its contents)
+      scrub(from);
+      const frag = D.createDocumentFragment();
+      frag.append(...from.childNodes);
+      return frag;
+    }
+    Object.defineProperty(Element.prototype, "innerHTML", Object.assign({}, inner, { set(v) {
+      const s = String(v);
+      if (!/<link/i.test(s)) return inner.set.call(this, s);
+      const frag = parsed(this, s);
+      if (this instanceof HTMLTemplateElement) this.content.replaceChildren(frag); else this.replaceChildren(frag);
+    } }));
+    Object.defineProperty(Element.prototype, "insertAdjacentHTML", { value: function (where, v) {
+      const s = String(v), w = String(where).toLowerCase();
+      const out = w === "beforebegin" || w === "afterend";
+      if (!/<link/i.test(s) || !["beforebegin", "afterbegin", "beforeend", "afterend"].includes(w) || (out && !(this.parentNode instanceof Element))) {
+        return adjacent.call(this, where, s);   // (as before: no link, or the browser's own error)
+      }
+      let ctx = out ? this.parentNode : this;
+      if (ctx.localName === "html" && ctx.namespaceURI === "http://www.w3.org/1999/xhtml") ctx = D.createElement("body");
+      const frag = parsed(ctx, s);
+      if (w === "beforebegin") this.before(frag); else if (w === "afterbegin") this.prepend(frag);
+      else if (w === "beforeend") this.append(frag); else this.after(frag);
+    }, writable: true, configurable: true });
+    const refuse = (o, k, how) => {
+      const d = own(o, k);
+      if (!d) return;
+      const no = function () { throw new DOMException(`${k} isn't available in the sealed frame.`, "NotSupportedError"); };
+      Object.defineProperty(o, k, Object.assign({}, d, how === "set" ? { set: no } : { value: no }));
     };
-    setter(Element.prototype, "innerHTML");
-    setter(Element.prototype, "outerHTML");
-    method(Element.prototype, "insertAdjacentHTML", 1);
-    method(Element.prototype, "setHTMLUnsafe", 0);
-    if (W.ShadowRoot) { setter(ShadowRoot.prototype, "innerHTML"); method(ShadowRoot.prototype, "setHTMLUnsafe", 0); }
-    method(Range.prototype, "createContextualFragment", 0);
-    for (const k of ["write", "writeln"]) {
-      const d = own(Document.prototype, k);
-      if (d) Object.defineProperty(Document.prototype, k, Object.assign({}, d, { value: function () { return d.value.apply(this, [...arguments].map(clean)); } }));
-    }
-    const ec = own(Document.prototype, "execCommand");
-    if (ec) Object.defineProperty(Document.prototype, "execCommand", Object.assign({}, ec, { value: function (cmd, ui, v) {
-      return ec.value.call(this, cmd, ui, String(cmd).toLowerCase() === "inserthtml" ? clean(v) : v);
-    } }));
-    const pfs = own(DOMParser.prototype, "parseFromString");
-    if (pfs) Object.defineProperty(DOMParser.prototype, "parseFromString", Object.assign({}, pfs, { value: function () {
-      const doc = pfs.value.apply(this, arguments);
-      scrub(doc);
-      return doc;
-    } }));
-    if (typeof Document.parseHTMLUnsafe === "function") {
-      const f = Document.parseHTMLUnsafe;
-      Object.defineProperty(Document, "parseHTMLUnsafe", { value: function () { const doc = f.apply(this, arguments); scrub(doc); return doc; }, writable: true, configurable: true });
-    }
+    refuse(Element.prototype, "outerHTML", "set");
+    refuse(Element.prototype, "setHTMLUnsafe");
+    refuse(Element.prototype, "attachShadow");
+    if (W.ShadowRoot) { refuse(ShadowRoot.prototype, "innerHTML", "set"); refuse(ShadowRoot.prototype, "setHTMLUnsafe"); }
+    refuse(Range.prototype, "createContextualFragment");
+    refuse(Document.prototype, "write");
+    refuse(Document.prototype, "writeln");
+    refuse(Document.prototype, "execCommand");
+    refuse(DOMParser.prototype, "parseFromString");
+    refuse(Document, "parseHTMLUnsafe");
   })();
   // ---- markup cleaning ends
   const CHUNK = 65536, FIRST_GRANT = 1 << 20, STORE_CAP = 256 * 1024, BLOB_CAP = 200 * 1024 * 1024;
