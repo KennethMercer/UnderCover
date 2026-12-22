@@ -88,6 +88,7 @@
       inner.set.call(copy, text);
       const from = copy instanceof HTMLTemplateElement ? copy.content : copy;   // (a template's text becomes its contents)
       scrub(from);
+      holdLinks(from);   // (and a link to another site never goes in with its address live)
       const frag = D.createDocumentFragment();
       frag.append(...from.childNodes);
       return frag;
@@ -931,16 +932,52 @@
     set(v) { setHref(this, String(v)); },
   });
 
+  // ------------------------------------------------------------ links to other sites: the address is kept off the live href
+  // Chrome connects to a link's host when a button is pressed on it, before any listener runs (and whether or not the
+  // click follows). So a link to another site never holds that address in a live href in the frame: the address is
+  // kept here, the live href is "#", and a click hands the kept address to the shell as before. Set by markup, by the
+  // href property, by setAttribute or any other way (the observer, before the next input) (the maintainers' notes,
+  // CounterIntelligence, CI-107).
+  const away = new WeakMap();   // <a>/<area> -> the other site's address it shows
+  const isLink = el => el instanceof Element && (el.localName === "a" || el.localName === "area");
+  function outside(v) { const u = typeof v === "string" ? resolve(v) : null; return !!u && /^https?:$/.test(u.protocol) && u.origin !== BASE.origin; }
+  function holdHref(a, v) {
+    if (outside(v)) { away.set(a, v); realSetAttr.call(a, "href", "#"); }
+    else { away.delete(a); realSetAttr.call(a, "href", v); }
+  }
+  function looksLink(a) {
+    const x = a.getAttribute("xlink:href");   // (an SVG link's older form, by its qualified name)
+    if (x !== null && outside(x)) { realRemoveAttr.call(a, "xlink:href"); away.set(a, x); realSetAttr.call(a, "href", "#"); return; }
+    const v = a.getAttribute("href");
+    if (v === null) return void away.delete(a);
+    if (v === "#" && away.has(a)) return;
+    if (outside(v)) holdHref(a, v); else away.delete(a);
+  }
+  function holdLinks(root) {   // every link in a tree: markup before it goes in, the observer after
+    if (isLink(root)) looksLink(root);
+    for (const a of root.querySelectorAll("a, area")) looksLink(a);
+  }
+  for (const C of [HTMLAnchorElement, HTMLAreaElement]) {
+    const d = Object.getOwnPropertyDescriptor(C.prototype, "href");
+    Object.defineProperty(C.prototype, "href", {
+      configurable: true, enumerable: true,
+      get() { const v = away.get(this); if (v === undefined) return d.get.call(this); const u = resolve(v); return u ? u.href : v; },
+      set(v) { holdHref(this, String(v)); },
+    });
+  }
+
   Element.prototype.setAttribute = function setAttribute(name, value) {
     const n = String(name).toLowerCase();
     if (n === "src" && takesSrc(this)) return setSrc(this, String(value));
     if (n === "href" && this instanceof HTMLLinkElement) return setHref(this, String(value));
+    if ((n === "href" || n === "xlink:href") && isLink(this)) return holdHref(this, String(value));
     return realSetAttr.call(this, name, value);
   };
   Element.prototype.removeAttribute = function removeAttribute(name) {
     const n = String(name).toLowerCase();
     if (n === "src") want.delete(this);
     if (n === "href" && this instanceof HTMLLinkElement) dropSheet(this);
+    if (n === "href" && isLink(this)) away.delete(this);
     return realRemoveAttr.call(this, name);
   };
 
@@ -949,6 +986,7 @@
   const looks = el => {
     if (takesSrc(el)) { const v = el.getAttribute("src"); if (v && (tunneled(v) || needs(v))) setSrc(el, v); }
     else if (el instanceof HTMLLinkElement) { const v = el.getAttribute("href"); if (v && needs(v)) setHref(el, v); }
+    else if (isLink(el)) looksLink(el);
   };
   new MutationObserver(records => {
     for (const r of records) {
@@ -956,11 +994,11 @@
       for (const n of r.addedNodes) {
         if (n.nodeType !== 1) continue;
         looks(n);
-        for (const el of n.querySelectorAll("audio[src],video[src],source[src],img[src],link[href]")) looks(el);
+        for (const el of n.querySelectorAll("audio[src],video[src],source[src],img[src],link[href],a,area")) looks(el);
       }
       for (const n of r.removedNodes) if (n instanceof HTMLLinkElement && !n.isConnected) dropSheet(n);
     }
-  }).observe(D, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "href"] });
+  }).observe(D, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "href", "xlink:href"] });
 
   // ------------------------------------------------------------ the frame never leaves: history, links, windows, forms
   // About:srcdoc can only take its own fragments: "#x" is resolved against it, not against the <base>; other URLs are
@@ -1004,7 +1042,7 @@
     let a = null;
     for (const n of e.composedPath()) { if (n instanceof Element && n.matches("a[href], area[href]")) { a = n; break; } }
     if (!a) return;
-    const raw = (a.getAttribute("href") || "").trim();
+    const raw = (away.has(a) ? away.get(a) : a.getAttribute("href") || "").trim();   // (a link to another site: its kept address)
     const u = resolve(raw);
     if (u && (u.protocol === "blob:" || u.protocol === "data:") && a.hasAttribute("download")) return;   // a file the page made: the browser saves it
     e.preventDefault();   // any other link would take the frame away: the shim decides, after the page's own handlers
