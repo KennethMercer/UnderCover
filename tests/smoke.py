@@ -17022,6 +17022,66 @@ def _static_over_http(server, page, body):
         srv.server_close()
 
 
+@check("hardening: a page file's or a library file's path is checked as text before anything touches the disk: one that "
+       "names another computer (\\\\host\\share, doubled slashes, backslashes, either spelling), a drive, a pipe, a device, "
+       "'.' or '..' is a 404 and never reaches realpath; ordinary names (spaces, brackets, accents) still play")
+def u_paths_before_disk():
+    import http.client
+    import ntpath
+    import threading
+    from urllib.parse import quote as q
+    from undercover.app import server
+    asked = []
+    real = os.path.realpath
+
+    def watched(pth, *a, **k):   # writes the path down; one that names another computer is never opened
+        asked.append(os.fspath(pth))
+        s = os.fspath(pth)
+        if s.startswith(("\\\\", "//")) or "ci-nowhere" in s:
+            raise OSError("not opened here: " + s)
+        return real(pth, *a, **k)
+    with isolated_data() as t:
+        out = t / "app" / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        song = "My Song (live) \u00e9 #1.mp3"
+        (out / song).write_bytes(b"ID3" + b"\0" * 64)
+        srv = server.ExclusiveServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        os.path.realpath = ntpath.realpath = watched
+        try:
+            def get(pth):
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                try:
+                    conn.request("GET", pth)
+                    r = conn.getresponse()
+                    return r.status, r.read()
+                finally:
+                    conn.close()
+            bad = ["/static///ci-nowhere.invalid/share/app.js", "/static/\\\\ci-nowhere.invalid\\share\\app.js",
+                   "/static/%5C%5Cci-nowhere.invalid%5Cshare%5Capp.js", "/static/C:/Windows/win.ini", "/static/../config.toml",
+                   "/static/./app.js", "/static/fonts//x.woff2", "/static/CON", "/static/app.js.", "/static/\\\\.\\pipe\\x",
+                   "/files/output///ci-nowhere.invalid/share/song.mp3", "/files/output/%5C%5Cci-nowhere.invalid%5Cshare%5Csong.mp3",
+                   "/files/output/%2F%2Fci-nowhere.invalid%2Fshare%2Fsong.mp3", "/files/output/C:%5Cx.mp3",
+                   "/files/output/..%2F..%2Fconfig.toml", "/files/output/%5C%5C.%5Cpipe%5Cx", "/files/output/nul.mp3",
+                   "/files/output/a%00b.mp3", "/files/output/song.mp3%20"]
+            for b in bad:
+                st, _ = get(b)
+                assert st == 404, (b, st)
+            reached = [a for a in asked if a.startswith(("\\\\", "//")) or "ci-nowhere" in a or "pipe" in a]
+            assert not reached, f"these reached realpath: {reached}"
+            st, body = get("/static/app.js")
+            assert st == 200 and body == (server.WEB / "app.js").read_bytes(), st
+            st, body = get("/files/output/" + q(song))
+            assert st == 200 and body.startswith(b"ID3"), st
+            assert server._inside(server.WEB, "fonts/a-b_c.woff2", strict=True) is not None
+            assert server._inside(server.WEB, "a b.js", strict=True) is None and server._inside(out, "a b.js") is not None
+        finally:
+            os.path.realpath = ntpath.realpath = real
+            srv.shutdown()
+            srv.server_close()
+    return f"{len(bad)} paths refused before the disk; a page file and a song with spaces, brackets and an accent still served"
+
+
 class _CountingModels:
     """Stand-ins for RMVPE, HuBERT, the converter and the speaker embedder that count their calls (perf2's checks)."""
 
@@ -22245,6 +22305,8 @@ def _guest_gate():
         assert run(robin, "GET", "/static/app.js").status == 200 and run(robin, "GET", "/").status == 200
         for p in ("/static/../server.py", "/static/..%2Fserver.py", "/static/../../core/remote.py"):
             assert run(robin, "GET", p).status in (403, 404), p
+        for p in ("/static///host/share/app.js", "/static/%5C%5Chost%5Cshare%5Capp.js", "/static/\\\\host\\share\\app.js", "/static/app.js.", "/static/C:/x.js"):
+            assert run(robin, "GET", p).status == 404, p   # (a guest's page file is a plain name under the page's folder, or nothing)
         # the words of a job that aren't its sentence: a step's keys, its label held to the rule, no line of its own; the retry sentences
         d = guest_api._said({"state": "running", "message": "Low profile's share of the card ran out; trying again", "step": "Mixing", "unit": "phrases",
                              "plan_steps": [{"id": "s1", "part": 0, "label": "Separating", "state": "now", "est_s": 4, "took_s": None, "sub": "C:\\Users\\someone\\song.flac"},
@@ -22296,8 +22358,11 @@ def _guest_reads():
     ROBIN, DANA = "ab" * 8, "cd" * 8
     base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
     robin, sam = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    from undercover.core import voices as core_voices
+    from undercover.doubleagent import service
     real = (remote.SHARING, remote.current_marks, speak._mp3, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), remote.touch,
             server.voices_json, speak.voices, speak.plan, speakeasy_api._estimate, pipeline.song_key)
+    real_engine = (core_voices.listed_voices, service.speaking_pitch, service.cadence_pack, service.print_vote)
     remote.SHARING, remote.current_marks, speak._mp3, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda wav: None), (lambda dev_id: None)
 
     def run(who, p, headers=None):
@@ -22394,34 +22459,62 @@ def _guest_reads():
         srow = {"name": "a-voice", "display": "A voice", "trained": True, "demo": False, "likeness_word": "close", "ear": {"up": 3}, "likeness": 0.9, "person": "Someone Real",
                 "kind": "speech", "undertrained": True, "cadence": {"has": True, "can": False, "why": "Train it at the PC", "queue": "queued", "scores": {"x": 1}},
                 "reader": "am_michael", "reader_label": "Michael", "pitch": 1.0, "target_hz": 120.0, "target_low": False, "pitch_from": "their clips in D:\\voices\\a-voice"}
-        speak.voices = lambda: [dict(srow), {**srow, "name": "b", "cadence": None, "pitch_from": "their speaking clips"}]
+        speak.voices = lambda: [dict(srow), {**srow, "name": "b", "cadence": None, "pitch_from": "Someone Real's real speech"}]
         got = run(robin, "/api/speak/voices").json()
-        assert got[0] == {**{k: srow[k] for k in guest_api.SPEAK_VOICE_KEYS if k != "pitch_from"}, "cadence": {"has": True}}, got[0]
-        assert got[1]["cadence"] == {"has": False} and got[1]["pitch_from"] == "their speaking clips"
+        assert got[0] == {**{k: srow[k] for k in guest_api.SPEAK_VOICE_KEYS}, "cadence": {"has": True}}, got[0]
+        assert got[1]["cadence"] == {"has": False} and not any("pitch_from" in g for g in got) and "pitch_from" not in guest_api.SPEAK_VOICE_KEYS + guest_api.PLAN_KEYS
         got = run(robin, "/api/speak/readers").json()
         assert got and all(tuple(r) == guest_api.READER_KEYS for r in got), got[:1]
         plan = {"voice": "a-voice", "mode": "cadence", "engine": "x", "engine_name": "An engine", "ref_rate": 1.0, "rtf": 2.0, "person": "Someone Real", "reader": None,
                 "auto": True, "reader_label": None, "reader_hz": None, "target_hz": 120.0, "target_low": False, "pitch_from": "their cadence's reference clip",
                 "pitch": 0.0, "nudge": 0.0, "speed": 1.0, "pace": "natural", "pack_nudge": 0.5, "cfg_weight": 0.3, "exaggeration": 0.5, "tempo": 1.0, "gap_s": 0.4,
                 "para_gap_s": 0.8, "has_cadence": True}
+        # a voice a guest names is one of the voices people pick from, by its name as the lists give it: a candidate waiting
+        # beside its voice (no list shows it), one that never was and no name at all answer alike, and nothing is planned
+        a_voice, hidden = SimpleNamespace(name="a-voice", extra={"person": "OWNER-SECRET Person"}), SimpleNamespace(name="a-voice-next", extra={"pending_for": "a-voice"})
+        core_voices.listed_voices = lambda: [a_voice]
         planned = []
         speak.plan = lambda *a: planned.append(a) or dict(plan)
         got = run(robin, "/api/speak/plan?voice=a-voice&pace=slower&nudge=2").json()
         assert got == {k: plan[k] for k in guest_api.PLAN_KEYS} and planned[-1][0] == "a-voice" and planned[-1][3] == 2.0 and planned[-1][5] == "slower", (got, planned)
-        assert not {"person", "cfg_weight", "exaggeration", "rtf", "ref_rate", "pack_nudge", "engine"} & set(got)
+        assert planned[-1][6] is a_voice and not {"person", "cfg_weight", "exaggeration", "rtf", "ref_rate", "pack_nudge", "engine", "pitch_from"} & set(got)
+        many, alike = len(planned), set()
+        speakeasy_api._estimate = lambda a: planned.append(a) or {}
+        for name in ("a-voice-next", "nobody", "", "A-Voice", "a voice", "a-voice/"):
+            for route in ("plan", "estimate"):
+                ask = run(robin, f"/api/speak/{route}?text=Hi&voice=" + name.replace(" ", "+"))
+                alike.add((ask.status, bytes(ask.out)))
+        ask = run(robin, "/api/speak/plan")
+        alike.add((ask.status, bytes(ask.out)))
+        assert alike == {(404, json.dumps({"error": guest_api.NO_VOICE}).encode())} and len(planned) == many, alike
+        assert guest_api.voice("a-voice") is a_voice and hidden.name not in [v.name for v in core_voices.listed_voices()]
+        # its numbers are finite and in the engine's range before anything is planned
+        for asked, speed, nudge in (("speed=nan&nudge=inf", 1.0, 0.0), ("speed=1e999&nudge=-inf", 1.0, 0.0), ("speed=9&nudge=-99", speak.SPEEDS[1], -guest_api.NUDGE),
+                                    ("speed=0&nudge=99", speak.SPEEDS[0], guest_api.NUDGE), ("speed=x", 1.0, 0.0), ("speed=1.2&nudge=-3", 1.2, -3.0)):
+            run(robin, "/api/speak/plan?voice=a-voice&" + asked)
+            assert planned[-1][2:4] == (speed, nudge), (asked, planned[-1][2:4])
 
         def refuse(*a):
             raise ModelError(refuse.why)
         speak.plan = refuse
-        refuse.why = "No voice folder at D:\\UnderCover\\models\\nobody"
-        ask = run(robin, "/api/speak/plan?voice=nobody")
+        refuse.why = "No voice folder at D:\\UnderCover\\models\\a-voice"
+        ask = run(robin, "/api/speak/plan?voice=a-voice")
         assert ask.status == 400 and ask.json() == {"error": guest_api.SORRY}, ask.json()
-        refuse.why = "Pick a voice first."
-        assert run(robin, "/api/speak/plan").json() == {"error": "Pick a voice first."}
+        refuse.why = "That Reader isn't one of SpeakEasy's."
+        assert run(robin, "/api/speak/plan?voice=a-voice").json() == {"error": "That Reader isn't one of SpeakEasy's."}
+        # with the engine's own plan answering (no stand-in): the sentence that says where a voice's pitch was measured
+        # is worded with the person's name, and it is no key of a guest's
+        speak.plan = real[8]
+        service.speaking_pitch = lambda v: {"hz": 120.0, "low": 90.0, "how": "OWNER-SECRET Person's real speech"}
+        service.cadence_pack, service.print_vote = (lambda v: None), (lambda v: None)
+        assert speak.plan("a-voice", v=a_voice)["pitch_from"] == "OWNER-SECRET Person's real speech"   # (what the owner's page reads)
+        ask = run(robin, "/api/speak/plan?voice=a-voice")
+        assert ask.status == 200 and tuple(sorted(ask.json())) == tuple(sorted(k for k in guest_api.PLAN_KEYS if k != "engine_name")) and b"OWNER-SECRET" not in bytes(ask.out), ask.json()
         est, estimated = {"estimate": 12, "audio_seconds": 8.5, "sentences": 2, "mode": "reader", "waiting": 3, "first_s": 20, "first_why": "the speech engine loads first"}, []
         speakeasy_api._estimate = lambda a: estimated.append(a) or dict(est)
-        got = run(robin, "/api/speak/estimate?text=Hello+there.&voice=a-voice").json()
+        got = run(robin, "/api/speak/estimate?text=Hello+there.&voice=a-voice&speed=nan&nudge=1e999").json()
         assert got == {k: est[k] for k in guest_api.ESTIMATE_KEYS} and "waiting" not in got and estimated[-1]["text"] == "Hello there.", got
+        assert (estimated[-1]["voice"], estimated[-1]["speed"], estimated[-1]["nudge"]) == ("a-voice", 1.0, 0.0), estimated[-1]
         est["first_why"] = "the model in C:\\Users\\someone\\cache loads first"
         assert "first_why" not in run(robin, "/api/speak/estimate?text=Hi&voice=a-voice").json()
         many = len(estimated)
@@ -22443,6 +22536,7 @@ def _guest_reads():
     finally:
         (remote.SHARING, remote.current_marks, speak._mp3, jobs.ORIGIN.h, jobs.RUNNING.job, remote.touch, server.voices_json, speak.voices, speak.plan,
          speakeasy_api._estimate, pipeline.song_key) = real
+        core_voices.listed_voices, service.speaking_pitch, service.cadence_pack, service.print_vote = real_engine
     assert remote.SHARING is False
     return "a guest's lists, a song and its key, files, voices and SpeakEasy's reads: their own, by their keys"
 
@@ -22470,6 +22564,8 @@ def _guest_make():
     from undercover.core.config import path
     from undercover.core.voices import ModelError
     from undercover.frontman import api as F, history as H, pipeline, songs
+    real_listed = voices.listed_voices
+    voices.listed_voices = lambda: [SimpleNamespace(name="zz", extra={})]   # (the voices people pick from; "zz-next" waits beside it, in no list)
     ROBIN, DANA = "ab" * 8, "cd" * 8
     base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
     robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
@@ -22484,8 +22580,8 @@ def _guest_make():
     F.GPU_QUEUE, doctor.log = Q, logged.append
     no_voice = "There's no voice called that here."
 
-    def get_voice(name):
-        if name != "zz":
+    def get_voice(name):   # (the owner's lookup: among every voice, a waiting candidate too)
+        if name not in ("zz", "zz-next"):
             raise ModelError(no_voice)
     voices.get_voice = get_voice
     pipeline.estimate = lambda song, opts: {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "stems_cached": True, "song_seconds": 1.0,
@@ -22624,11 +22720,16 @@ def _guest_make():
         assert shared.status == 200 and J[shared.json()["job"]].title == "Mine · zz"
         # refused with no job made, and their room not asked: the cheap things come first
         n_jobs, n_room, room[0] = len(J), len(asked_room), guest.BOUNDS["disk"]
-        for body, status, said in (({"song": rid, "voice": "nope"}, 400, no_voice), ({"song": rid}, 404, "Pick a voice first."),
+        for body, status, said in (({"song": rid, "voice": "nope"}, 404, guest_api.NO_VOICE), ({"song": rid}, 404, "Pick a voice first."),
+                                   ({"song": rid, "voice": "zz-next"}, 404, guest_api.NO_VOICE), ({"song": rid, "voice": "ZZ"}, 404, guest_api.NO_VOICE),
+                                   ({"song": rid, "voice": ["zz"]}, 404, guest_api.NO_VOICE),
+                                   ({"song": rid, "voice": "zz", "options": {"backing_voice": "zz-next"}}, 404, guest_api.NO_VOICE),
+                                   ({"song": rid, "voice": "zz", "options": {"duet_voice": "zz-next"}}, 404, guest_api.NO_VOICE),
                                    ({"song": rid, "voice": "zz", "options": {"key": 99}}, 400, "One of the cover's settings (key) is a number from -12 to 12."),
                                    ({"song": rid, "voice": "zz", "options": "x"}, 400, "Those cover settings aren't ones UnderCover makes.")):
-            ask = run(robin, "POST", "/api/covers", body)
-            assert (ask.status, err(ask)) == (status, said) and len(J) == n_jobs and len(asked_room) == n_room, (body, ask.status, err(ask))
+            for route in ("/api/covers", "/api/preview", "/api/estimate") if said == guest_api.NO_VOICE else ("/api/covers",):
+                ask = run(robin, "POST", route, {**body, "variants": [{"octave": 1}]} if route == "/api/preview" else body)
+                assert (ask.status, err(ask)) == (status, said) and len(J) == n_jobs and len(asked_room) == n_room, (route, body, ask.status, err(ask))
         guest.BOUNDS["song_s"] = 0.5   # a song they hold that is longer than a guest's work may be (it was the owner's first)
         for route in ("/api/estimate", "/api/covers", "/api/preview", f"/api/songs/{rid}/presep"):
             ask = run(robin, "POST", route, {"song": rid, "voice": "zz", "variants": [{"octave": 1}]})
@@ -22650,7 +22751,7 @@ def _guest_make():
         def broken(name):
             raise RuntimeError("C:\\Users\\someone\\secret.txt is missing")
         voices.get_voice = broken
-        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz<b>"})
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz", "options": {"<b>": "<b>"}})
         assert (ask.status, err(ask)) == (500, guest_api.SORRY) and b"secret" not in bytes(ask.out), bytes(ask.out)
         assert logged and "RuntimeError" in logged[-1] and "/api/(covers|preview)" in logged[-1] and "secret" not in logged[-1] and "<b>" not in logged[-1], logged[-1:]
         voices.get_voice = get_voice
@@ -22679,6 +22780,8 @@ def _guest_make():
         cover = lambda who, i, song_file: made_by(who, lambda: H.record({**_fake_cover(i, "m"), "song": str(up / song_file), "voice": "zz", "options": {"octave": 0, "voice": "zz"}}))
         r_cover, o_cover, d_cover = cover(ROBIN, 1, r_song["file"]), cover(None, 2, r_song["file"]), cover(DANA, 3, r_song["file"])
         lost = cover(ROBIN, 4, d_song["file"])   # (a cover of theirs whose song they don't hold)
+        odd = [made_by(ROBIN, lambda o=o: H.record({**_fake_cover(5 + i, "m"), "song": str(up / r_song["file"]), "voice": "zz", "options": o}))
+               for i, o in enumerate(({"voice": "zz-next"}, {"voice": "zz", "backing_voice": "zz-next"}, {"voice": "zz", "duet_voice": "zz-next"}))]
         ag = run(robin, "POST", f"/api/history/{r_cover['id']}/again", {"options": {"octave": -1, "voice": "nope", "quality": "max"}})
         assert ag.status == 200 and set(ag.json()) == {"job"} and (J[ag.json()["job"]].by, J[ag.json()["job"]].title) == (ROBIN, "My song · zz"), ag.json()
         oc = run(robin, "POST", f"/api/history/{r_cover['id']}/octaves", {"variants": [{"octave": 0}, {"octave": 1}]})
@@ -22689,6 +22792,9 @@ def _guest_make():
             assert len(alike) == 1 and next(iter(alike))[0] == 404, (what, alike)
             ask = run(robin, "POST", f"/api/history/{lost['id']}/{what}", body)
             assert (ask.status, err(ask)) == (404, "That song isn't loaded anymore. Drop it in again."), (what, ask.status, err(ask))
+            for c_ in odd:   # (a cover of theirs sung with a voice that no list shows now: not made again)
+                ask = run(robin, "POST", f"/api/history/{c_['id']}/{what}", body)
+                assert (ask.status, err(ask)) == (404, guest_api.NO_VOICE), (what, c_["options"], ask.status, err(ask))
         assert len(J) == n_jobs
         # -- a song prepared ahead: theirs, only while the PC has nothing else to do
         J.clear()
@@ -22732,6 +22838,7 @@ def _guest_make():
         jobs._MADE.clear()
         jobs._MADE.update(real_made)
         storage.MOVING.clear()
+        voices.listed_voices = real_listed
     assert remote.SHARING is False and jobs.JOBS is real[5]
     return "a guest's song is checked before it is read and before it is decoded; their covers, previews and preparations are their own jobs, from their own songs"
 
@@ -25929,7 +26036,7 @@ def main():
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
-               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
+               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
