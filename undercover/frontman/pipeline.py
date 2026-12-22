@@ -648,10 +648,12 @@ def _page_item(h: dict) -> dict:
 
 def cancel_presep(keep=None):
     """Cancel background separations, except one producing exactly the stems `keep` = (song id, quality, dereverb,
-    karaoke) needs (that one is about to be used)."""
-    from ..core.jobs import JOBS
-    for j in JOBS.values():
-        if j.kind == "presep" and not j.finished and getattr(j, "presep", None) != keep:
+    karaoke) needs (that one is about to be used). Asked for a guest's cover, only their own: a guest's work never
+    stops the owner's or another guest's preparation."""
+    from ..core import jobs
+    whose = jobs.mark()
+    for j in list(jobs.JOBS.values()):
+        if j.kind == "presep" and not j.finished and getattr(j, "presep", None) != keep and whose in (None, getattr(j, "by", None)):
             j.cancel = True
 
 def blend_left(planned: float, elapsed: float, frac: float) -> float:

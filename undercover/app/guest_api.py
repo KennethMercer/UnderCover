@@ -9,7 +9,7 @@ import time
 
 from pathlib import Path
 
-from ..core import config, guest, jobs, trash, worklist
+from ..core import config, guest, jobs, remotelink, trash, worklist
 from ..frontman import history, pipeline, songs
 from ..frontman.api import _ui_defaults
 from ..safehouse import library
@@ -442,6 +442,152 @@ def _files(h, mark, p):
     return h._file(p, download="download" in _query(h), may=lambda f: may_file(mark, f))
 
 
+# -- what a guest makes -------------------------------------------------------------------------------------------------
+# The owner's own routes do the work, asked on the guest's behalf: handed the song the guest holds (never looked up by
+# the owner's rule), asked for the guest's room on the disk before a job is made, and answering into _Kept, so what the
+# guest is told is written here. The job is the guest's by the request it was made in (core/jobs.mark), counted
+# against the person's cap where every job is made (core/jobs.py).
+COVER_ESTIMATE_KEYS = ("separating", "converting", "mixing", "total", "song_seconds", "backing_quiet")
+NOT_AUDIO = "That isn't a song UnderCover takes from a guest. Bring an mp3, wav, flac, m4a or ogg file."
+EMPTY = "The file was empty."
+CUT_SHORT = "The song didn't arrive whole. Bring it again."
+BUSY = "This PC is busy with its own files. Try again in a while."
+
+
+class _Kept:
+    """What one of the owner's routes is handed when it is asked on a guest's behalf: the request's body, and a place
+    for its answer, which is kept and never sent. It has nothing else of a request's, so a route that reaches for
+    more fails and the guest is told SORRY."""
+
+    def __init__(self, h):
+        self._h, self.out, self.status = h, None, 200
+
+    def _body(self) -> dict:
+        return self._h._body()
+
+    def _json(self, obj, status=200):
+        self.out, self.status = obj, status
+
+    def _error(self, message, status=400):
+        self.out, self.status = {"error": message}, status
+
+
+def _asked(h, keys: tuple, route, *a, **kw):
+    """Ask one of the owner's routes and answer the guest: its answer by `keys`; its refusal in its own words only
+    when they name nothing of the PC's; no answer at all as SORRY."""
+    kept = _Kept(h)
+    route(kept, *a, **kw)
+    out = kept.out if isinstance(kept.out, dict) else None
+    if out is None or kept.status >= 400:
+        said = (out or {}).get("error")
+        return h._error(SORRY if _pcs(said) else said, kept.status if out is not None and 400 <= kept.status < 500 else 500)
+    return h._json(_ours(out, keys))
+
+
+def _to_use(mark):
+    """A song's id -> the song a guest's work is made from: one they hold (songs.song_to_use: for acting, never
+    sent), of a length a guest's work may have. A length that can't be read is a no."""
+    def find(song_id):
+        meta = songs.song_to_use(mark, song_id)
+        guest.check("song_s", meta.get("duration"))
+        return meta
+    return find
+
+
+def _bring(h, mark):
+    """POST /api/upload for a guest: a song they bring. A stranger's file on the owner's PC, so in this order: its
+    name's ending and its size as the request says it (the body not read yet), their songs and bytes this hour, the
+    room their things take; then the body, whose first bytes must be an audio container's (core/guest.audio_kind)
+    before it is read, once, by a reader from a fixed list and written again as a FLAC of this PC's making
+    (frontman/songs.remade), at most a guest's song long. That FLAC is the song: nothing after this reads the bytes
+    a guest sent. They hold it; the answer is the song in a guest's form."""
+    import uuid
+    from urllib.parse import unquote
+    from ..core import storage
+    from ..core.files import AUDIO_EXT
+    from ..frontman import api as frontman_api
+    was, h.close_connection = getattr(h, "close_connection", True), True   # (a refusal leaves the body unread)
+    name = songs._plain(unquote(h.headers.get("X-Filename") or "song"))
+    n = h._length()
+    if Path(name).suffix.lower() not in AUDIO_EXT:
+        return h._error(NOT_AUDIO)
+    if not n:
+        return h._error(EMPTY)
+    if n > frontman_api.UCFG["max_upload_mb"] * 1e6:   # (the PC's own rule for a song; a guest's bytes an hour are asked next)
+        return h._error(f"That file is over {frontman_api.UCFG['max_upload_mb']} MB.")
+    guest.spend(mark, {"uploads": 1, "upload_bytes": n})
+    check_room(mark)
+    if storage.start_writing():   # (the owner is moving UnderCover's folders: nothing is written meanwhile)
+        return h._error(BUSY, 409)
+    tmp = config.path("uploads_dir") / f"upload_{uuid.uuid4().hex}.part"
+    made = tmp.with_suffix(".flac")
+    try:
+        try:
+            sha = frontman_api._take_body(h, n, tmp)
+        except remotelink.Gone:   # (the page stopped sending)
+            sha = None
+        if sha is None:
+            return h._error(CUT_SHORT)
+        h.close_connection = was
+        with open(tmp, "rb") as f:
+            if guest.audio_kind(f) is None:
+                return h._error(NOT_AUDIO)
+        try:
+            seconds = songs.remade(tmp, made, guest.bound("song_s") + 1)
+        except ValueError:
+            return h._error(NOT_AUDIO)
+        tmp.unlink(missing_ok=True)   # (what they sent has been read for the only time)
+        guest.check("song_s", seconds)
+        try:   # (the song is named by what this PC made of it; their name for it is text, with the kept file's ending)
+            meta = songs.register_song(made, name[: len(name) - len(Path(name).suffix)] + ".flac")
+        except ValueError:   # (its sentence quotes the file's name back: ours says the same without it)
+            return h._error(NOT_AUDIO)
+        return h._json(songs.for_guest(meta, mark))
+    finally:
+        tmp.unlink(missing_ok=True)
+        made.unlink(missing_ok=True)
+        storage.done_writing()
+
+
+def _voices_named(body: dict, it: dict | None = None):
+    """Every voice a cover names: in its request the lead, a backing voice and a second singer; for a cover made
+    again (it), that cover's own. Each is found by voice(), or the request ends there (NO_VOICE): the owner's route
+    looks a voice up among all of them, a guest's work only among the ones the lists show."""
+    o = it.get("options") if it is not None else body.get("options")
+    o = o if isinstance(o, dict) else {}
+    lead = (o.get("voice") or it.get("voice")) if it is not None else body.get("voice")
+    for name in (lead, o.get("backing_voice"), o.get("duet_voice")):
+        if name not in (None, ""):
+            voice(name)
+
+
+def _cover_estimate(h, mark):
+    from ..frontman import api as frontman_api
+    _voices_named(h._body())
+    return _asked(h, COVER_ESTIMATE_KEYS, frontman_api._estimate, h._body(), find=_to_use(mark))
+
+
+def _cover(h, mark):
+    """A cover: the guest's own job, made from a song they hold."""
+    from ..frontman import api as frontman_api
+    _voices_named(h._body())
+    return _asked(h, ("job",), frontman_api._start_cover, h._body(), find=_to_use(mark), before=lambda: check_room(mark))
+
+
+def _cover_again(h, mark, item_id):
+    """A cover of theirs made again: the cover looked up as theirs first, and its song as one they still hold."""
+    from ..frontman import api as frontman_api
+    it = pipeline.cover_for(mark, item_id)
+    _voices_named({}, it)
+    return _asked(h, ("job",), frontman_api._cover_again, item_id, h._body(), it=it, find=_to_use(mark), before=lambda: check_room(mark))
+
+
+def _prepare(h, mark, song_id):
+    """A song of theirs separated ahead of its first cover, while the PC has nothing else to do."""
+    from ..frontman import api as frontman_api
+    return _asked(h, ("started", "job"), frontman_api._presep, song_id, h._body(), find=_to_use(mark), before=lambda: check_room(mark))
+
+
 def _themes(h, mark, p, theme_id=None):
     """A guest's themes are the ones that come with UnderCover: the list without the owner's own, and a theme's css,
     preview and fonts for a shipped id only (the owner's answer as no such theme). Nothing here tidies the owner's
@@ -470,6 +616,11 @@ ANSWERS = [
     ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)", _speak_read),
     ("GET", r"/api/library/(summary|covers|speech|songs|voices)", _library),
     ("GET", r"(/files/.+)", _files),
+    ("POST", r"/api/upload", _bring),
+    ("POST", r"/api/estimate", _cover_estimate),
+    ("POST", r"/api/covers", _cover),
+    ("POST", r"/api/history/([0-9a-f]{10})/again", _cover_again),
+    ("POST", r"/api/songs/([0-9a-f]{16})/presep", _prepare),
     ("GET", r"(/api/themes)", _themes),
     ("GET", rf"(/api/themes/({_ID})/(?:theme\.css|preview\.png|fonts/[^/]+))", _themes),
 ]
@@ -482,7 +633,9 @@ def answer(h, method: str, p: str):
     mark = h.guest
     if not jobs.is_mark(mark):   # (the gate's own rule, asked again where it is used)
         return h._error(NOT_A_GUESTS, 403)
+    from ..core import doctor
     from ..core.voices import ModelError
+    from . import server
     for m, rx, fn in _ANSWERS:
         hit = rx.fullmatch(p) if m == method else None
         if hit:
@@ -490,8 +643,23 @@ def answer(h, method: str, p: str):
                 return fn(h, mark, *hit.groups())
             except guest.OverBound as e:   # (one of a guest's bounds: our own sentence, core/guest.OVER)
                 return h._error(str(e), 429)
+            except jobs.TooManyJobs as e:   # (the person's cap on jobs: its sentence is about their own work)
+                return h._error(str(e), 429)
+            except server.ClientError as e:   # the request itself can't be taken as sent (its size, its length)
+                h.close_connection = True
+                return h._error(str(e), e.status)
             except LookupError as e:   # not theirs, or not there: a sentence of ours, never a key or a path a fault names
-                return h._error(str(e) if type(e) is LookupError and not _pcs(str(e)) else "Not found", 404)
+                if type(e) is LookupError:
+                    return h._error("Not found" if _pcs(str(e)) else str(e), 404)
+                # (a missing key or index is a LookupError too, and a fault: the owner hears of it as of any other)
+                doctor.log(f"A guest's request failed on this PC ({method} {rx.pattern}): {type(e).__name__}")
+                return h._error(SORRY, 500)
             except (ModelError, speak.SpeakError) as e:   # the engine's own refusal, written for the owner: said only when
                 return h._error(SORRY if _pcs(str(e)) else str(e))   # it names nothing of the PC's
+            except remotelink.Gone:   # the page went away or stopped: no fault of the PC's, and no line for the owner
+                return h._error(SORRY, 500)   # (said if it still listens; if not, this raises the same again, as it would have)
+            except Exception as e:   # noqa: BLE001 - a fault is never worded for a guest by the owner's rules (which name
+                # files and folders): one sentence for them, and a line for the owner that carries nothing they typed
+                doctor.log(f"A guest's request failed on this PC ({method} {rx.pattern}): {type(e).__name__}")
+                return h._error(SORRY, 500)
     return h._error(NOT_YET, 404)

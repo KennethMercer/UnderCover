@@ -22326,10 +22326,10 @@ def _guest_gate():
         assert built == {"the page (a token everywhere since 1.2.1)", "home-screen manifest and icons", "the page's scripts, styles, fonts", "status", "jobs",
                          "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview",
                          "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
-                         "speech page data", "the library"}, sorted(built)
+                         "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover",
+                         "make a cover again (the ear's fix)", "prepare a song"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
-        assert not_yet == {"Retry", "song search", "bring a song", "how long a cover would take", "make a cover", "a short preview of a cover",
-                           "fetch a song from a link", "make a cover again (the ear's fix)", "two octaves of a cover, for a quick blind pick", "prepare a song",
+        assert not_yet == {"Retry", "song search", "fetch a song from a link", "a short preview of a cover", "two octaves of a cover, for a quick blind pick",
                            "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
                            "rename / keep speech", "download covers", "rename / keep"}, sorted(not_yet)
         for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
@@ -22613,8 +22613,8 @@ def _guest_reads():
             raise KeyError("D:\\UnderCover\\uploads\\" + song_id)
         real_for, songs.song_for = songs.song_for, lost
         try:
-            ask = run(robin, f"/api/songs/{r_song['id']}")
-            assert ask.status == 404 and ask.json() == {"error": "Not found"}, ask.json()
+            ask = run(robin, f"/api/songs/{r_song['id']}")   # (a missing key is a fault, and said as one: the owner's Doctor hears its type)
+            assert ask.status == 500 and ask.json() == {"error": guest_api.SORRY}, ask.json()
         finally:
             songs.song_for = real_for
         # none of it for a guest who doesn't make
@@ -22627,6 +22627,406 @@ def _guest_reads():
         core_voices.listed_voices, service.speaking_pitch, service.cadence_pack, service.print_vote = real_engine
     assert remote.SHARING is False
     return "a guest's lists, a song and its key, files, voices and SpeakEasy's reads: their own, by their keys"
+
+
+@check("sharing, the gate for a guest, what they make, its first part (app/guest_api._bring, _asked, _Kept; core/guest.audio_kind): a song a guest "
+       "brings is held to its name's ending, its size, their songs and bytes this hour and their room before its body is read, then to an audio "
+       "container's first bytes, then read once by a reader from a fixed list and written again as this PC's own FLAC of a guest's length (the song "
+       "is that file, never the bytes sent), and nothing that fails is left behind; an estimate, a cover, a cover "
+       "made again and a song prepared are made only from a song they hold and a cover of theirs, as their own job, their room asked last and the person's "
+       "cap kept; the owner's route answers into a stand-in, so a guest gets a list of keys, a refusal only when it names nothing of the PC's, and one "
+       "fixed sentence for a fault; a guest's cover stops only their own preparations; a preview is not a guest's yet")
+def u_guest_make():
+    with isolated_data(), _audio_reads():
+        return _guest_make()
+
+
+def _guest_make():
+    import hashlib
+    import io
+    import queue
+    import numpy as np
+    import soundfile as sf
+    from types import SimpleNamespace
+    from urllib.parse import quote
+    from undercover.app import guest_api, server
+    from undercover.core import doctor, guest, jobs, remote, storage, voices
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    from undercover.frontman import api as F, history as H, pipeline, songs
+    real_listed = voices.listed_voices
+    voices.listed_voices = lambda: [SimpleNamespace(name="zz", extra={})]   # (the voices people pick from; "zz-next" waits beside it, in no list)
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
+    sam = {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    real = (remote.SHARING, remote.current_marks, remote.touch, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), jobs.JOBS, server.JOBS,
+            F.JOBS, F.GPU_QUEUE, voices.get_voice, pipeline.estimate, doctor.log, guest_api.disk, songs.remade, songs.register_song, F._options)
+    has_ff = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+    def by_soundfile(src, dst, seconds):   # stands in for ffmpeg's one read where there's none (GitHub's runner)
+        try:
+            data, sr = sf.read(str(src), dtype="float32")
+        except Exception:   # noqa: BLE001
+            raise ValueError("not a song")
+        data = data[: int(seconds * sr)]
+        if not len(data):
+            raise ValueError("nothing in it decodes")
+        sf.write(str(dst), data, sr, format="FLAC", subtype="PCM_24")   # (its own writing of it: never the bytes that came)
+        return len(data) / sr
+    read_once = real[13] if has_ff else by_soundfile
+    real_bounds, real_spent, real_made = dict(guest.BOUNDS), dict(guest._SPENT), dict(jobs._MADE)
+    remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
+    J, Q, logged, asked_room, room, decoded = jobs._Jobs(), queue.Queue(), [], [], [0], []
+    jobs.JOBS = server.JOBS = F.JOBS = J
+    F.GPU_QUEUE, doctor.log = Q, logged.append
+    no_voice = "There's no voice called that here."
+
+    def get_voice(name):   # (the owner's lookup: among every voice, a waiting candidate too)
+        if name not in ("zz", "zz-next"):
+            raise ModelError(no_voice)
+    voices.get_voice = get_voice
+    pipeline.estimate = lambda song, opts: {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "stems_cached": True, "song_seconds": 1.0,
+                                            "backing_quiet": None, "where": "C:\\Users\\someone\\cache"}
+    guest_api.disk = lambda mark: (asked_room.append(mark), room[0])[1]
+    songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
+    songs.register_song = lambda *a, **kw: (decoded.append("library"), real[14](*a, **kw))[1]
+    guest._SPENT.clear()
+    jobs._MADE.clear()
+
+    def run(who, m, p_, body=b"", headers=None, said=None):
+        ask = _RemoteAsk(who, m, p_, json.dumps(body).encode() if isinstance(body, dict) else body, headers or {})
+        if said is not None:
+            ask.length = said
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+
+    def tone(freq):
+        buf = io.BytesIO()
+        sf.write(buf, (0.1 * np.sin(np.arange(44100) * freq)).astype("float32"), 44100, format="FLAC")
+        return buf.getvalue()
+    err = lambda ask: ask.json().get("error")
+    spent = lambda who, what: sum(c for _, c in guest._SPENT.get((who, what), ()))
+    up = path("uploads_dir")
+    up.mkdir(parents=True, exist_ok=True)
+    here = lambda: sorted(f.name for f in up.iterdir())
+    bring = lambda who, body, name, **kw: run(who, "POST", "/api/upload", body, {"X-Filename": quote(name)}, **kw)
+    try:
+        # -- a song a guest brings: theirs to hold, in a guest's form, counted
+        song = tone(0.05)
+        got = bring(robin, song, "My song.flac")
+        r_song = got.json()
+        assert got.status == 200 and set(r_song) <= set(songs.SONG_KEYS) and (r_song["name"], r_song["title"]) == ("My song.flac", "My song"), r_song
+        rid = r_song["id"]
+        assert [m["id"] for m in songs.held(ROBIN)] == [rid] and songs.held(DANA) == [] and here() == sorted([f"{rid}.flac", f"{rid}.json"]), here()
+        assert (spent(ROBIN, "uploads"), spent(ROBIN, "upload_bytes")) == (1, len(song)) and asked_room == [ROBIN] and decoded == ["remade", "library"]
+        # the order of a guest's upload, as written: the cheap refusals, the hour's count, their room, and only then the body; its
+        # first bytes before any decoder, its length before the library
+        import inspect
+        src = inspect.getsource(guest_api._bring)
+        order = [src.index(x) for x in ("not in AUDIO_EXT", "if not n:", "max_upload_mb", "guest.spend(", "check_room(mark)", "storage.start_writing()",
+                                        "_take_body(", "guest.audio_kind(", "songs.remade(", 'guest.check("song_s"', "songs.register_song(")]
+        assert order == sorted(order), order
+        # refused before the body is read, cheapest first: nothing counted, their room not asked, no decoder
+        was, files = (spent(ROBIN, "uploads"), len(asked_room), len(decoded)), here()
+        room[0] = guest.BOUNDS["disk"]   # (their room is full, and nobody is asked: the name and the size come first)
+        for name in ("voice.pth", "songs.zip", "song", "song.flac.exe", "list.m3u8"):
+            ask = bring(robin, song, name)
+            assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and len(ask._body) == len(song), name
+        ask = bring(robin, b"", "a.flac")
+        assert ask.status == 400 and err(ask) == guest_api.EMPTY
+        ask = bring(robin, song, "a.flac", said=10 ** 12)
+        assert ask.status == 400 and err(ask) == f"That file is over {F.UCFG['max_upload_mb']} MB." and len(ask._body) == len(song)
+        ask = bring(sam, song, "a.flac")
+        assert ask.status == 403 and err(ask) == guest_api.NOT_A_GUESTS and not guest._SPENT.get((sam["pid"], "uploads"))
+        assert (spent(ROBIN, "uploads"), len(asked_room), len(decoded)) == was and here() == files
+        # their room, asked last of these: full is a no with the body unread (the ask itself is counted this hour)
+        ask = bring(robin, song, "a.flac")
+        assert ask.status == 429 and err(ask) == str(guest._over("disk")) and len(ask._body) == len(song) and spent(ROBIN, "uploads") == 2 and len(decoded) == was[2]
+        room[0] = 0
+        # their songs and their bytes this hour: over either, nothing of the ask is counted and their room isn't asked
+        n_room = len(asked_room)
+        guest.BOUNDS["upload_bytes"] = spent(ROBIN, "upload_bytes") + len(song) - 1
+        ask = bring(robin, song, "a.flac")
+        assert ask.status == 429 and err(ask) == str(guest._over("upload_bytes")) and len(ask._body) == len(song) and spent(ROBIN, "uploads") == 2
+        guest.BOUNDS.update(real_bounds)
+        guest.BOUNDS["uploads"] = 2
+        ask = bring(robin, song, "a.flac")
+        assert ask.status == 429 and err(ask) == str(guest._over("uploads")) and len(ask._body) == len(song) and len(asked_room) == n_room
+        guest.BOUNDS.update(real_bounds)
+        # the owner is moving UnderCover's folders: nothing is written, and the owner's sentence about it isn't a guest's
+        storage.MOVING["group"] = "x"
+        try:
+            ask = bring(robin, song, "a.flac")
+        finally:
+            storage.MOVING.clear()
+        assert ask.status == 409 and err(ask) == guest_api.BUSY and len(ask._body) == len(song) and storage._WRITES["n"] == 0
+        # the body read: what isn't an audio container by its first bytes is never handed to a decoder, whatever its name
+        decoded.clear()
+        for name, body in (("list.mp3", b"#EXTM3U\n#EXTINF:1,\nfile:///C:/Users/someone/secret.mp3\n"),
+                           ("tagged.mp3", b"ID3\x04\x00\x00\x00\x00\x00\x08" + b"\x00" * 8 + b"#EXTM3U\nfile:///C:/x.mp3\n"),
+                           ("tag-only.mp3", b"ID3\x04\x00\x00\x7f\x7f\x7f\x7f"), ("odd-tag.mp3", b"ID3\x04\x00\x00\x80\x00\x00\x08" + song),
+                           ("pack.flac", b"PK\x03\x04" + b"\x00" * 64), ("script.wav", b"ffconcat version 1.0\nfile 'x.wav'\n"),
+                           ("model.ogg", b"\x80\x02}q\x00" + b"x" * 40), ("film.wav", b"RIFF\x00\x00\x00\x00AVI LIST"), ("page.m4a", b"<html><script>x</script>")):
+            ask = bring(robin, body, name)
+            assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and ask._body == b"" and decoded == [] and here() == files, (name, ask.status, decoded, here())
+        for head, kind in ((b"\xff\xfb\x90\x00", "mpeg"), (b"RIFF\x00\x00\x00\x00WAVEfmt ", "wav"), (song[:16], "flac"), (b"OggS\x00", "ogg"),
+                           (b"\x00\x00\x00\x20ftypM4A ", "mp4"), (b"FORM\x00\x00\x00\x00AIFF", "aiff"), (b"\x1a\x45\xdf\xa3", "webm"),
+                           (b"\x30\x26\xb2\x75\x8e\x66\xcf\x11", "wma"), (b"ID3\x04\x00\x00\x00\x00\x00\x04abcd" + b"\x00" * 9 + b"\xff\xfb", "mpeg"), (b"", None), (b"ID3", None),
+                           (b"\xff\xf3\x90\x00", "mpeg"), (b"\xff\xfd\x90\x00", "mpeg"), (b"\xff\xf1\x50\x80", "mpeg"), (b"\xff\xf9\x50\x80", "mpeg"),
+                           (b"\xff\xfe#\x00E\x00X\x00T\x00", None), (b"\xff\xff\x90\x00", None), (b"\xff\xe1\x90\x00", None), (b"\xff", None)):
+            assert guest.audio_kind(io.BytesIO(head)) == kind, (head, kind)   # (a UTF-16 text's first two bytes are no MPEG audio here)
+        # an audio container's first bytes with nothing that decodes behind them: refused by the one read, the library never sees it, nothing left
+        ask = bring(robin, b"fLaC" + b"\x00" * 200, "empty.flac")
+        assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == ["remade"] and here() == files, (ask.status, decoded, here())
+        # longer than a guest's song may be: known from the one read (which stops a second past it), before the library sees it
+        decoded.clear()
+        guest.BOUNDS["song_s"] = 0.5
+        ask = bring(robin, tone(0.06), "long.flac")
+        assert ask.status == 429 and err(ask) == str(guest._over("song_s")) and decoded == ["remade"] and here() == files, (ask.status, decoded)
+        guest.BOUNDS.update(real_bounds)
+        ask = bring(robin, tone(0.06), "short.flac", said=len(tone(0.06)) + 10)   # (it ended early)
+        assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and decoded == ["remade"] and here() == files
+        # a fault that is a missing key or index is a fault, not "not found": one sentence for the guest, a line for the owner with its type only
+        def faulty(src, dst, seconds):
+            raise KeyError("C:\\Users\\someone\\uploads")
+        songs.remade, n_log = faulty, len(logged)
+        ask = bring(robin, tone(0.06), "fault.flac")
+        songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
+        assert (ask.status, err(ask)) == (500, guest_api.SORRY) and len(logged) == n_log + 1 and logged[-1].endswith("(POST /api/upload): KeyError") and here() == files, (ask.status, logged[-1:])
+        # the song is what this PC made of the file, never the bytes sent: a FLAC whatever the name said, with none of the file's own tags
+        buf = io.BytesIO()
+        with sf.SoundFile(buf, "w", 44100, 1, format="FLAC") as f_:
+            f_.title = "OWNER-SECRET-TAG"
+            f_.write((0.1 * np.sin(np.arange(44100) * 0.11)).astype("float32"))
+        assert b"OWNER-SECRET-TAG" in buf.getvalue()
+        files = here()
+        ask = bring(robin, buf.getvalue(), "Really a flac.mp3")
+        kept = ask.json()
+        assert ask.status == 200 and (kept["name"], kept["file"]) == ("Really a flac.flac", kept["id"] + ".flac") and here() == sorted(files + [kept["file"], kept["id"] + ".json"]), kept
+        stored = (up / kept["file"]).read_bytes()
+        assert stored[:4] == b"fLaC" and stored != buf.getvalue() and b"OWNER-SECRET-TAG" not in stored and kept["id"] == hashlib.sha256(stored).hexdigest()[:16]
+        assert not [f for f in here() if f.startswith("upload_")], here()
+        files = here()
+        # a file that is one thing by its first bytes and a list of other files to a decoder: refused at the first bytes, and by the one read itself
+        other = path("cache_dir") / "owners.m4a"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        lst = ('<!--ftypjp2 --><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1S" '
+               'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet mimeType="audio/mp4"><Representation id="1" bandwidth="64000" '
+               f'codecs="mp4a.40.2"><BaseURL>{other.as_posix()}</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>').encode()
+        assert guest.audio_kind(io.BytesIO(lst)) is None and guest.audio_kind(io.BytesIO(b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 8)) == "mp4"
+        decoded.clear()
+        ask = bring(robin, lst, "list.m4a")
+        assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == [] and here() == files, (ask.status, decoded)
+        src = inspect.getsource(real[13])
+        assert src.index('"-format_whitelist", STRANGER_FORMATS') < src.index('"-i", str(src)') and "timeout=REMAKE_S" in src and '"-map_metadata", "-1"' in src
+        assert songs.STRANGER_FORMATS == "mp3,aac,wav,flac,ogg,mov,aiff,matroska,asf"   # (plain audio containers: no list, no manifest, no description of a stream)
+        live = "no ffmpeg here: the list read from the source"
+        if has_ff:
+            import subprocess
+            from undercover.core import manifest
+            ff, work = manifest.ffmpeg(), path("cache_dir")
+            (work / "t.flac").write_bytes(tone(0.05))
+            subprocess.run([ff, "-v", "error", "-y", "-i", str(work / "t.flac"), "-c:a", "aac", str(other)], capture_output=True)
+            (work / "list.m4a").write_bytes(lst)
+            plain = subprocess.run([ff, "-v", "error", "-y", "-i", str(work / "list.m4a"), "-f", "null", "-"], capture_output=True).returncode == 0
+            for name in ("list.m4a",):   # handed straight to the one read, past the first-bytes rule: refused there too, nothing written
+                try:
+                    real[13](work / name, work / "out.flac", 10)
+                    raise AssertionError("the one read took a list of other files")
+                except ValueError:
+                    assert not (work / "out.flac").exists()
+            live = "this ffmpeg reads the list file as a list" if plain else "this ffmpeg doesn't read the list file at all"
+            # six channels at 96 kHz come out as stereo at an ordinary rate
+            buf = io.BytesIO()
+            sf.write(buf, (0.05 * np.sin(np.arange(96000)[:, None] * 0.01 * np.arange(1, 7))).astype("float32"), 96000, format="WAV", subtype="PCM_24")
+            ask = bring(robin, buf.getvalue(), "wide.wav")
+            wide = sf.info(str(up / ask.json()["file"]))
+            assert ask.status == 200 and wide.channels == 2 and wide.samplerate == 48000, (wide.channels, wide.samplerate)
+            files = here()
+        from undercover.core import remotelink
+        ask, n_log = _RemoteAsk(robin, "POST", "/api/upload", song, {"X-Filename": "stalled.flac"}), len(logged)
+
+        def stops(n_):
+            raise remotelink.Gone("the upload stopped")
+        ask.read = stops   # (the page stopped sending partway)
+        server.RemoteHandler(ask).run()
+        assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and here() == files and len(logged) == n_log and storage._WRITES["n"] == 0
+        # a song that is here already (the owner's): the guest comes to hold it under their own name, and reads nobody else's
+        guest._SPENT.pop((ROBIN, "uploads"), None)   # (a new hour)
+        o_bytes = tone(0.08)
+        (path("cache_dir") / "o.flac").parent.mkdir(parents=True, exist_ok=True)
+        (path("cache_dir") / "o.flac").write_bytes(o_bytes)
+        jobs.ORIGIN.h = None
+        own_song = real[14](path("cache_dir") / "o.flac", "The owner's name for it.flac")
+        d_song = bring(dana, tone(0.07), "Dana's.flac").json()
+        assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER}
+        ask = bring(robin, o_bytes, "Mine.flac")   # the same bytes as the owner's: a guest's song is what the PC made of them, so it is another song
+        mine = ask.json()
+        assert ask.status == 200 and mine["name"] == "Mine.flac" and b"owner" not in bytes(ask.out) and mine["id"] != own_song["id"]
+        assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER} and songs.song_meta(own_song["id"])["name"] == "The owner's name for it.flac"
+        hers = bring(dana, o_bytes, "Hers.flac").json()   # two guests who bring the same file hold one song, each under their own name
+        assert hers["id"] == mine["id"] and hers["name"] == "Hers.flac" and songs.holders(songs.song_meta(mine["id"])) == {ROBIN, DANA}
+        made_by(ROBIN, lambda: songs.hold(own_song["id"], "Mine.flac"))   # (a song held with the owner, as a video fetched before is)
+        assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER, ROBIN}
+        # a name of theirs is text: one line, and never where the file goes
+        files = here()
+        guest._SPENT.pop((ROBIN, "uploads"), None)   # (a new hour)
+        ask = bring(robin, tone(0.09), "..\\..\\<b>x</b>\n.flac")
+        named = ask.json()
+        assert ask.status == 200 and "\n" not in named.get("name", "\n") and here() == sorted(files + [f"{named['id']}.flac", f"{named['id']}.json"]), (ask.status, named, here())
+        # -- what a cover would take: from a song they hold, by a list of keys
+        est = run(robin, "POST", "/api/estimate", {"song": rid, "voice": "zz"})
+        assert est.status == 200 and est.json() == {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "song_seconds": 1.0, "backing_quiet": None}, est.json()
+        for route, body in (("/api/estimate", {}), ("/api/covers", {}), (f"/api/songs/{d_song['id']}/presep", {})):
+            alike = set()
+            for s_ in (d_song["id"], "0" * 16, "", ["x"], None, rid.upper()):
+                ask = run(robin, "POST", route, {**body, "song": s_, "voice": "zz"})
+                alike.add((ask.status, bytes(ask.out)))
+            assert len(alike) == 1 and next(iter(alike))[0] == 404 and not J, (route, alike)
+        # -- a cover: their own job, made from their song under their own name for it
+        asked_room.clear()
+        c = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz", "options": {"octave": 1}})
+        job = J[c.json()["job"]]
+        assert c.status == 200 and set(c.json()) == {"job"} and (job.by, job.kind, job.title) == (ROBIN, "cover", "My song · zz") and Q.qsize() == 1, (c.json(), job.title)
+        assert job.retry_req == ("/api/covers", {"song": rid, "voice": "zz", "options": {"octave": 1}}) and asked_room == [ROBIN]
+        shared = run(robin, "POST", "/api/covers", {"song": own_song["id"], "voice": "zz"})   # (held with the owner: named as the guest named it)
+        assert shared.status == 200 and J[shared.json()["job"]].title == "Mine · zz"
+        # refused with no job made, and their room not asked: the cheap things come first
+        n_jobs, n_room, room[0] = len(J), len(asked_room), guest.BOUNDS["disk"]
+        for body, status, said in (({"song": rid, "voice": "nope"}, 404, guest_api.NO_VOICE), ({"song": rid}, 404, "Pick a voice first."),
+                                   ({"song": rid, "voice": "zz-next"}, 404, guest_api.NO_VOICE), ({"song": rid, "voice": "ZZ"}, 404, guest_api.NO_VOICE),
+                                   ({"song": rid, "voice": ["zz"]}, 404, guest_api.NO_VOICE),
+                                   ({"song": rid, "voice": "zz", "options": {"backing_voice": "zz-next"}}, 404, guest_api.NO_VOICE),
+                                   ({"song": rid, "voice": "zz", "options": {"duet_voice": "zz-next"}}, 404, guest_api.NO_VOICE),
+                                   ({"song": rid, "voice": "zz", "options": {"key": 99}}, 400, "One of the cover's settings (key) is a number from -12 to 12."),
+                                   ({"song": rid, "voice": "zz", "options": "x"}, 400, "Those cover settings aren't ones UnderCover makes.")):
+            for route in ("/api/covers", "/api/estimate") if said == guest_api.NO_VOICE else ("/api/covers",):
+                ask = run(robin, "POST", route, body)
+                assert (ask.status, err(ask)) == (status, said) and len(J) == n_jobs and len(asked_room) == n_room, (route, body, ask.status, err(ask))
+        guest.BOUNDS["song_s"] = 0.5   # a song they hold that is longer than a guest's work may be (it was the owner's first)
+        for route in ("/api/estimate", "/api/covers", f"/api/songs/{rid}/presep"):
+            ask = run(robin, "POST", route, {"song": rid, "voice": "zz"})
+            assert ask.status == 429 and err(ask) == str(guest._over("song_s")) and len(J) == n_jobs and len(asked_room) == n_room, route
+        guest.BOUNDS.update(real_bounds)
+        # their room is full: asked once everything else is right, and no job is made
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert ask.status == 429 and err(ask) == str(guest._over("disk")) and len(J) == n_jobs and Q.qsize() == 2 and len(asked_room) == n_room + 1
+        room[0] = 0
+        # the owner's sentence is a guest's only when it names nothing of the PC's; a fault is one sentence, and a line for the owner
+        def bad_voice(name):
+            raise ModelError("Couldn't read D:\\UnderCover\\models\\zz\\model.pth")
+        voices.get_voice = bad_voice
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert (ask.status, err(ask)) == (400, guest_api.SORRY)
+
+        def broken(name):
+            raise RuntimeError("C:\\Users\\someone\\secret.txt is missing")
+        voices.get_voice = broken
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz", "options": {"<b>": "<b>"}})
+        assert (ask.status, err(ask)) == (500, guest_api.SORRY) and b"secret" not in bytes(ask.out), bytes(ask.out)
+        assert logged and "RuntimeError" in logged[-1] and "POST /api/covers" in logged[-1] and "secret" not in logged[-1] and "<b>" not in logged[-1], logged[-1:]
+        def left(name):
+            raise remotelink.Gone("the session ended")
+        voices.get_voice, n_log = left, len(logged)   # a page that went away is no fault of the PC's: no line for the owner
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert (ask.status, err(ask)) == (500, guest_api.SORRY) and len(logged) == n_log
+        voices.get_voice = get_voice
+
+        def refuses(body, duration=None):
+            raise ModelError("That setting is kept in C:\\Users\\someone\\settings.json")
+        F._options = refuses   # (the owner's route answers this one itself, into the stand-in)
+        ask = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert (ask.status, err(ask)) == (400, guest_api.SORRY) and len(J) == n_jobs
+        F._options = real[15]
+        kept = guest_api._Kept(SimpleNamespace(_body=lambda: {"a": 1}))
+        assert sorted(n for n in dir(kept) if not n.startswith("__")) == ["_body", "_error", "_h", "_json", "out", "status"] and kept._body() == {"a": 1}
+        assert not any(hasattr(kept, n) for n in ("rfile", "wfile", "headers", "path", "_file", "_static", "_sse", "send_response", "guest", "afar"))
+        # -- a short preview and two octaves of a cover aren't a guest's yet (their files have no place in a guest's own): no line, nothing started
+        for p_, body in (("/api/preview", {"song": rid, "voice": "zz", "variants": [{"octave": 1}]}), ("/api/history/0123456789/octaves", {"variants": [{"octave": 0}, {"octave": 1}]})):
+            ask = run(robin, "POST", p_, body)
+            assert (ask.status, err(ask)) == (404, guest_api.NOT_YET) and len(J) == n_jobs, (p_, ask.status, err(ask))
+        # -- the person's cap on jobs: three waiting or running, whichever of their devices asked
+        third = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz", "options": {"key": 2}})
+        assert third.status == 200 and J[third.json()["job"]].by == ROBIN
+        ask = run({**robin, "id": "eeeeeeeeeeee", "name": "Robin's laptop"}, "POST", "/api/covers", {"song": rid, "voice": "zz"})
+        assert (ask.status, err(ask)) == (429, f"You have {jobs.PHONE_JOBS} jobs waiting or running already. Wait for one to finish."), (ask.status, err(ask))
+        assert len(J) == n_jobs + 1 and sum(j.by == ROBIN for j in J.values()) == 3
+        dc = run(dana, "POST", "/api/covers", {"song": d_song["id"], "voice": "zz"})
+        assert dc.status == 200 and J[dc.json()["job"]].by == DANA
+        # -- again: a cover of theirs, from a song they still hold
+        J.clear()
+        jobs._MADE.clear()
+        cover = lambda who, i, song_file: made_by(who, lambda: H.record({**_fake_cover(i, "m"), "song": str(up / song_file), "voice": "zz", "options": {"octave": 0, "voice": "zz"}}))
+        r_cover, o_cover, d_cover = cover(ROBIN, 1, r_song["file"]), cover(None, 2, r_song["file"]), cover(DANA, 3, r_song["file"])
+        lost = cover(ROBIN, 4, d_song["file"])   # (a cover of theirs whose song they don't hold)
+        odd = [made_by(ROBIN, lambda o=o: H.record({**_fake_cover(5 + i, "m"), "song": str(up / r_song["file"]), "voice": "zz", "options": o}))
+               for i, o in enumerate(({"voice": "zz-next"}, {"voice": "zz", "backing_voice": "zz-next"}, {"voice": "zz", "duet_voice": "zz-next"}))]
+        ag = run(robin, "POST", f"/api/history/{r_cover['id']}/again", {"options": {"octave": -1, "voice": "nope", "quality": "max"}})
+        assert ag.status == 200 and set(ag.json()) == {"job"} and (J[ag.json()["job"]].by, J[ag.json()["job"]].title) == (ROBIN, "My song · zz"), ag.json()
+        n_jobs = len(J)
+        for what, body in (("again", {}),):
+            alike = {(a_.status, bytes(a_.out)) for a_ in (run(robin, "POST", f"/api/history/{i}/{what}", body) for i in (o_cover["id"], d_cover["id"], "0123456789"))}
+            assert len(alike) == 1 and next(iter(alike))[0] == 404, (what, alike)
+            ask = run(robin, "POST", f"/api/history/{lost['id']}/{what}", body)
+            assert (ask.status, err(ask)) == (404, "That song isn't loaded anymore. Drop it in again."), (what, ask.status, err(ask))
+            for c_ in odd:   # (a cover of theirs sung with a voice that no list shows now: not made again)
+                ask = run(robin, "POST", f"/api/history/{c_['id']}/{what}", body)
+                assert (ask.status, err(ask)) == (404, guest_api.NO_VOICE), (what, c_["options"], ask.status, err(ask))
+        assert len(J) == n_jobs
+        # -- a song prepared ahead: theirs, only while the PC has nothing else to do
+        J.clear()
+        jobs._MADE.clear()
+        while not Q.empty():
+            Q.get_nowait()
+        asked_room.clear()
+        pr = run(robin, "POST", f"/api/songs/{rid}/presep", {"options": {"quality": "fast"}})
+        pj = J[pr.json()["job"]]
+        assert pr.status == 200 and pr.json() == {"started": True, "job": pj.id} and (pj.by, pj.kind) == (ROBIN, "presep") and asked_room == [ROBIN]
+        room[0] = guest.BOUNDS["disk"]
+        assert run(robin, "POST", f"/api/songs/{rid}/presep", {"options": {"quality": "fast"}}).json() == {"started": False} and asked_room == [ROBIN]
+        room[0] = 0
+        # a guest's cover stops only their own preparations; the owner's stops any
+        def prep(who, want):
+            jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": who}) if who else None
+            try:
+                j = jobs.Job("presep", title="Preparing")
+            finally:
+                jobs.ORIGIN.h = None
+            j.presep = want
+            J[j.id] = j
+            return j
+        J.clear()
+        mine, kept_one, owners, danas = prep(ROBIN, ("a", None, False, False)), prep(ROBIN, ("b", None, False, False)), prep(None, ("c", None, False, False)), prep(DANA, ("d", None, False, False))
+        jobs.ORIGIN.h = SimpleNamespace(remote=True, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": ROBIN})
+        try:
+            pipeline.cancel_presep(keep=("b", None, False, False))
+        finally:
+            jobs.ORIGIN.h = None
+        assert [bool(j.cancel) for j in (mine, kept_one, owners, danas)] == [True, False, False, False]
+        pipeline.cancel_presep(keep=("b", None, False, False))
+        assert [bool(j.cancel) for j in (mine, kept_one, owners, danas)] == [True, False, True, True]
+    finally:
+        (remote.SHARING, remote.current_marks, remote.touch, jobs.ORIGIN.h, jobs.RUNNING.job, jobs.JOBS, server.JOBS, F.JOBS, F.GPU_QUEUE, voices.get_voice,
+         pipeline.estimate, doctor.log, guest_api.disk, songs.remade, songs.register_song, F._options) = real
+        guest.BOUNDS.clear()
+        guest.BOUNDS.update(real_bounds)
+        guest._SPENT.clear()
+        guest._SPENT.update(real_spent)
+        jobs._MADE.clear()
+        jobs._MADE.update(real_made)
+        storage.MOVING.clear()
+        voices.listed_voices = real_listed
+    assert remote.SHARING is False and jobs.JOBS is real[5]
+    return f"a guest's song is checked before it is read, read once and kept as this PC's own FLAC ({live}); their covers and preparations are their own jobs, from their own songs"
 
 
 @check("sharing, a guest's share of the connection (core/remotelink.py vouch, spent, _full, room): a guest has two places and their oldest page ends for a "
@@ -25828,7 +26228,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
