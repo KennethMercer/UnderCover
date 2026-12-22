@@ -279,12 +279,15 @@ def find(theme_id: str) -> tuple[Path, bool]:
     raise LookupError("No such theme.")
 
 
-def listing() -> list[dict]:
+def listing(shipped_only: bool = False) -> list[dict]:
     """Shipped + library themes: id, shipped, theme.json (what's readable), ok + problems, the urls the page uses. A library
-    theme whose id a shipped one took later (an update) is listed too, marked, so it can be deleted or shared."""
-    _sweep()
+    theme whose id a shipped one took later (an update) is listed too, marked, so it can be deleted or shared.
+    shipped_only: the themes that come with UnderCover and nothing of the library's, which is not looked at or tidied
+    (a guest's list: the owner's own themes are the owner's)."""
+    if not shipped_only:
+        _sweep()
     out, seen = [], set()
-    for root, shipped in ((SHIPPED, True), (library(), False)):
+    for root, shipped in ((SHIPPED, True),) if shipped_only else ((SHIPPED, True), (library(), False)):
         if not root.is_dir():
             continue
         for d in sorted(root.iterdir()):

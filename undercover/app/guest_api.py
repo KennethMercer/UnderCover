@@ -324,8 +324,16 @@ def _cancel(h, mark, job_id):
     return h._json({"ok": True})
 
 
-def _themes(h, mark, p):
+def _themes(h, mark, p, theme_id=None):
+    """A guest's themes are the ones that come with UnderCover: the list without the owner's own, and a theme's css,
+    preview and fonts for a shipped id only (the owner's answer as no such theme). Nothing here tidies the owner's
+    themes folder."""
+    from ..core import themes
     from . import themes_api
+    if theme_id is None:
+        return h._json({"themes": themes.listing(shipped_only=True)})
+    if themes.find(theme_id)[1] is not True:
+        raise LookupError("No such theme.")
     return themes_api.handle(h, "GET", p)   # (the path this table matched, and no other reading of the request's)
 
 
@@ -338,7 +346,7 @@ ANSWERS = [
     ("GET", rf"/api/jobs/(\w+)/events", _events),
     ("POST", rf"/api/jobs/(\w+)/cancel", _cancel),
     ("GET", r"(/api/themes)", _themes),
-    ("GET", rf"(/api/themes/{_ID}/(?:theme\.css|preview\.png|fonts/[^/]+))", _themes),
+    ("GET", rf"(/api/themes/({_ID})/(?:theme\.css|preview\.png|fonts/[^/]+))", _themes),
 ]
 _ANSWERS = [(m, re.compile(rx), fn) for m, rx, fn in ANSWERS]
 
