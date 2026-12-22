@@ -1727,6 +1727,15 @@ def u_harden1():
         "at 192.168.x.y, 10.0.x.y, 172.20.x.y; not 8.8.8.8, 172.32.1.1, 10.1"
     assert DG.hide_names("Chappell Roan - Pink Pony Club (Agent Test).mp3 via quick-fox.tail1234.ts.net",
                          ["Agent Test", "Chappell Roan"]) == "<name> - Pink Pony Club (<name>).mp3 via <node>.ts.net"
+    # a name is hidden where it stands as itself (beside a space, a digit, punctuation: a file's name made from it), and
+    # never out of the middle of a word of the report's own
+    assert DG.hide_names("FileNotFoundError while opening the song: Errors in thermal string", ["err", "the", "ing"]) == \
+        "FileNotFoundError while opening <name> song: Errors in thermal string"
+    assert DG.hide_names("Roan_v2.flac roan2.mp3 Roan's (ROAN) 'roan'.wav x-roan-y Roaning groan Sroan", ["Roan"]) == \
+        "<name>_v2.flac <name>2.mp3 <name>'s (<name>) '<name>'.wav x-<name>-y Roaning groan Sroan"
+    assert DG.hide_names("Pink Pony Clubs and Pink, song(live)x, Take 5s, étés de l'été.", ["Pink Pony Club", "Pink", "(live)", "Take 5", "été"]) == \
+        "<name> Pony Clubs and <name>, song<name>x, <name>s, étés de l'<name>."   # (longest first, then the next that fits; an end that is no letter binds nothing)
+    assert DG.hide_names("as it was", []) == "as it was" and DG.hide_names("as it was", ["", "was"]) == "as it <name>"
     with isolated_data():
         from undercover.core.config import path as cpath
         (cpath("output_dir")).mkdir(parents=True, exist_ok=True)
