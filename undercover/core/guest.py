@@ -129,6 +129,8 @@ def _over(name: str, own=None) -> OverBound:
 # of one of the audio containers a song comes in. Anything else (a playlist, a script, an archive, a voice file) is
 # never handed to a decoder, whatever its name says. A tag in front of the audio (an mp3's ID3) is stepped over and
 # what follows it is held to the same rule: a decoder steps over it too, and reads what follows as it finds it.
+# This is the first, cheap no. It is not the rule a decoder goes by (that one weighs everything a file's start
+# holds): the one read of a guest's file names the readers it may use (frontman/songs.remade).
 def _kind(h: bytes) -> str | None:
     if len(h) > 1 and h[0] == 0xFF and h[1] & 0xE0 == 0xE0:   # an MPEG audio frame: its layer says which
         layer = h[1] & 0x06
@@ -141,7 +143,7 @@ def _kind(h: bytes) -> str | None:
         return "flac"
     if h[:4] == b"OggS":
         return "ogg"
-    if h[4:8] == b"ftyp":
+    if h[4:8] == b"ftyp" and 8 <= int.from_bytes(h[:4], "big") <= 4096:   # (its first box, with a box's length in front)
         return "mp4"
     if h[:4] == b"FORM" and h[8:12] in (b"AIFF", b"AIFC"):
         return "aiff"

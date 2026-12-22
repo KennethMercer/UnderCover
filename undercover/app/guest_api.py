@@ -498,9 +498,10 @@ def _to_use(mark):
 def _bring(h, mark):
     """POST /api/upload for a guest: a song they bring. A stranger's file on the owner's PC, so in this order: its
     name's ending and its size as the request says it (the body not read yet), their songs and bytes this hour, the
-    room their things take; then the body, whose first bytes must be an audio container's before any decoder opens
-    it (core/guest.audio_kind) and whose length as decoded must be a guest's song's. They hold it; the answer is the
-    song in a guest's form."""
+    room their things take; then the body, whose first bytes must be an audio container's (core/guest.audio_kind)
+    before it is read, once, by a reader from a fixed list and written again as a FLAC of this PC's making
+    (frontman/songs.remade), at most a guest's song long. That FLAC is the song: nothing after this reads the bytes
+    a guest sent. They hold it; the answer is the song in a guest's form."""
     import uuid
     from urllib.parse import unquote
     from ..core import storage
@@ -520,6 +521,7 @@ def _bring(h, mark):
     if storage.start_writing():   # (the owner is moving UnderCover's folders: nothing is written meanwhile)
         return h._error(BUSY, 409)
     tmp = config.path("uploads_dir") / f"upload_{uuid.uuid4().hex}.part"
+    made = tmp.with_suffix(".flac")
     try:
         try:
             sha = frontman_api._take_body(h, n, tmp)
@@ -531,14 +533,20 @@ def _bring(h, mark):
         with open(tmp, "rb") as f:
             if guest.audio_kind(f) is None:
                 return h._error(NOT_AUDIO)
-        guest.check("song_s", songs.seconds_upto(tmp, guest.bound("song_s")))
         try:
-            meta = songs.register_song(tmp, name, sha)
+            seconds = songs.remade(tmp, made, guest.bound("song_s") + 1)
+        except ValueError:
+            return h._error(NOT_AUDIO)
+        tmp.unlink(missing_ok=True)   # (what they sent has been read for the only time)
+        guest.check("song_s", seconds)
+        try:   # (the song is named by what this PC made of it; their name for it is text, with the kept file's ending)
+            meta = songs.register_song(made, name[: len(name) - len(Path(name).suffix)] + ".flac")
         except ValueError:   # (its sentence quotes the file's name back: ours says the same without it)
             return h._error(NOT_AUDIO)
         return h._json(songs.for_guest(meta, mark))
     finally:
         tmp.unlink(missing_ok=True)
+        made.unlink(missing_ok=True)
         storage.done_writing()
 
 
@@ -741,7 +749,11 @@ def answer(h, method: str, p: str):
                 h.close_connection = True
                 return h._error(str(e), e.status)
             except LookupError as e:   # not theirs, or not there: a sentence of ours, never a key or a path a fault names
-                return h._error(str(e) if type(e) is LookupError and not _pcs(str(e)) else "Not found", 404)
+                if type(e) is LookupError:
+                    return h._error("Not found" if _pcs(str(e)) else str(e), 404)
+                # (a missing key or index is a LookupError too, and a fault: the owner hears of it as of any other)
+                doctor.log(f"A guest's request failed on this PC ({method} {rx.pattern}): {type(e).__name__}")
+                return h._error(SORRY, 500)
             except (ModelError, speak.SpeakError) as e:   # the engine's own refusal, written for the owner: said only when
                 return h._error(SORRY if _pcs(str(e)) else str(e))   # it names nothing of the PC's
             except remotelink.Gone:   # the page went away or stopped: no fault of the PC's, and no line for the owner

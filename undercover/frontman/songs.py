@@ -280,17 +280,41 @@ def _ffprobe(p: Path) -> dict:
             "channels": int(st.get("channels", 0))}
 
 
-def seconds_upto(p: Path, upto: float) -> float:
-    """How long an audio file is as decoded, a second past `upto` at most: enough to say it is longer, without
-    decoding hours to learn it. 0 when nothing decodes."""
-    return _peaks(p, 1, upto)[1]
+# A stranger's song (a guest's) is read once, here, and never again: ffmpeg writes it out as a FLAC of this PC's own
+# making, and that is the song. ffmpeg chooses its reader by what a file holds, and some readers are lists that open
+# other files by path, so the one read names the readers it may use: plain audio containers, none that opens anything.
+STRANGER_FORMATS = "mp3,aac,wav,flac,ogg,mov,aiff,matroska,asf"
+STRANGER_SOUND = "aformat=sample_fmts=s16|s32:sample_rates=8000|11025|12000|16000|22050|24000|32000|44100|48000:channel_layouts=mono|stereo"
+REMAKE_S = 120.0   # the longest the one read may take
 
 
-def _peaks(p: Path, bins: int = 1200, upto: float = MAX_AUDIO_S) -> tuple[list[float], float]:
+def remade(src: Path, dst: Path, seconds: float) -> float:
+    """src, a stranger's file, written again as dst, a FLAC of this PC's making: read only by a reader on the list,
+    from the file itself, its first sound, at most `seconds` of it, in mono or stereo at an ordinary rate, with none
+    of its tags. -> how long dst is. ValueError when it isn't such a file, nothing in it decodes, or it took too long."""
+    try:
+        r = subprocess.run([manifest.ffmpeg(), "-v", "error", "-nostdin", "-y", "-format_whitelist", STRANGER_FORMATS, "-protocol_whitelist", "file",
+                            "-i", str(src), "-t", str(seconds), "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+                            "-af", STRANGER_SOUND, "-c:a", "flac", "-f", "flac", str(dst)],
+                           capture_output=True, timeout=REMAKE_S, creationflags=platform.NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        raise ValueError("it took too long to read")
+    if r.returncode or not Path(dst).is_file():
+        raise ValueError("not a song a stranger may bring")
+    try:
+        got = float(sf.info(str(dst)).duration)
+    except Exception:   # noqa: BLE001 - (whatever soundfile says of it: it isn't a song)
+        got = 0.0
+    if not got > 0:
+        raise ValueError("nothing in it decodes")
+    return got
+
+
+def _peaks(p: Path, bins: int = 1200) -> tuple[list[float], float]:
     """Waveform overview (peak level per bin) and how long the audio really is (the seconds ffmpeg decoded, a second
-    past `upto` at most; a file's own header can say less than it holds), decoded via ffmpeg (any format)."""
+    past MAX_AUDIO_S at most; a file's own header can say less than it holds), decoded via ffmpeg (any format)."""
     import numpy as np
-    raw = subprocess.run([manifest.ffmpeg(), "-v", "error", "-i", str(p), "-t", str(upto + 1), "-ac", "1", "-ar", "4000", "-f", "f32le", "-"],
+    raw = subprocess.run([manifest.ffmpeg(), "-v", "error", "-i", str(p), "-t", str(MAX_AUDIO_S + 1), "-ac", "1", "-ar", "4000", "-f", "f32le", "-"],
                          capture_output=True, creationflags=platform.NO_WINDOW).stdout
     a = np.abs(np.frombuffer(raw, dtype=np.float32))
     if not len(a):
