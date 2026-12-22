@@ -375,7 +375,20 @@ plan and estimate by their keys (never where a voice's pitch was measured from: 
 person's name). A voice a guest names is found by `guest_api.voice`: by its name as the lists give it, among the
 voices people pick from, so one no list shows answers as one that isn't there; a reading's speed and nudge are
 held to finite numbers in range first. A refusal of the engine's is said to a guest only when it names nothing of the
-PC's. A check lists the routes still to build; the list must be empty before sharing is switched on.
+PC's. What a guest makes is made by the owner's own routes, asked on the guest's behalf: handed the song the
+guest holds (`find`, from `songs.song_to_use`, with a guest's song length), asked for the guest's room on the disk
+right before a job is made (`before`), and answering into a stand-in (`_Kept`), so the guest's answer is written in
+`guest_api` (`_asked`): a list of keys, the owner's refusal only when it names nothing of the PC's, one fixed
+sentence for a fault and a line in the Doctor's log that carries nothing the guest typed. A song a guest brings
+(`_bring`) is refused in this order: its name's ending, its size, their songs and bytes this hour, their room, all
+before the body is read; then its first bytes must be an audio container's (`core/guest.audio_kind`, which steps
+over an mp3's tag and holds what follows to the same rule): the first, cheap no. Then it is read once
+(`frontman/songs.remade`): by ffmpeg with the readers it may use named (plain audio containers, none that opens
+another file), from the file only, with a time limit, and written again as a FLAC of this PC's making, in mono or
+stereo, at most a guest's song long, without its tags. That FLAC is the song and names it; nothing after the door
+reads the bytes a guest sent. Every voice a cover names (the lead, a backing voice, a second
+singer; for a cover made again, its own) is found by `guest_api.voice` first. A guest's cover stops only their own
+song preparations. A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and

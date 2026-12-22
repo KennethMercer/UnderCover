@@ -122,27 +122,33 @@ def _upload(h):
         return h._error(why, 409)
     up = path("uploads_dir")
     tmp = up / f"upload_{uuid.uuid4().hex}.part"
-    sha = hashlib.sha256()
     try:
-        with open(tmp, "wb") as f:
-            left = n
-            while left > 0:
-                chunk = h.rfile.read(min(1 << 20, left))
-                if not chunk:
-                    break
-                sha.update(chunk)
-                f.write(chunk)
-                left -= len(chunk)
-        if left:
+        sha = _take_body(h, n, tmp)
+        if sha is None:
             return h._error("The upload was interrupted. Drop the file again.")
         try:
-            meta = register_song(tmp, name, sha.hexdigest())
+            meta = register_song(tmp, name, sha)
         except ValueError as e:
             return h._error(str(e))
         h._json(meta)
     finally:
         tmp.unlink(missing_ok=True)   # moved into place by register_song when it worked
         storage.done_writing()
+
+
+def _take_body(h, n: int, tmp: Path) -> str | None:
+    """A request's body of n bytes, written to tmp -> its sha256 in hex, or None when it ended early."""
+    sha = hashlib.sha256()
+    with open(tmp, "wb") as f:
+        left = n
+        while left > 0:
+            chunk = h.rfile.read(min(1 << 20, left))
+            if not chunk:
+                break
+            sha.update(chunk)
+            f.write(chunk)
+            left -= len(chunk)
+    return None if left else sha.hexdigest()
 
 
 def _checked_options(h, body: dict, duration: float | None = None):
@@ -156,23 +162,28 @@ def _checked_options(h, body: dict, duration: float | None = None):
         return None
 
 
-def _estimate(h, body: dict):
+# find, before: how a route is asked on someone else's behalf (a guest: app/guest_api.py). find(song id) gives the song
+# to work with in place of song_meta (theirs, or LookupError); before() is called once the request is known to be one
+# UnderCover would start, right before its job is made, and refuses by raising.
+def _estimate(h, body: dict, find=None):
     from .pipeline import estimate
-    meta = song_meta(body.get("song", ""))
+    meta = (find or song_meta)(body.get("song", ""))
     opts = _checked_options(h, body, meta.get("duration"))
     if opts is not None:
         h._json(estimate(path("uploads_dir") / meta["file"], opts))
 
 
-def _start_cover(h, body: dict):
+def _start_cover(h, body: dict, find=None, before=None):
     from ..core.voices import get_voice
-    meta = song_meta(body.get("song", ""))
+    meta = (find or song_meta)(body.get("song", ""))
     opts = _checked_options(h, body, meta.get("duration"))
     if opts is None:
         return
     get_voice(opts.voice)  # friendly error now rather than inside the job
     if opts.backing_voice:
         get_voice(opts.backing_voice)
+    if before is not None:
+        before()
     song = path("uploads_dir") / meta["file"]
     _cancel_presep(keep=(meta["id"], opts.quality, bool(opts.dereverb), bool(opts.karaoke or opts.backing_voice or opts.duet_voice)))
     job = Job("cover", title=f"{meta['title']} · {label_of(opts.voice)}" + (f" & {label_of(opts.duet_voice)}" if opts.duet_voice else ""))
@@ -220,11 +231,11 @@ def _start_cover(h, body: dict):
 AGAIN_KEYS = ("octave", "key")   # what a "make it again" may change (the ear's fixes)
 
 
-def _cover_again(h, item_id: str, body: dict):
+def _cover_again(h, item_id: str, body: dict, it=None, find=None, before=None):
     """Make a finished cover again with its own song, voice and settings, `options` changed (only AGAIN_KEYS). When
-    the backing was at the lead's octave, it moves with it."""
+    the backing was at the lead's octave, it moves with it. it: the cover, when the caller has looked it up."""
     from .history import get
-    it = get(item_id)   # LookupError when it's gone
+    it = it or get(item_id)   # LookupError when it's gone
     old = _stored_options(it)
     change = body.get("options") if isinstance(body.get("options"), dict) else {}
     change = {k: v for k, v in change.items() if k in AGAIN_KEYS}
@@ -236,7 +247,7 @@ def _cover_again(h, item_id: str, body: dict):
     if "octave" in change and old.get("backing_octave") == old.get("octave"):
         opts["backing_octave"] = change["octave"]
     _start_cover(h, {"song": Path(it.get("song") or "").stem, "voice": opts.pop("voice", None) or it.get("voice"),
-                     "options": opts})
+                     "options": opts}, **{k: v for k, v in (("find", find), ("before", before)) if v is not None})
 
 
 def _signed(v) -> str:
@@ -346,19 +357,21 @@ def _stored_options(it: dict) -> dict:
     return old
 
 
-def _presep(h, song_id: str, body: dict):
+def _presep(h, song_id: str, body: dict, find=None, before=None):
     """Separate a just-loaded song in the background with the page's saved settings, so the first cover skips
     that step (review C3). Only when the GPU is idle; a cover of another song, or with other separation settings,
     cancels it."""
     o = body.get("options") or {}
     if not isinstance(o, dict):
         return h._error("Those cover settings aren't ones UnderCover makes.")
-    meta = song_meta(song_id)
+    meta = (find or song_meta)(song_id)
     want = (song_id, o.get("quality") if o.get("quality") in ("fast", "high", "max") else None,
             bool(o.get("dereverb")), bool(o.get("karaoke") or o.get("backing_voice") or o.get("duet_voice")))
     busy = GPU_QUEUE.qsize() or any(not j.finished for j in JOBS.values() if j.kind != "presep")
     if busy or any(not j.finished and getattr(j, "presep", None) == want for j in JOBS.values()):
         return h._json({"started": False})
+    if before is not None:
+        before()
     job = Job("presep", title=f"Preparing {meta['title']}")
     job.presep = want
     job.followers = []   # covers / previews of this song queued behind it: they show its steps
