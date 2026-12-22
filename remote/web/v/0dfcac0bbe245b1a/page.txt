@@ -780,7 +780,7 @@
         <p class="meta phone-foot"><button class="linkbtn" id="phone-off" type="button">Turn off the phone link</button><span id="phone-all-wrap" hidden> · <button class="linkbtn" id="phone-all" type="button">Remove all phones</button></span><span data-deep> · <button class="linkbtn" id="away-forget" type="button">Forget this PC's Tailscale sign-in</button></span></p>
       </div>
       <!-- UnderCover Remote (app/remote_api.state): this PC from any browser, through the host's relay, sealed end to
-           end. Hidden until a release offers it (core/remote.OFFERED) -->
+           end. Hidden in a release that doesn't offer it (core/remote.OFFERED) -->
       <div class="setting" id="set-remote-row" hidden data-pc data-find="remote, discord, anywhere, browser, away, outside, friends, share, relay, link"><span><b>UnderCover Remote</b><small id="set-remote-say">Use this PC from any browser, anywhere: log in with Discord. Sealed end to end, so the site in the middle carries it and can't read it.</small></span>
         <button class="btn" id="remote-link" type="button">Link to Discord</button><button class="btn" id="remote-on" type="button" hidden>Turn on</button></div>
       <div class="phone-box" id="remote-box" hidden data-pc data-find-with="set-remote-row">
