@@ -166,7 +166,9 @@ function showError(msg, title = "Something went wrong", action = null, info = fa
 $("#err-x").onclick = () => { $("#err").hidden = true; };
 
 const fmtTime = s => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-const fmtSecs = s => s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`;
+// over 90 min in hours, by halves, the server's own rule (jobs.eta_words; the drill-in: "259 min" read as a number to work out)
+const hoursText = s => { const x = Math.round(s / 1800) / 2, h = Number.isInteger(x) ? String(x) : `${Math.floor(x) || ""}½`; return `${h} hour${h === "1" ? "" : "s"}`; };
+const fmtSecs = s => s >= 5400 ? hoursText(s) : s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`;
 // the one way every bar says how long is left (phase 4c): "about 3 min left", "about 40 s left", "almost done"
 const leftText = s => s == null ? "" : s < 5 ? "almost done" : `about ${fmtSecs(s)} left`;
 // the job's said time left counted down since it said it (the server's jobs.counted_down: the strip and the stage panel
@@ -228,6 +230,7 @@ async function pollStatus() {
     if (s.device) $("#set-phone-me").textContent = `This phone is connected as ${s.device}. Phones are added and removed on the PC.`;
     sysStatus(s);
     if (s.launcher && document.body.dataset.launcher !== s.launcher) { document.body.dataset.launcher = s.launcher; sayStartAgain(); }
+    if (typeof afarSaid === "function") afarSaid(s.from_afar);   // UnderCover Remote: what was just done from afar (rooms.js)
     if (typeof renderLowProfile === "function") renderLowProfile(s.low_profile, s);
     if (typeof tourStatus === "function") tourStatus(s.tour);   // the First assignment's tour: a fresh install's first visit to FrontMan (firstrun.js)   // the top bar's Low profile (lowprofile.js; hidden until the backend has it)
     if (typeof firstReady === "function") firstReady(s);   // the first start's download in the one-shot card (oneshot.js)
