@@ -22706,8 +22706,10 @@ def _guest_make():
             assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and ask._body == b"" and decoded == [] and here() == files, (name, ask.status, decoded, here())
         for head, kind in ((b"\xff\xfb\x90\x00", "mpeg"), (b"RIFF\x00\x00\x00\x00WAVEfmt ", "wav"), (song[:16], "flac"), (b"OggS\x00", "ogg"),
                            (b"\x00\x00\x00\x20ftypM4A ", "mp4"), (b"FORM\x00\x00\x00\x00AIFF", "aiff"), (b"\x1a\x45\xdf\xa3", "webm"),
-                           (b"\x30\x26\xb2\x75\x8e\x66\xcf\x11", "wma"), (b"ID3\x04\x00\x00\x00\x00\x00\x04abcd" + b"\x00" * 9 + b"\xff\xfb", "mpeg"), (b"", None), (b"ID3", None)):
-            assert guest.audio_kind(io.BytesIO(head)) == kind, (head, kind)
+                           (b"\x30\x26\xb2\x75\x8e\x66\xcf\x11", "wma"), (b"ID3\x04\x00\x00\x00\x00\x00\x04abcd" + b"\x00" * 9 + b"\xff\xfb", "mpeg"), (b"", None), (b"ID3", None),
+                           (b"\xff\xf3\x90\x00", "mpeg"), (b"\xff\xfd\x90\x00", "mpeg"), (b"\xff\xf1\x50\x80", "mpeg"), (b"\xff\xf9\x50\x80", "mpeg"),
+                           (b"\xff\xfe#\x00E\x00X\x00T\x00", None), (b"\xff\xff\x90\x00", None), (b"\xff\xe1\x90\x00", None), (b"\xff", None)):
+            assert guest.audio_kind(io.BytesIO(head)) == kind, (head, kind)   # (a UTF-16 text's first two bytes are no MPEG audio here)
         # an audio container's first bytes with nothing that decodes behind them: read once for its length, refused by the library, nothing left
         ask = bring(robin, b"fLaC" + b"\x00" * 200, "empty.flac")
         assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == ["length", "library"] and here() == files, (ask.status, decoded, here())

@@ -130,8 +130,11 @@ def _over(name: str, own=None) -> OverBound:
 # never handed to a decoder, whatever its name says. A tag in front of the audio (an mp3's ID3) is stepped over and
 # what follows it is held to the same rule: a decoder steps over it too, and reads what follows as it finds it.
 def _kind(h: bytes) -> str | None:
-    if len(h) > 1 and h[0] == 0xFF and h[1] & 0xE0 == 0xE0:
-        return "mpeg"   # (mp3, or aac as a bare stream)
+    if len(h) > 1 and h[0] == 0xFF and h[1] & 0xE0 == 0xE0:   # an MPEG audio frame: its layer says which
+        layer = h[1] & 0x06
+        if layer in (0x02, 0x04) or (layer == 0 and h[1] & 0xF0 == 0xF0):   # mp3, mp2, or aac as a bare stream. Not layer
+            return "mpeg"                                                   # one: FF FE is also how a UTF-16 text starts
+        return None
     if h[:4] == b"RIFF" and h[8:12] == b"WAVE":
         return "wav"
     if h[:4] == b"fLaC":
