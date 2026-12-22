@@ -377,7 +377,9 @@ count per guest (`Link._charge`) holds all of it: a message sent for their page 
 arrives from it whatever is in it (`_relay_data`), `LET_IN` for each page let in (held equal to the relay's
 `CLIENT_COST` by a check) and one for the note that drops it; by the relay's day (UTC), in memory. A page ended
 here is still the guest's to pay for until the relay has the note: its number is remembered (`Link._ended`) and
-what arrives for it is counted and never fed. At 1,000 for a
+what arrives for it is counted and never fed. A guest's vouch tells the relay what the page may still send
+(`{"t":"auth","s":N,"left":M}`, `Link.left`: what is left of their share or of all guests', the smaller), for the
+relay to end the page there itself; the owner's vouch has no such field. At 1,000 for a
 guest or 4,000 for all guests their open pages end then, and nothing more is answered, watched or let in for a
 guest until the day turns (`Link.spent`); the sentence says how long that is. The queue: a guest's bytes
 waiting for the connection have their own share (1 MiB, all guests 2 MiB), and the owner's body waits only for the

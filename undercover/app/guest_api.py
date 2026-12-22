@@ -163,14 +163,14 @@ def _said(d: dict) -> dict:
         steps = d["plan_steps"] if isinstance(d["plan_steps"], list) else []
         d = {**d, "plan_steps": [{k: (WORKING if k == "label" and _pcs(s[k]) else s[k]) for k in STEP_KEYS if k in s}
                                  for s in steps if isinstance(s, dict)]}
-    if "step" in d and _pcs(d["step"]):
-        d = {**d, "step": WORKING}
-    if "unit" in d and _pcs(d["unit"]):
-        d = {k: v for k, v in d.items() if k != "unit"}
+    for k in ("step", "unit"):   # (a word or a number of the engine's: a number is a number, a word is held to the rule, anything else goes)
+        v = d.get(k)
+        if k in d and not (v is None or type(v) in (int, float) or (isinstance(v, str) and not _pcs(v))):
+            d = {**{kk: vv for kk, vv in d.items() if kk != k}, **({k: WORKING} if k == "step" and isinstance(v, str) else {})}
     if end is None:
         out = _waiting(d)
         for k in ("message", "label"):
-            if out.get(k) in RETRIES:
+            if isinstance(out.get(k), str) and out[k] in RETRIES:
                 out[k] = TRYING
             elif out.get(k) is not None and _pcs(out[k]):
                 out[k] = WORKING
@@ -324,9 +324,9 @@ def _cancel(h, mark, job_id):
     return h._json({"ok": True})
 
 
-def _themes(h, mark, *_):
+def _themes(h, mark, p):
     from . import themes_api
-    return themes_api.handle(h, "GET", h.path.split("?", 1)[0])
+    return themes_api.handle(h, "GET", p)   # (the path this table matched, and no other reading of the request's)
 
 
 _ID = r"[A-Za-z0-9_-]+"
@@ -337,8 +337,8 @@ ANSWERS = [
     ("GET", r"/api/jobs", _jobs),
     ("GET", rf"/api/jobs/(\w+)/events", _events),
     ("POST", rf"/api/jobs/(\w+)/cancel", _cancel),
-    ("GET", r"/api/themes", _themes),
-    ("GET", rf"/api/themes/{_ID}/(?:theme\.css|preview\.png|fonts/[^/]+)", _themes),
+    ("GET", r"(/api/themes)", _themes),
+    ("GET", rf"(/api/themes/{_ID}/(?:theme\.css|preview\.png|fonts/[^/]+))", _themes),
 ]
 _ANSWERS = [(m, re.compile(rx), fn) for m, rx, fn in ANSWERS]
 

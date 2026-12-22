@@ -638,6 +638,18 @@ class Link:
             day, by = self._day
             return day == today and (by.get(g, 0) + more >= GUEST_DAY or sum(by.values()) + more >= GUESTS_DAY)
 
+    def left(self, g: str) -> int:
+        """What is left of a guest's share of the relay's day, theirs or all guests', the smaller; never below
+        nothing. Sent with the vouch for a page of theirs, less that page's own cost ({"t":"auth","s":N,"left":M}):
+        how many messages the relay may pass on from the page before it ends it as if this PC had dropped it, so
+        the share is kept where the messages are taken as well as here. The owner's vouch carries no such field:
+        no limit."""
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        with self._day_lock:
+            day, by = self._day
+            mine, everyone = (by.get(g, 0), sum(by.values())) if day == today else (0, 0)
+        return max(0, min(GUEST_DAY - mine, GUESTS_DAY - everyone))
+
     def _charge(self, g: str | None, n: int = 1):
         """Count what the relay takes from this PC's day because of a guest: one for each relay message sent for
         their page (_sender), one for each that arrives from it (_relay_data: a page can send without end frames
@@ -791,7 +803,7 @@ class Link:
             if len(guests) >= GUESTS_SESSIONS or len(opened) >= SESSIONS:
                 return FULL
         session.vouched = True
-        self._note({"t": "auth", "s": session.n})
+        self._note({"t": "auth", "s": session.n} if g is None else {"t": "auth", "s": session.n, "left": max(0, self.left(g) - LET_IN)})
         self._charge(g, LET_IN)
         return ""
 

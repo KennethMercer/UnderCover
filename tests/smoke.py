@@ -22226,6 +22226,8 @@ def u_guest_gate():
                              "plan_steps": [{"id": "s1", "part": 0, "label": "Separating", "state": "now", "est_s": 4, "took_s": None, "sub": "C:\\Users\\someone\\song.flac"},
                                             {"id": "s2", "label": "Reading C:\\Users\\someone\\x", "state": "next"}, "odd"]})
         assert d["message"] == guest_api.TRYING and d["step"] == "Mixing" and d["unit"] == "phrases", d
+        assert guest_api._said({"state": "running", "step": 3, "unit": 2.5, "message": ["not", "a sentence"]}) == {"state": "running", "step": 3, "unit": 2.5, "message": guest_api.WORKING}
+        assert guest_api._said({"state": "running", "step": {"a": "C:\\x"}, "unit": ["D:\\x"]}) == {"state": "running"}
         assert d["plan_steps"] == [{"id": "s1", "state": "now", "label": "Separating", "est_s": 4, "took_s": None}, {"id": "s2", "state": "next", "label": guest_api.WORKING}], d["plan_steps"]
         assert guest_api._said({"state": "running", "message": "The GPU ran out of memory; freed some and trying again"})["message"] == guest_api.TRYING
         for src in (inspect.getsource(jobs),):
@@ -22311,7 +22313,23 @@ def u_remote_shares():
         d1 = come(DANA)[0]
         r3, why = come(ROBIN)
         assert why == "" and r1.state == "closed" and told(r1) == [L.ELSEWHERE] and is_open() == [r2.n, d1.n, r3.n], (why, is_open())
-        assert [x for x in notes() if x["s"] in (r1.n, r3.n)][-2:] == [{"t": "drop", "s": r1.n}, {"t": "auth", "s": r3.n}], notes()
+        assert [x for x in notes() if x["s"] in (r1.n, r3.n)][-2:] == [{"t": "drop", "s": r1.n}, {"t": "auth", "s": r3.n, "left": L.GUEST_DAY - 3 * L.LET_IN - 1}], notes()
+        # what the vouch tells the relay a guest's page may still send: what is left of their share, or of all guests' when that is
+        # less, after this page's own cost; the owner's vouch has no such word (no limit); never below nothing
+        o1 = come(OWNER)[0]
+        assert [x for x in notes() if x["s"] == o1.n] == [{"t": "auth", "s": o1.n}] and [x for x in notes() if x["s"] == d1.n] == [{"t": "auth", "s": d1.n, "left": L.GUEST_DAY - L.LET_IN}], notes()
+        today_ = time.strftime("%Y-%m-%d", time.gmtime())
+        link._day = (today_, {ROBIN: 100, DANA: 900, "someone else": L.GUESTS_DAY - 1050})
+        assert link.left(ROBIN) == 50 and link.left(DANA) == 50 and link.left(SAM) == 50 and link.left(LEE) == 50
+        s1 = come(SAM)[0]
+        assert [x for x in notes() if x["s"] == s1.n] == [{"t": "auth", "s": s1.n, "left": 50 - L.LET_IN}], notes()
+        link._day = (today_, {ROBIN: L.GUEST_DAY + 500})
+        assert link.left(ROBIN) == 0 and link.left(DANA) == L.GUEST_DAY
+        link._day = ("2000-01-01", {ROBIN: L.GUEST_DAY + 500})
+        assert link.left(ROBIN) == L.GUEST_DAY
+        for s_ in (o1, s1):
+            s_.close(tell=False)
+        link._day = ("", {})
         # guests together: six. A seventh page of a guest's is told the PC is full, with two places still free for the owner
         d2, s1, s2 = come(DANA)[0], come(SAM)[0], come(SAM)[0]
         assert len(is_open()) == 6
