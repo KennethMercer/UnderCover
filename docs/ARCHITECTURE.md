@@ -359,6 +359,17 @@ theirs is in the trash, which is why moving a thing there frees nothing. `guest_
 the bound and deletes nothing. A guest's jobs are counted per person (`jobs._phone_cap`), not per device. A refusal
 is `guest.OverBound` with a plain sentence. The gate asks these; nothing does yet.
 
+The gate for a guest (`app/server.RemoteHandler._gate_guest`, sharing, switched off). A person who is not the
+owner is let in only with sharing on and a mark of their own (`core/remote.comes_in`), asked where the session is
+let in (`Session._open`, before the relay is asked to vouch) and again at the gate. A route is a guest's when
+`ROUTES`' sixth column gives it to every guest or to a group they have. A guest's request is answered under a
+phone's rules, never as the PC's own, and only from the guest's own table (`app/guest_api.ANSWERS`, reached through
+the first line after the gate in `do_GET`, `do_POST` and `do_DELETE`): nothing in the owner's routes is reached for
+a guest, and a guest's route with no line there answers "not yet". Built so far: the page and its files, status,
+their jobs, a job's live progress, Cancel, and the themes that come with UnderCover (never the owner's own; a
+guest's read tidies nothing in the owner's themes folder). A check lists the routes still to build; the list must be
+empty before sharing is switched on.
+
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and
 the owner is let in while a guest holds a place (the guest's page open longest ends, told only that the PC is full)
@@ -367,7 +378,11 @@ count per guest (`Link._charge`) holds all of it: a message sent for their page 
 arrives from it whatever is in it (`_relay_data`), `LET_IN` for each page let in (held equal to the relay's
 `CLIENT_COST` by a check) and one for the note that drops it; by the relay's day (UTC), in memory. A page ended
 here is still the guest's to pay for until the relay has the note: its number is remembered (`Link._ended`) and
-what arrives for it is counted and never fed. At 1,000 for a
+what arrives for it is counted and never fed. A guest's vouch tells the relay how many messages it may pass on from the page
+(`{"t":"auth","s":N,"left":M}`): a slice (`SLICE`), never more than is left of their share or of all guests'
+(`Link.left`), for the relay to end the page there itself. As the page uses it the PC tells the relay a new total
+(`{"t":"left","s":N,"left":M}`, `Link._more`: M counted from when the page was let in, a slice beyond what has
+arrived). The owner's vouch has no such field: no limit. At 1,000 for a
 guest or 4,000 for all guests their open pages end then, and nothing more is answered, watched or let in for a
 guest until the day turns (`Link.spent`); the sentence says how long that is. The queue: a guest's bytes
 waiting for the connection have their own share (1 MiB, all guests 2 MiB), and the owner's body waits only for the

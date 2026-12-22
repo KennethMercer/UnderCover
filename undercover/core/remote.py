@@ -132,6 +132,7 @@ def offered() -> bool:
 SHARING = False   # Inviting people. Off until every part of it is built and reviewed: no invite is made and none is
 #                   taken while it is off, on a test copy too (the checks switch it on for themselves).
 NO_SHARING_WHY = "Inviting people isn't part of this release yet."
+NOT_SHARED = "This PC isn't shared with this account."
 
 
 def pc_name() -> str:
@@ -595,6 +596,16 @@ def _device(st: dict, dev_id: str) -> tuple[dict, dict] | None:
             if d["id"] == dev_id:
                 return p, d
     return None
+
+
+def comes_in(who: dict) -> bool:
+    """Whether a device's person is let in at all (who: still_valid's answer): the owner, or, with sharing on, an
+    invited person with a mark of their own. Asked where a session is let in and again at the gate, never route by
+    route: work run for a person with no mark would carry none, be the owner's, and roll the owner's tray."""
+    if who.get("owner") is True:
+        return True
+    pid = who.get("pid")
+    return bool(SHARING) and isinstance(pid, str) and _PID.fullmatch(pid) is not None
 
 
 def grant(person: dict, st: dict | None = None) -> dict:
