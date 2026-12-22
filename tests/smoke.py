@@ -2292,8 +2292,7 @@ def u_decode_bound():
     # every other decode of a file it was given is bounded too: the waveform, the loudness, a dropped recording
     for fn in (remix.lufs, P.add_file):
         assert '"-t", str(MAX_AUDIO_S)' in inspect.getsource(fn), fn.__name__
-    src = inspect.getsource(songs._peaks)   # (its bound is MAX_AUDIO_S unless a caller asks for less: a guest's song)
-    assert '"-t", str(upto + 1)' in src and "upto: float = MAX_AUDIO_S" in src and files.MAX_AUDIO_S == 3 * 3600
+    assert '"-t", str(MAX_AUDIO_S + 1)' in inspect.getsource(songs._peaks) and files.MAX_AUDIO_S == 3 * 3600
     # a dropped or uploaded song whose header lies is judged by what's decoded (the bound made 30 s for the test), and
     # a file already taken before is never removed by a refusal
     import hashlib
@@ -22629,16 +22628,18 @@ def _guest_reads():
 
 @check("sharing, the gate for a guest, what they make, its first part (app/guest_api._bring, _asked, _Kept; core/guest.audio_kind): a song a guest "
        "brings is held to its name's ending, its size, their songs and bytes this hour and their room before its body is read, then to an audio "
-       "container's first bytes and a guest's length before the library sees it, and nothing that fails is left behind; an estimate, a cover, a cover "
+       "container's first bytes, then read once by a reader from a fixed list and written again as this PC's own FLAC of a guest's length (the song "
+       "is that file, never the bytes sent), and nothing that fails is left behind; an estimate, a cover, a cover "
        "made again and a song prepared are made only from a song they hold and a cover of theirs, as their own job, their room asked last and the person's "
        "cap kept; the owner's route answers into a stand-in, so a guest gets a list of keys, a refusal only when it names nothing of the PC's, and one "
        "fixed sentence for a fault; a guest's cover stops only their own preparations; a preview is not a guest's yet")
 def u_guest_make():
-    with isolated_data():
+    with isolated_data(), _audio_reads():
         return _guest_make()
 
 
 def _guest_make():
+    import hashlib
     import io
     import queue
     import numpy as np
@@ -22657,7 +22658,20 @@ def _guest_make():
     robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
     sam = {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
     real = (remote.SHARING, remote.current_marks, remote.touch, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None), jobs.JOBS, server.JOBS,
-            F.JOBS, F.GPU_QUEUE, voices.get_voice, pipeline.estimate, doctor.log, guest_api.disk, songs.seconds_upto, songs.register_song, F._options)
+            F.JOBS, F.GPU_QUEUE, voices.get_voice, pipeline.estimate, doctor.log, guest_api.disk, songs.remade, songs.register_song, F._options)
+    has_ff = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+    def by_soundfile(src, dst, seconds):   # stands in for ffmpeg's one read where there's none (GitHub's runner)
+        try:
+            data, sr = sf.read(str(src), dtype="float32")
+        except Exception:   # noqa: BLE001
+            raise ValueError("not a song")
+        data = data[: int(seconds * sr)]
+        if not len(data):
+            raise ValueError("nothing in it decodes")
+        sf.write(str(dst), data, sr, format="FLAC", subtype="PCM_24")   # (its own writing of it: never the bytes that came)
+        return len(data) / sr
+    read_once = real[13] if has_ff else by_soundfile
     real_bounds, real_spent, real_made = dict(guest.BOUNDS), dict(guest._SPENT), dict(jobs._MADE)
     remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
     J, Q, logged, asked_room, room, decoded = jobs._Jobs(), queue.Queue(), [], [], [0], []
@@ -22672,7 +22686,7 @@ def _guest_make():
     pipeline.estimate = lambda song, opts: {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "stems_cached": True, "song_seconds": 1.0,
                                             "backing_quiet": None, "where": "C:\\Users\\someone\\cache"}
     guest_api.disk = lambda mark: (asked_room.append(mark), room[0])[1]
-    songs.seconds_upto = lambda p_, upto: (decoded.append("length"), real[13](p_, upto))[1]
+    songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
     songs.register_song = lambda *a, **kw: (decoded.append("library"), real[14](*a, **kw))[1]
     guest._SPENT.clear()
     jobs._MADE.clear()
@@ -22710,13 +22724,13 @@ def _guest_make():
         assert got.status == 200 and set(r_song) <= set(songs.SONG_KEYS) and (r_song["name"], r_song["title"]) == ("My song.flac", "My song"), r_song
         rid = r_song["id"]
         assert [m["id"] for m in songs.held(ROBIN)] == [rid] and songs.held(DANA) == [] and here() == sorted([f"{rid}.flac", f"{rid}.json"]), here()
-        assert (spent(ROBIN, "uploads"), spent(ROBIN, "upload_bytes")) == (1, len(song)) and asked_room == [ROBIN] and decoded == ["length", "library"]
+        assert (spent(ROBIN, "uploads"), spent(ROBIN, "upload_bytes")) == (1, len(song)) and asked_room == [ROBIN] and decoded == ["remade", "library"]
         # the order of a guest's upload, as written: the cheap refusals, the hour's count, their room, and only then the body; its
         # first bytes before any decoder, its length before the library
         import inspect
         src = inspect.getsource(guest_api._bring)
         order = [src.index(x) for x in ("not in AUDIO_EXT", "if not n:", "max_upload_mb", "guest.spend(", "check_room(mark)", "storage.start_writing()",
-                                        "_take_body(", "guest.audio_kind(", "songs.seconds_upto(", "songs.register_song(")]
+                                        "_take_body(", "guest.audio_kind(", "songs.remade(", 'guest.check("song_s"', "songs.register_song(")]
         assert order == sorted(order), order
         # refused before the body is read, cheapest first: nothing counted, their room not asked, no decoder
         was, files = (spent(ROBIN, "uploads"), len(asked_room), len(decoded)), here()
@@ -22767,17 +22781,67 @@ def _guest_make():
                            (b"\xff\xf3\x90\x00", "mpeg"), (b"\xff\xfd\x90\x00", "mpeg"), (b"\xff\xf1\x50\x80", "mpeg"), (b"\xff\xf9\x50\x80", "mpeg"),
                            (b"\xff\xfe#\x00E\x00X\x00T\x00", None), (b"\xff\xff\x90\x00", None), (b"\xff\xe1\x90\x00", None), (b"\xff", None)):
             assert guest.audio_kind(io.BytesIO(head)) == kind, (head, kind)   # (a UTF-16 text's first two bytes are no MPEG audio here)
-        # an audio container's first bytes with nothing that decodes behind them: read once for its length, refused by the library, nothing left
+        # an audio container's first bytes with nothing that decodes behind them: refused by the one read, the library never sees it, nothing left
         ask = bring(robin, b"fLaC" + b"\x00" * 200, "empty.flac")
-        assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == ["length", "library"] and here() == files, (ask.status, decoded, here())
-        # longer than a guest's song may be: known from the decoding, before the library sees it
+        assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == ["remade"] and here() == files, (ask.status, decoded, here())
+        # longer than a guest's song may be: known from the one read (which stops a second past it), before the library sees it
         decoded.clear()
         guest.BOUNDS["song_s"] = 0.5
         ask = bring(robin, tone(0.06), "long.flac")
-        assert ask.status == 429 and err(ask) == str(guest._over("song_s")) and decoded == ["length"] and here() == files, (ask.status, decoded)
+        assert ask.status == 429 and err(ask) == str(guest._over("song_s")) and decoded == ["remade"] and here() == files, (ask.status, decoded)
         guest.BOUNDS.update(real_bounds)
         ask = bring(robin, tone(0.06), "short.flac", said=len(tone(0.06)) + 10)   # (it ended early)
-        assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and decoded == ["length"] and here() == files
+        assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and decoded == ["remade"] and here() == files
+        # the song is what this PC made of the file, never the bytes sent: a FLAC whatever the name said, with none of the file's own tags
+        buf = io.BytesIO()
+        with sf.SoundFile(buf, "w", 44100, 1, format="FLAC") as f_:
+            f_.title = "OWNER-SECRET-TAG"
+            f_.write((0.1 * np.sin(np.arange(44100) * 0.11)).astype("float32"))
+        assert b"OWNER-SECRET-TAG" in buf.getvalue()
+        files = here()
+        ask = bring(robin, buf.getvalue(), "Really a flac.mp3")
+        kept = ask.json()
+        assert ask.status == 200 and (kept["name"], kept["file"]) == ("Really a flac.flac", kept["id"] + ".flac") and here() == sorted(files + [kept["file"], kept["id"] + ".json"]), kept
+        stored = (up / kept["file"]).read_bytes()
+        assert stored[:4] == b"fLaC" and stored != buf.getvalue() and b"OWNER-SECRET-TAG" not in stored and kept["id"] == hashlib.sha256(stored).hexdigest()[:16]
+        assert not [f for f in here() if f.startswith("upload_")], here()
+        files = here()
+        # a file that is one thing by its first bytes and a list of other files to a decoder: refused at the first bytes, and by the one read itself
+        other = path("cache_dir") / "owners.m4a"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        lst = ('<!--ftypjp2 --><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1S" '
+               'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet mimeType="audio/mp4"><Representation id="1" bandwidth="64000" '
+               f'codecs="mp4a.40.2"><BaseURL>{other.as_posix()}</BaseURL><SegmentBase/></Representation></AdaptationSet></Period></MPD>').encode()
+        assert guest.audio_kind(io.BytesIO(lst)) is None and guest.audio_kind(io.BytesIO(b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 8)) == "mp4"
+        decoded.clear()
+        ask = bring(robin, lst, "list.m4a")
+        assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == [] and here() == files, (ask.status, decoded)
+        src = inspect.getsource(real[13])
+        assert src.index('"-format_whitelist", STRANGER_FORMATS') < src.index('"-i", str(src)') and "timeout=REMAKE_S" in src and '"-map_metadata", "-1"' in src
+        assert songs.STRANGER_FORMATS == "mp3,aac,wav,flac,ogg,mov,aiff,matroska,asf"   # (plain audio containers: no list, no manifest, no description of a stream)
+        live = "no ffmpeg here: the list read from the source"
+        if has_ff:
+            import subprocess
+            from undercover.core import manifest
+            ff, work = manifest.ffmpeg(), path("cache_dir")
+            (work / "t.flac").write_bytes(tone(0.05))
+            subprocess.run([ff, "-v", "error", "-y", "-i", str(work / "t.flac"), "-c:a", "aac", str(other)], capture_output=True)
+            (work / "list.m4a").write_bytes(lst)
+            plain = subprocess.run([ff, "-v", "error", "-y", "-i", str(work / "list.m4a"), "-f", "null", "-"], capture_output=True).returncode == 0
+            for name in ("list.m4a",):   # handed straight to the one read, past the first-bytes rule: refused there too, nothing written
+                try:
+                    real[13](work / name, work / "out.flac", 10)
+                    raise AssertionError("the one read took a list of other files")
+                except ValueError:
+                    assert not (work / "out.flac").exists()
+            live = "this ffmpeg reads the list file as a list" if plain else "this ffmpeg doesn't read the list file at all"
+            # six channels at 96 kHz come out as stereo at an ordinary rate
+            buf = io.BytesIO()
+            sf.write(buf, (0.05 * np.sin(np.arange(96000)[:, None] * 0.01 * np.arange(1, 7))).astype("float32"), 96000, format="WAV", subtype="PCM_24")
+            ask = bring(robin, buf.getvalue(), "wide.wav")
+            wide = sf.info(str(up / ask.json()["file"]))
+            assert ask.status == 200 and wide.channels == 2 and wide.samplerate == 48000, (wide.channels, wide.samplerate)
+            files = here()
         from undercover.core import remotelink
         ask, n_log = _RemoteAsk(robin, "POST", "/api/upload", song, {"X-Filename": "stalled.flac"}), len(logged)
 
@@ -22794,14 +22858,20 @@ def _guest_make():
         own_song = real[14](path("cache_dir") / "o.flac", "The owner's name for it.flac")
         d_song = bring(dana, tone(0.07), "Dana's.flac").json()
         assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER}
-        ask = bring(robin, o_bytes, "Mine.flac")
-        assert ask.status == 200 and ask.json()["name"] == "Mine.flac" and b"owner" not in bytes(ask.out) and ask.json()["id"] == own_song["id"]
-        assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER, ROBIN} and songs.song_meta(own_song["id"])["name"] == "The owner's name for it.flac"
+        ask = bring(robin, o_bytes, "Mine.flac")   # the same bytes as the owner's: a guest's song is what the PC made of them, so it is another song
+        mine = ask.json()
+        assert ask.status == 200 and mine["name"] == "Mine.flac" and b"owner" not in bytes(ask.out) and mine["id"] != own_song["id"]
+        assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER} and songs.song_meta(own_song["id"])["name"] == "The owner's name for it.flac"
+        hers = bring(dana, o_bytes, "Hers.flac").json()   # two guests who bring the same file hold one song, each under their own name
+        assert hers["id"] == mine["id"] and hers["name"] == "Hers.flac" and songs.holders(songs.song_meta(mine["id"])) == {ROBIN, DANA}
+        made_by(ROBIN, lambda: songs.hold(own_song["id"], "Mine.flac"))   # (a song held with the owner, as a video fetched before is)
+        assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER, ROBIN}
         # a name of theirs is text: one line, and never where the file goes
         files = here()
+        guest._SPENT.pop((ROBIN, "uploads"), None)   # (a new hour)
         ask = bring(robin, tone(0.09), "..\\..\\<b>x</b>\n.flac")
         named = ask.json()
-        assert ask.status == 200 and "\n" not in named["name"] and here() == sorted(files + [f"{named['id']}.flac", f"{named['id']}.json"]), (named["name"], here())
+        assert ask.status == 200 and "\n" not in named.get("name", "\n") and here() == sorted(files + [f"{named['id']}.flac", f"{named['id']}.json"]), (ask.status, named, here())
         # -- what a cover would take: from a song they hold, by a list of keys
         est = run(robin, "POST", "/api/estimate", {"song": rid, "voice": "zz"})
         assert est.status == 200 and est.json() == {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "song_seconds": 1.0, "backing_quiet": None}, est.json()
@@ -22935,7 +23005,7 @@ def _guest_make():
         assert [bool(j.cancel) for j in (mine, kept_one, owners, danas)] == [True, False, True, True]
     finally:
         (remote.SHARING, remote.current_marks, remote.touch, jobs.ORIGIN.h, jobs.RUNNING.job, jobs.JOBS, server.JOBS, F.JOBS, F.GPU_QUEUE, voices.get_voice,
-         pipeline.estimate, doctor.log, guest_api.disk, songs.seconds_upto, songs.register_song, F._options) = real
+         pipeline.estimate, doctor.log, guest_api.disk, songs.remade, songs.register_song, F._options) = real
         guest.BOUNDS.clear()
         guest.BOUNDS.update(real_bounds)
         guest._SPENT.clear()
@@ -22945,7 +23015,7 @@ def _guest_make():
         storage.MOVING.clear()
         voices.listed_voices = real_listed
     assert remote.SHARING is False and jobs.JOBS is real[5]
-    return "a guest's song is checked before it is read and before it is decoded; their covers, previews and preparations are their own jobs, from their own songs"
+    return f"a guest's song is checked before it is read, read once and kept as this PC's own FLAC ({live}); their covers and preparations are their own jobs, from their own songs"
 
 
 @check("sharing, a guest's share of the connection (core/remotelink.py vouch, spent, _full, room): a guest has two places and their oldest page ends for a "

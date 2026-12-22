@@ -382,8 +382,11 @@ right before a job is made (`before`), and answering into a stand-in (`_Kept`), 
 sentence for a fault and a line in the Doctor's log that carries nothing the guest typed. A song a guest brings
 (`_bring`) is refused in this order: its name's ending, its size, their songs and bytes this hour, their room, all
 before the body is read; then its first bytes must be an audio container's (`core/guest.audio_kind`, which steps
-over an mp3's tag and holds what follows to the same rule) before any decoder opens it, and its length as decoded
-a guest's song's before the library sees it. Every voice a cover names (the lead, a backing voice, a second
+over an mp3's tag and holds what follows to the same rule): the first, cheap no. Then it is read once
+(`frontman/songs.remade`): by ffmpeg with the readers it may use named (plain audio containers, none that opens
+another file), from the file only, with a time limit, and written again as a FLAC of this PC's making, in mono or
+stereo, at most a guest's song long, without its tags. That FLAC is the song and names it; nothing after the door
+reads the bytes a guest sent. Every voice a cover names (the lead, a backing voice, a second
 singer; for a cover made again, its own) is found by `guest_api.voice` first. A guest's cover stops only their own
 song preparations. A check lists the routes still to build; the list must be empty before sharing is switched on.
 
