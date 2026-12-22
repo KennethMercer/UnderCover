@@ -30,7 +30,7 @@ const shOctOf = p => p[3] ?? SH.doc.octaves[p[2]] ?? 0;
 function shapeOpen(id) {
   const item = HIST.find(h => h.id === id);
   if (!item) return;
-  Object.assign(SH, { id, item, doc: null, state: "loading", pick: null, probes: null, busy: null, live: null, said: null, error: null, retry: false, confirm: false, keptAs: null, focus: 0, heard: 0 });
+  Object.assign(SH, { id, item, doc: null, state: "loading", pick: null, probes: null, busy: null, live: null, said: null, error: null, retry: false, confirm: false, keptAs: null, focus: 0, heard: 0, drag: null, showBack: false });
   $("#shape").hidden = false;
   shDraw();
   $("#shape").scrollIntoView({ block: "start", behavior: "smooth" });
@@ -132,7 +132,7 @@ function shLanding(part) {
 async function shSend(c) {
   try {
     const r = await api(`/api/history/${SH.id}/edits`, { json: shBody(c) });
-    SH.busy = "Singing it again…"; SH.live = null; SH.said = r.fit?.said ? { k: "warn", s: r.fit.said } : null; SH.keptAs = null; SH.probes = null;
+    SH.busy = "Singing the change…"; SH.live = null; SH.said = r.fit?.said ? { k: "warn", s: r.fit.said } : null; SH.keptAs = null; SH.probes = null;
     shDraw();
     shFollow(r.job, () => { shLoad(false); loadHistory(); });
   } catch (e) { SH.said = { k: "no", s: e.message }; shDraw(); }
@@ -188,12 +188,130 @@ function shLand(i) {
 }
 const shChip = (who, id) => `<span class="vchip ${who.toLowerCase()}"><span class="av">${vinitial(id)}</span>${vname(id)}</span>`;
 
+// ---------------------------------------------------------------- the bands (Deep Cover, a duet): who sings what, over the song
+// The lead's plan as bands over its take's waveform (edits.peaks_of); the backing's row only where it doesn't just follow the lead.
+// A band picks its words (the bar under the words is its menu); an edge between two singers drags, or moves with the arrow keys, to
+// a place the edit list's snap() would land on, and becomes an edit by times. The words stay the place for fine cuts.
+// (The words: ExteriorDesign, the maintainers' notes, duet-bands.)
+const SH_SNAP_S = 2.0;   // edits.MAX_SNAP_S
+const SH_NO_LAND = "No pause near there to cut on, so it stays where it was.";
+const shPct = t => (100 * t / SH.doc.duration).toFixed(3) + "%";   // (a number: a left or a width)
+// edits.snap() on the page, so an edge is shown where the edit will land: the nearest point inside a lead pause long enough to cross
+// in (a pause first, whatever is nearer), else the nearest dip; null with neither within SH_SNAP_S
+const shPauses = () => SH.doc.points.lead.filter(([a, b]) => b - a >= SH_FADE_S);
+function shSnap(t) {
+  const half = SH_FADE_S / 2, near = (list, f) => list.map(f).filter(x => Math.abs(x - t) <= SH_SNAP_S).reduce((m, x) => m == null || Math.abs(x - t) < Math.abs(m - t) ? x : m, null);
+  return near(shPauses(), ([a, b]) => Math.min(Math.max(t, a + half), b - half)) ?? near(SH.doc.points.dips, x => x);
+}
+// the places the arrow keys walk to and the rail marks: each pause's middle, and a dip only where no pause is in reach (snap() would
+// take the pause instead)
+function shSnaps() {
+  const d = SH.doc, mids = shPauses().map(([a, b]) => (a + b) / 2);
+  const dips = d.points.dips.filter(x => !shPauses().some(([a, b]) => Math.abs(Math.min(Math.max(x, a), b) - x) <= SH_SNAP_S));
+  return [...mids, ...dips].filter(t => t > 0.05 && t < d.duration - 0.05).sort((a, b) => a - b);
+}
+// a part's bands: runs of one singer (an octave or an edit inside one doesn't split it)
+function shRuns(part) {
+  const out = [];
+  for (const p of SH.doc.compiled[part]) {
+    if (out.length && out.at(-1).who === p[2]) out.at(-1).t1 = p[1];
+    else out.push({ t0: p[0], t1: p[1], who: p[2] });
+  }
+  return out;
+}
+const shFollows = () => { const d = SH.doc; return !d.backing || d.compiled.backing.every(p => shPartAt("lead", (p[0] + p[1]) / 2)[2] === p[2]); };
+const shWhoSays = who => who === "original" ? "The original backing" : shName(who);
+function shBandRow(part) {
+  return shRuns(part).map((r, i) => `<button class="sh-band ${r.who === "original" ? "o" : r.who === "B" ? "b" : "a"}" type="button" data-band="${part}:${i}" style="left:${shPct(r.t0)};width:${shPct(r.t1 - r.t0)}"
+    aria-label="${esc(shWhoSays(r.who))}, ${shClock(r.t0)} to ${shClock(r.t1)}: pick its words"></button>`).join("");
+}
+function shBands() {
+  const d = SH.doc, bandsN = d.peaks?.length || 0;
+  // (the path is numbers only: the peaks are 0-99 from the server, drawn above and below the middle line)
+  const bandsPath = bandsN ? "M0 50 " + d.peaks.map((v, i) => "L" + i + " " + (50 - v / 2)).join(" ") + " " + d.peaks.map((v, i) => "L" + i + " " + (50 + v / 2)).reverse().join(" ") + " Z" : "";
+  const bandsWave = bandsN ? `<svg class="sh-wave" viewBox="0 0 ${bandsN} 100" preserveAspectRatio="none" aria-hidden="true"><path d="${bandsPath}"/></svg>` : "";
+  const bandsQuiet = d.points.lead.filter(([a, b]) => b - a >= 1).map(([a, b]) => `<i class="sh-quiet" style="left:${shPct(a)};width:${shPct(b - a)}"></i>`).join("");
+  const runs = shRuns("lead");
+  const bandsEdges = runs.slice(1).map((r, bandsK) => {
+    const k = bandsK, t = SH.drag?.k === k ? SH.drag.t : r.t0;
+    return `<button class="sh-edge${SH.drag?.k === k ? " moving" : ""}" type="button" data-edge="${bandsK}" style="left:${shPct(t)}"${SH.busy ? " disabled" : ""}
+      aria-label="Where ${esc(shName(runs[k].who))} hands over to ${esc(shName(r.who))}, at ${shClock(t)}. Drag it, or use the arrow keys to move it to the next pause, then Enter."></button>`;
+  }).join("");
+  const bandsPick = SH.pick ? `<i class="sh-pickbox" style="left:${shPct(d.words[SH.pick[0]][1])};width:${shPct(d.words[SH.pick[1]][2] - d.words[SH.pick[0]][1])}"></i>` : "";
+  const bandsTicks = shSnaps().map(t => `<i style="left:${shPct(t)}"></i>`).join("");
+  const showBack = d.backing && (SH.showBack || !shFollows());
+  let h = `<div class="sh-bandsbox" data-deep><div class="sh-bands" role="group" aria-label="Who sings what, over the song">${bandsWave}${shBandRow("lead")}${bandsQuiet}${bandsPick}${bandsEdges}</div>
+    <div class="sh-rail" aria-hidden="true">${bandsTicks}</div>`;
+  if (showBack) h += `<div class="sh-bands back" role="group" aria-label="Who sings the backing">${shBandRow("backing")}</div>`;
+  else if (d.backing) h += `<p class="meta">Backing follows the lead · <button class="linkbtn" type="button" data-sh="showback">Show</button></p>`;
+  h += `<p class="meta sh-hint">Tap a band: who sings it. · Drag an edge: it snaps to a pause. · Grey: no singing.</p>`;
+  if (SH.busy && !SH.pick) h += `<div class="busy"><i></i>${esc(SH.live || SH.busy)}</div>`;
+  else if (SH.said && !SH.pick) h += `<p class="land-say ${SH.said.k}">${esc(SH.said.s)}</p>`;
+  return h + `<p class="meta">Each change sings just its stretch again. Undo puts it back.</p></div>`;
+}
+// a band: its words picked (the words scroll to them; the bar under them says who can take it)
+function shPickBand(part, bi) {
+  const r = shRuns(part)[bi], d = SH.doc;
+  const ws = d.words.map((w, k) => ({ k, mid: (w[1] + w[2]) / 2 })).filter(w => w.mid >= r.t0 && w.mid < r.t1).map(w => w.k);
+  if (!ws.length) { SH.pick = null; SH.probes = null; SH.said = { k: "no", s: "No words were heard there, so there's nothing to give to a singer." }; return shDraw(); }
+  const i = ws[0];
+  SH.pick = [i, ws.at(-1)]; SH.focus = i; SH.said = null;
+  shDraw();
+  $(`[data-w="${i}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (!SH.busy) shProbe();
+}
+// an edge let go at t: the stretch between where it was and where it lands goes to the singer it grew into
+async function shDropEdge(k, t) {
+  const runs = shRuns("lead"), was = runs[k + 1].t0, at = shSnap(t);
+  SH.drag = null;
+  if (at == null) { SH.said = { k: "no", s: SH_NO_LAND }; return shDraw(); }
+  if (Math.abs(at - was) < SH_FADE_S) return shDraw();
+  const body = at < was ? { op: "singer", part: "lead", who: runs[k + 1].who, t0: at, t1: was }
+                        : { op: "singer", part: "lead", who: runs[k].who, t0: was, t1: at };
+  SH.pick = null; SH.probes = null;
+  try {
+    const r = await api(`/api/history/${SH.id}/edits`, { json: body });
+    SH.busy = "Singing the change…"; SH.live = null; SH.said = r.fit?.said ? { k: "warn", s: r.fit.said } : null; SH.keptAs = null;
+    shDraw();
+    shFollow(r.job, () => { shLoad(false); loadHistory(); });
+  } catch (e) { SH.said = { k: "no", s: e.message }; shDraw(); }
+}
+function shWireBands(box) {
+  const bands = $(".sh-bands", box); if (!bands) return;
+  $$("[data-band]", box).forEach(b => b.onclick = () => { const [part, i] = b.dataset.band.split(":"); shPickBand(part, +i); });
+  const tAt = x => { const r = bands.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)) * SH.doc.duration; };
+  $$("[data-edge]", box).forEach(b => {
+    const k = +b.dataset.edge;
+    b.onpointerdown = e => {
+      if (SH.busy) return;
+      e.preventDefault(); b.setPointerCapture(e.pointerId); b.focus({ preventScroll: true });
+      const x0 = e.clientX;
+      let moved = false;   // (a press and a release with no drag only focuses the edge: nothing is sent)
+      b.onpointermove = ev => {
+        if (!moved && Math.abs(ev.clientX - x0) < 4) return;
+        moved = true; SH.drag = { k, t: tAt(ev.clientX) }; b.style.left = shPct(SH.drag.t); b.classList.add("moving");
+      };
+      b.onpointerup = ev => { b.onpointermove = b.onpointerup = null; if (moved) shDropEdge(k, tAt(ev.clientX)); };
+    };
+    b.onkeydown = e => {
+      const runs = shRuns("lead"), now = SH.drag?.k === k ? SH.drag.t : runs[k + 1].t0, all = shSnaps();
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const lo = runs[k].t0, hi = runs[k + 1].t1;   // (never past either singer's other change)
+        const to = e.key === "ArrowRight" ? all.find(x => x > now + 0.01 && x < hi) : [...all].reverse().find(x => x < now - 0.01 && x > lo);
+        if (to != null) { SH.drag = { k, t: to }; shDraw(); }
+      } else if ((e.key === "Enter" || e.key === " ") && SH.drag?.k === k) { e.preventDefault(); shDropEdge(k, SH.drag.t); }
+      else if (e.key === "Escape" && SH.drag) { e.preventDefault(); SH.drag = null; shDraw(); }
+    };
+  });
+}
+
 // what to say aloud: the page's one live region (#shape-say, beside the box) is told each new sentence once; the drawn status lines
 // are plain text, so a redraw (a probe, a job's message) doesn't announce them again (IA pass 13)
 function shSay(s) { const r = $("#shape-say"); if (r && r.textContent !== s) r.textContent = s; }
 // the control the keyboard is on: its kind (data-w, -sh, -pick-c, -hear), its value, and which of its twins it is (Keep is in the head
 // and under the changes), so the same control is found again after a redraw. Matched by value, never put into a selector
-const SH_KEYS = ["w", "sh", "pickC", "hear"];
+const SH_KEYS = ["w", "sh", "pickC", "hear", "edge", "band"];
 const shTwins = (box, k, v) => [...box.querySelectorAll("button, [data-w]")].filter(e => e.dataset[k] === v);
 function shFocusKey(box) {
   const a = document.activeElement, k = a && box.contains(a) && SH_KEYS.find(k => a.dataset[k] != null);
@@ -228,8 +346,7 @@ function shPaint(box) {
   const live = shLive(), pick = SH.pick;
   let h = `<div class="ed">${head}<p class="meta">Pick a stretch of the words and say what should change there. Each change is sung again, and you hear it here. Nothing touches the cover until you keep it.</p>`;
   if (!d.duet) h += `<p class="meta">One singer here, so the changes are octaves. For two singers, make the cover again with a second singer.</p>`;
-  if (d.duet) h += `<div data-deep><div class="strip" aria-hidden="true">${d.compiled.lead.map(p => `<i class="${p[2].toLowerCase()}" style="flex-grow:${p[1] - p[0]}"></i>`).join("")}</div>
-    <div class="sh-legend"><span><i class="sh-dot a"></i>${esc(shName("A"))}</span><span><i class="sh-dot b"></i>${esc(shName("B"))}</span></div></div>`;
+  if (d.duet) h += shBands() + `<div class="sh-legend" data-deep><span><i class="sh-dot a"></i>${esc(shName("A"))}</span><span><i class="sh-dot b"></i>${esc(shName("B"))}</span></div>`;
   if (!d.words.length) h += `<p class="meta">No words were heard in this cover, so there's nothing to pick here.</p>`;
   else {
     h += `<div class="lyr" role="group" aria-label="The words: pick the first and the last word of a stretch">`;
@@ -310,7 +427,9 @@ function shWire() {
     if (k === "keep-yes") return shKeep();
     if (k === "keep-no") { SH.confirm = false; shDraw(); return $('[data-sh="keep"]', box)?.focus(); }
     if (k === "unpick") { SH.pick = null; SH.probes = null; SH.said = null; SH.seq++; return shDraw(); }
+    if (k === "showback") { SH.showBack = true; shDraw(); return $('[data-band^="backing:"]', box)?.focus(); }
   });
+  shWireBands(box);
   $$("[data-hear]", box).forEach(b => b.onclick = () => { const [t0, t1] = b.dataset.hear.split(",").map(Number); shHear(t0, t1); });
   $$("[data-pick-c]", box).forEach(b => b.onclick = () => shSend(SH.probes[+b.dataset.pickC].c));
   box.onkeydown = e => { if (e.key === "Escape" && SH.confirm) { SH.confirm = false; shDraw(); $('[data-sh="keep"]', box)?.focus(); } };

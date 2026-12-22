@@ -112,6 +112,7 @@ function jfDeliver(ch, ev, real) {
   const prog = ev.frac ?? ev.fraction;
   ch.live = { ...(ch.live || {}), state: ev.state || "running", events: ch.events.length };
   for (const k of ["stage", "epoch", "epochs", "eta", "total_left", "stage_left", "index", "of", "elapsed"]) if (ev[k] != null) ch.live[k] = ev[k];
+  jfStepData(ch.live, ev);
   if (prog != null) ch.live.progress = prog;
   const msg = ev.message || ev.label || ev.note; if (msg) ch.live.message = msg;
   if (ev.final) { ch.done = true; ch.lastFinal = ev; ch.live.final = { state: ev.state, message: ev.message }; ch.live.state = ev.state; if (ch.es) { ch.es.close(); ch.es = null; } }
@@ -120,6 +121,24 @@ function jfDeliver(ch, ev, real) {
   ch.fns.forEach(fn => { try { fn(ev); } catch (e) { console.error(e); } });
   jfNotify();
   if (ch.done && !ch.fns.size) jfClose(ch);
+}
+// the job sheet's data (drill-in, 1.3): the steps and Deep Cover's facts come whole when they change, the log as lines
+// added or updated (by number), and the running step's own fields (sid, its count, what it's on) on every event
+const JF_STEP_FIELDS = ["step_frac", "step_left", "n", "n_of", "unit", "kept_min", "target_min", "doing"];
+function jfStepData(live, ev) {
+  if (ev.plan_steps) live.plan_steps = ev.plan_steps;
+  if (ev.engine) live.engine = ev.engine;
+  if (ev.log) {
+    const byI = new Map((live.log || []).map(x => [x.i, x]));
+    for (const x of ev.log) byI.set(x.i, x);
+    live.log = [...byI.values()].sort((a, b) => a.i - b.i).slice(-50);
+  }
+  if (ev.sid !== undefined) {   // (a summary without a running step says null: none now)
+    if (ev.sid !== live.sid) for (const k of JF_STEP_FIELDS) delete live[k];   // another step: its own fields only
+    if (ev.sid == null) delete live.sid; else live.sid = ev.sid;
+  }
+  for (const k of JF_STEP_FIELDS) if (ev[k] != null) live[k] = ev[k];
+  if (ev.final) { delete live.sid; for (const k of JF_STEP_FIELDS) delete live[k]; }
 }
 function jfClose(ch) { if (ch.es) ch.es.close(); delete JF.ch[ch.id]; }
 // a stream that's quiet while the job runs: hand on the snapshot, and try the stream again
@@ -143,7 +162,8 @@ function jfCheckQuiet(ch) {
 }
 const jfSynth = s => ({ synthetic: true, stage: s.stage, frac: s.progress, fraction: s.progress, message: s.message, state: s.state,
                         epoch: s.epoch, epochs: s.epochs, eta: s.eta, total_left: s.total_left, stage_left: s.stage_left,
-                        index: s.index, of: s.of, elapsed: s.elapsed });
+                        index: s.index, of: s.of, elapsed: s.elapsed, plan_steps: s.plan_steps, engine: s.engine,
+                        log: s.log, sid: s.sid ?? null, ...Object.fromEntries(JF_STEP_FIELDS.map(k => [k, s[k]])) });
 // every second while the tab is shown and some watched job's stream is quiet; every 5 s otherwise
 function jfPoller() {
   if (JF.polling) return;
