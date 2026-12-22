@@ -17022,6 +17022,66 @@ def _static_over_http(server, page, body):
         srv.server_close()
 
 
+@check("hardening: a page file's or a library file's path is checked as text before anything touches the disk: one that "
+       "names another computer (\\\\host\\share, doubled slashes, backslashes, either spelling), a drive, a pipe, a device, "
+       "'.' or '..' is a 404 and never reaches realpath; ordinary names (spaces, brackets, accents) still play")
+def u_paths_before_disk():
+    import http.client
+    import ntpath
+    import threading
+    from urllib.parse import quote as q
+    from undercover.app import server
+    asked = []
+    real = os.path.realpath
+
+    def watched(pth, *a, **k):   # writes the path down; one that names another computer is never opened
+        asked.append(os.fspath(pth))
+        s = os.fspath(pth)
+        if s.startswith(("\\\\", "//")) or "ci-nowhere" in s:
+            raise OSError("not opened here: " + s)
+        return real(pth, *a, **k)
+    with isolated_data() as t:
+        out = t / "app" / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        song = "My Song (live) \u00e9 #1.mp3"
+        (out / song).write_bytes(b"ID3" + b"\0" * 64)
+        srv = server.ExclusiveServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        os.path.realpath = ntpath.realpath = watched
+        try:
+            def get(pth):
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                try:
+                    conn.request("GET", pth)
+                    r = conn.getresponse()
+                    return r.status, r.read()
+                finally:
+                    conn.close()
+            bad = ["/static///ci-nowhere.invalid/share/app.js", "/static/\\\\ci-nowhere.invalid\\share\\app.js",
+                   "/static/%5C%5Cci-nowhere.invalid%5Cshare%5Capp.js", "/static/C:/Windows/win.ini", "/static/../config.toml",
+                   "/static/./app.js", "/static/fonts//x.woff2", "/static/CON", "/static/app.js.", "/static/\\\\.\\pipe\\x",
+                   "/files/output///ci-nowhere.invalid/share/song.mp3", "/files/output/%5C%5Cci-nowhere.invalid%5Cshare%5Csong.mp3",
+                   "/files/output/%2F%2Fci-nowhere.invalid%2Fshare%2Fsong.mp3", "/files/output/C:%5Cx.mp3",
+                   "/files/output/..%2F..%2Fconfig.toml", "/files/output/%5C%5C.%5Cpipe%5Cx", "/files/output/nul.mp3",
+                   "/files/output/a%00b.mp3", "/files/output/song.mp3%20"]
+            for b in bad:
+                st, _ = get(b)
+                assert st == 404, (b, st)
+            reached = [a for a in asked if a.startswith(("\\\\", "//")) or "ci-nowhere" in a or "pipe" in a]
+            assert not reached, f"these reached realpath: {reached}"
+            st, body = get("/static/app.js")
+            assert st == 200 and body == (server.WEB / "app.js").read_bytes(), st
+            st, body = get("/files/output/" + q(song))
+            assert st == 200 and body.startswith(b"ID3"), st
+            assert server._inside(server.WEB, "fonts/a-b_c.woff2", strict=True) is not None
+            assert server._inside(server.WEB, "a b.js", strict=True) is None and server._inside(out, "a b.js") is not None
+        finally:
+            os.path.realpath = ntpath.realpath = real
+            srv.shutdown()
+            srv.server_close()
+    return f"{len(bad)} paths refused before the disk; a page file and a song with spaces, brackets and an accent still served"
+
+
 class _CountingModels:
     """Stand-ins for RMVPE, HuBERT, the converter and the speaker embedder that count their calls (perf2's checks)."""
 
@@ -25210,7 +25270,7 @@ def main():
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
-               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
+               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
