@@ -27,7 +27,16 @@ def load() -> dict:
 def save(st: dict):
     tmp = F.with_name(F.name + f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(st), encoding="utf-8")
-    os.replace(tmp, F)
+    # Windows refuses the replace while another process has the file open (load() reads without the lock): try again
+    # for up to about two seconds.
+    for attempt in range(100):
+        try:
+            os.replace(tmp, F)
+            return
+        except PermissionError:
+            if attempt == 99:
+                raise
+            time.sleep(0.02)
 
 
 @contextlib.contextmanager
