@@ -22632,7 +22632,7 @@ def _guest_reads():
        "never the request's, a long or live one refused before the download and the download bounded to a guest's song; one search and one fetch "
        "at a time for a person; a video that is here is held, not fetched again; the Doctor has a line with who and which video")
 def u_guest_fetch():
-    with isolated_data():
+    with isolated_data(), _audio_reads():
         return _guest_fetch()
 
 
@@ -22799,7 +22799,7 @@ def _guest_fetch():
         assert got.status == 429 and err(got) == str(guest._over("fetches")) and len(asked) == n_asked and len(logged) == n_log, (got.status, err(got))
         assert fetch(sam, {"id": VID}).status == 403 and len(asked) == n_asked
         # the owner's own fetch is as it was: the song rule's 20 minutes, read when it is asked
-        assert songs.download.__defaults__ == (None, None) and 'upto = MAX_SONG_S if upto is None else min(upto, MAX_SONG_S)' in Path(songs.__file__).read_text(encoding="utf-8")
+        assert songs.download.__defaults__ == (None, None) and 'upto = MAX_SONG_S if upto is None else min(upto, MAX_SONG_S)' in Path(songs.__file__).read_text(encoding="utf-8") and 'under = "20 minutes" if upto == MAX_SONG_S' in Path(songs.__file__).read_text(encoding="utf-8")
     finally:
         (remote.SHARING, remote.current_marks, remote.touch, jobs.ORIGIN.h, doctor.log, guest_api.disk, songs.search, songs._ydl, songs._bounded,
          storage.start_writing) = real

@@ -208,11 +208,12 @@ def download(r: SongResult, register, progress=None, upto: float | None = None) 
     Returns the song metadata. Videos fetched before are reused. upto: a shorter bound than a song's own (a guest's
     song), in seconds."""
     upto = MAX_SONG_S if upto is None else min(upto, MAX_SONG_S)   # (the song rule is read now: never bound at import)
+    under = "20 minutes" if upto == MAX_SONG_S else f"{round(upto / 60)} minutes"   # (the song rule's own words, or the shorter bound's)
     sid = known_song(r.id)
     if sid:
         return hold(sid, r.title)   # (a guest who fetches a video that is here comes to hold its song)
     if r.duration and r.duration > upto:
-        raise ModelError(f"'{r.title}' is {round(r.duration / 60)} minutes long. Pick a single song (under {round(upto / 60)} minutes).")
+        raise ModelError(f"'{r.title}' is {round(r.duration / 60)} minutes long. Pick a single song (under {under}).")
     work = path("cache_dir") / f"yt_{uuid.uuid4().hex[:8]}"
     work.mkdir(parents=True)
     try:
@@ -245,7 +246,7 @@ def download(r: SongResult, register, progress=None, upto: float | None = None) 
         f = work / "bounded.flac"
         _bounded(got, f, upto + 1)
         if sf.info(str(f)).duration > upto + 0.5:   # it ran to the bound: longer than a song, whatever it said
-            raise ModelError(f"'{r.title}' runs longer than {round(upto / 60)} minutes. Pick a single song (under {round(upto / 60)} minutes).")
+            raise ModelError(f"'{r.title}' runs longer than {under}. Pick a single song (under {under}).")
         name = re.sub(r'[<>:"/\\|?*]+', "_", r.title).strip() + ".flac"
         meta = register(f, name, None, {"title": r.title, "source_url": r.url, "youtube_id": r.id})
         k = _known()
