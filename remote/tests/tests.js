@@ -811,7 +811,60 @@ async function budgetChecks() {
   c = await budgeted(1);
   for (let i = 0; i < 20; i++) await k.relay.webSocketMessage(p, withS(c.a.s, Uint8Array.of(i)).buffer);
   eq([c.data().length, c.a.sent, c.closed], [20, 0, null]);
-  return "a vouch's left: M messages pass, the next ends the page as dropped (the PC told), nothing passed or spent; bad values are 0; none is no limit; a second vouch changes nothing; kept through sleep";
+  // the PC sets the figure again (slices): M is the whole count the page may reach, raised or lowered
+  const setLeft = (c, left) => k.relay.webSocketMessage(p, JSON.stringify({ t: "left", s: c.a.s, left }));
+  c = await budgeted(2);
+  await send(c, 2);
+  await setLeft(c, 4);
+  eq([c.a.left, c.a.sent, c.closed], [4, 2, null]);
+  await send(c, 2);
+  ok(!c.closed);
+  await k.relay.webSocketMessage(c, Uint8Array.of(1).buffer);
+  eq([c.a.sent, c.closed.code], [4, cfg.CLOSE.dropped]);
+  for (const low of [3, 1, 0]) {   // lowered to what it has sent, or below: its next message ends it, nothing passed
+    c = await budgeted(10);
+    await send(c, 3);
+    await setLeft(c, low);
+    const bl = p.data().length;
+    await k.relay.webSocketMessage(c, Uint8Array.of(1).buffer);
+    eq([c.closed.code, p.data().length - bl], [cfg.CLOSE.dropped, 0], "lowered to " + low);
+  }
+  // a bad figure is ignored: the page keeps the one it has (never no limit)
+  for (const bad of [-1, 2.5, "9", null, undefined, [3]]) {
+    c = await budgeted(1);
+    await setLeft(c, bad);
+    eq(c.a.left, 1, "left note " + JSON.stringify(bad));
+    await send(c, 2);
+    eq(c.closed.code, cfg.CLOSE.dropped, "left note " + JSON.stringify(bad));
+  }
+  // the same total twice changes nothing
+  c = await budgeted(1);
+  await setLeft(c, 3); await setLeft(c, 3);
+  await send(c, 3); ok(!c.closed);
+  await send(c, 1); eq(c.closed.code, cfg.CLOSE.dropped);
+  // a page let in with no figure (the owner's) never gets one from a note
+  c = await budgeted(undefined);
+  await setLeft(c, 1);
+  eq([c.a.left, c.a.sent], [undefined, undefined]);
+  await send(c, 10); eq(c.closed, null);
+  // about a page still waiting: nothing is set (its figure comes with its vouch), and it counts as a note about it
+  const w = await k.visitor(SUB(6), "ipW");
+  await k.relay.webSocketMessage(p, JSON.stringify({ t: "left", s: w.a.s, left: 7 }));
+  eq([w.a.auth, w.a.left, w.a.pp], [false, undefined, 1]);
+  // about a session that isn't there: charged and nothing else, as any such note
+  const allow0 = p.a.allow, closes0 = p.notes().length;
+  await k.relay.webSocketMessage(p, JSON.stringify({ t: "left", s: 4242, left: 9 }));
+  eq([p.a.allow, p.notes().length, p.closed], [allow0 - 1, closes0, null]);
+  // charged like any note about a let-in page: the block goes down by one
+  c = await budgeted(5);
+  await k.relay.webSocketMessage(c, Uint8Array.of(1).buffer);
+  const allow1 = p.a.allow;
+  await setLeft(c, 9);
+  eq(p.a.allow, allow1 - 1);
+  // kept through sleep
+  k.sleep();
+  eq([c.a.left, c.a.sent], [9, 1]);
+  return "a vouch's left: M messages pass, the next ends the page as dropped (the PC told), nothing passed or spent; bad values are 0; none is no limit; a second vouch changes nothing; the PC's later {t:left} sets the whole count again (raised, lowered, bad is ignored, a repeat changes nothing, never to a page let in without one nor a waiting one, charged); kept through sleep";
 }
 
 // ---------------------------------------------------------------------------------------------- the door (door.js)

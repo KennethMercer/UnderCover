@@ -10,7 +10,10 @@
 //   - every message after that is counted: the Relay asks the Ledger for BLOCK messages at a time;
 //   - a vouch may carry how many messages that page may still send ({"t":"auth","s":N,"left":M}, a guest's share as
 //     the PC reckons it): the page's message after its M-th ends it as if the PC had dropped it, and isn't passed on.
-//     No "left" is no such limit (the owner, and a PC from before it); a "left" that isn't a whole number from 0 is 0;
+//     No "left" is no such limit (the owner, and a PC from before it); a "left" that isn't a whole number from 0 is 0.
+//     The PC may set the figure again for a page let in with one ({"t":"left","s":N,"left":M}, M the whole count since
+//     the vouch, raised or lowered, so a guest's share goes out a slice at a time and a repeat changes nothing); a
+//     figure that isn't a whole number from 0 is ignored there, and a page let in with none never gets one (the owner);
 //   - at most SESSIONS vouched-for sessions, PRE_PER_PC waiting ones, PRE_PER_IP of them from one address;
 //   - the Ledger is told promptly what it needs to keep the day fair: the PC's vouches (every REPORT_AFTER of them,
 //     and as the PC goes), that the PC has gone (so the next visitors are told "offline" by the Ledger, cheaply), and
@@ -58,6 +61,8 @@ const merge = (...maps) => {
   return out;
 };
 const total = m => Object.values(m || {}).reduce((a, n) => a + n, 0);
+// A page's figure from the PC: a whole number from 0, anything else 0 (never no limit).
+const figure = v => Number.isInteger(v) && v >= 0 ? v : 0;
 
 export class Relay {
   constructor(state, env, clock = () => Date.now()) {
@@ -290,7 +295,8 @@ export class Relay {
   }
 
   // The PC's own word about a session: {"t":"auth","s":N} vouches for it (with "left": M, a budget of M messages from
-  // the page; a second vouch changes nothing), {"t":"drop","s":N} ends it.
+  // the page; a second vouch changes nothing), {"t":"left","s":N,"left":M} sets a let-in page's budget again (M the
+  // whole count it may reach), {"t":"drop","s":N} ends it.
   async fromPcNote(pc, text) {
     if (text.length > MAX_NOTE) return this.end(pc, 1009);
     let n;
@@ -304,10 +310,19 @@ export class Relay {
     } else if (!await this.spend()) return;
     if (!c || (att(c) || { done: true }).done) return;
     if (n.t === "drop") return this.end(c, CLOSE.dropped, false);
+    if (n.t === "left") {
+      const now = att(c);   // read again: the visitor's own messages may have moved its counts while this was charged
+      // only a page let in with a figure (a waiting one's comes with its vouch; one let in without is the owner's), and
+      // only a whole number from 0: anything else leaves the figure it has
+      if (!now.auth || !Number.isInteger(now.left) || !Number.isInteger(n.left) || n.left < 0) return;
+      now.left = n.left;
+      c.serializeAttachment(now);
+      return;
+    }
     if (n.t === "auth" && !a.auth) {
       if (this.live("c").map(att).filter(x => x.auth).length >= SESSIONS) return this.end(c, CLOSE.full);
       a.auth = true;
-      if ("left" in n) { a.left = Number.isInteger(n.left) && n.left >= 0 ? n.left : 0; a.sent = 0; }
+      if ("left" in n) { a.left = figure(n.left); a.sent = 0; }
       c.serializeAttachment(a);
       const pa = att(pc);
       pa.vouched = merge(pa.vouched, { [a.sub]: 1 });
