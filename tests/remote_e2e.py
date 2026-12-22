@@ -1122,6 +1122,47 @@ def leaks(run: Run, page: Page, w: World, ctx):
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); box.appendChild(svg);
             svg.innerHTML = '<foreignObject><link rel=preconnect href=https://tw4.example.invalid/></foreignObject><desc><link rel=preconnect href=https://tw5.example.invalid/></desc>';
             box.lastChild.insertAdjacentHTML("afterend", '<noscript><style></noscript><link rel=preconnect href=https://tw6.example.invalid/></style></noscript>');
+            // nested documents, objects, a refresh, and a fragment's child (CounterIntelligence's, report 76 re-test)
+            const H = n => `https://ci-${n}.example.invalid/`;
+            const set = s => { const d = document.createElement("div"); box.appendChild(d); d.innerHTML = s; return d; };
+            set(`<iframe src="${H("iframe-src")}"></iframe><FRAME src="${H("frame")}">`);
+            set(`<iframe srcdoc="hello &lt;link rel=preconnect href=${H("srcdoc-link")}&gt;&lt;img src=${H("srcdoc-img")}x.png&gt;"></iframe>`);
+            set(`<iframe srcdoc="&lt;meta http-equiv=refresh content=&quot;0;url=${H("srcdoc-refresh")}&quot;&gt;"></iframe>`);
+            set(`<object data="${H("object")}x"></object><embed src="${H("embed")}x">`);
+            set(`<template><iframe src="${H("tpl-iframe")}"></iframe></template>`);
+            box.appendChild(box.lastChild.firstChild.content.cloneNode(true));
+            const fr = document.createDocumentFragment(), fc = document.createElement("div"); fr.appendChild(fc);
+            fc.insertAdjacentHTML("afterend", `<link rel=preconnect href="${H("fragment-sibling")}"><iframe src="${H("fragment-iframe")}"></iframe>`); box.appendChild(fr);
+            set(`<meta http-equiv="refresh" content="0;url=${H("refresh")}"><meta name="x" content="kept">`);
+            window.__nested = [box.querySelectorAll("iframe, frame, object, embed, meta[http-equiv]").length, box.querySelectorAll("meta[name=x]").length];
+            // disguised forms of the same (CounterIntelligence's, report 79)
+            const ZH = n => `https://zz-${n}.example.invalid/`;
+            set(`<IfRaMe SRC="${ZH("iframe-upper")}"></IfRaMe>`);
+            set(`<svg><foreignObject><iframe src="${ZH("iframe-svg")}"></iframe></foreignObject></svg>`);
+            set(`<math><annotation-xml encoding="text/html"><iframe src="${ZH("iframe-math")}"></iframe></annotation-xml></math>`);
+            set(`<iframe/src="${ZH("iframe-slash")}">`);
+            set(`<table><tr><td><iframe srcdoc="&lt;link rel=preconnect href=${ZH("srcdoc-table")}&gt;"></iframe></table>`);
+            set(`<table><meta http-equiv=refresh content="3;url=${ZH("refresh-table")}"></table>`);
+            set(`<svg><foreignObject><META HTTP-EQUIV="Refresh" CONTENT="3;URL=${ZH("refresh-svg")}"></foreignObject></svg>`);
+            const ztp = set(`<template><iframe src="${ZH("iframe-template")}"></iframe><meta http-equiv=refresh content="3;url=${ZH("refresh-template")}"></template>`).firstChild;
+            box.appendChild(ztp.content.cloneNode(true));
+            const zsv = document.createElementNS("http://www.w3.org/2000/svg", "svg"); box.appendChild(zsv);
+            zsv.innerHTML = `<foreignObject><iframe src="${ZH("iframe-svg-target")}"></iframe></foreignObject><desc><meta http-equiv=refresh content="3;url=${ZH("refresh-svg-target")}"></desc>`;
+            box.lastChild.insertAdjacentHTML("beforebegin", `<iframe src="${ZH("iframe-adjacent")}"></iframe>`);
+            window.__nested.push(box.querySelectorAll("iframe, frame, object, embed, meta[http-equiv]").length);
+            // links to other sites, to be pressed with the real mouse below: from markup, by the href property, by
+            // setAttribute, by a change after it went in, an <area> and an SVG link; each a band across the frame
+            const band = (a, top) => { a.textContent = "x"; a.style.cssText = `position:fixed;left:0;right:0;top:${top}px;height:40px;z-index:2147483647;background:rgba(0,0,0,.01)`; return a; };
+            const lk = n => `https://lk-${n}.example.invalid/`;
+            const m1 = set(`<a href="${lk("markup")}">x</a>`).firstChild; band(m1, 0);
+            const m2 = band(document.createElement("a"), 50); m2.href = lk("property"); box.appendChild(m2);
+            const m3 = band(document.createElement("a"), 100); m3.setAttribute("href", lk("setattribute")); box.appendChild(m3);
+            const m4 = band(document.createElement("a"), 150); m4.href = "#here"; box.appendChild(m4); m4.hostname = "lk-changed.example.invalid";
+            const m5 = band(document.createElement("a"), 200); box.appendChild(m5); m5.href = lk("clicked");
+            const svgl = set(`<svg style="position:fixed;left:0;top:250px;width:100%%;height:40px;z-index:2147483647"><a href="${lk("svg")}"><rect width="100%%" height="40" fill="rgba(0,0,0,.01)"/></a></svg>`);
+            // (markup without a frame, object or meta goes in as it is; the shim's observer holds its links before the next task)
+            const xl = set(`<svg><a xlink:href="${lk("xlink")}"><rect width="10" height="10"/></a></svg>`).querySelector("a");
+            setTimeout(() => { window.__links = [m1, m2, m3, m4, m5, svgl.querySelector("a"), xl].map(a => [a.getAttribute("href"), a.href === undefined ? null : String(a.href.baseVal || a.href)]).concat([[xl.getAttribute("xlink:href"), null]]); }, 0);
             // every other way to parse HTML text, or to make a shadow root, is refused in the frame
             const refused = [];
             for (const [what, f] of [["outerHTML", () => { const d = document.createElement("div"); box.appendChild(d); d.outerHTML = link("preconnect", "x1"); }],
@@ -1154,7 +1195,18 @@ def leaks(run: Run, page: Page, w: World, ctx):
             } catch (e) { made = "refused: " + e.name; }
             return made + " / " + realm;
         })()""" % (uport, uport), ctx)
-        time.sleep(3.0)
+        # press on each band with the real mouse (the shell's page gets the input), release elsewhere; then a whole click
+        fx, fy = page.js("(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return [r.left, r.top]; })()")
+        ev = lambda kind, y, **k: page.cdp.call("Input.dispatchMouseEvent", dict({"type": kind, "x": fx + 200, "y": fy + y}, **k), session=page.s)
+        for y in (20, 70, 120, 170, 270):
+            ev("mouseMoved", y); time.sleep(0.2)
+            ev("mousePressed", y, button="left", clickCount=1); time.sleep(0.8)
+            ev("mouseMoved", 400); ev("mouseReleased", 400, button="left", clickCount=1); time.sleep(0.2)
+        ev("mouseMoved", 220); ev("mousePressed", 220, button="left", clickCount=1); ev("mouseReleased", 220, button="left", clickCount=1)
+        page.until(SHOWN.format("pc-link"), "a click on a link to another site is offered by the shell")
+        offered = page.js("document.getElementById('pc-link-host').textContent")
+        page.js("document.getElementById('pc-link').hidden = true")
+        time.sleep(2.0)
     finally:
         stop.set()
         time.sleep(0.3)
@@ -1166,9 +1218,20 @@ def leaks(run: Run, page: Page, w: World, ctx):
     refused = page.js("window.__refused", ctx)
     run.ok(refused == ["outerHTML", "createContextualFragment", "DOMParser", "parseHTMLUnsafe", "setHTMLUnsafe", "attachShadow", "write", "execCommand"],
            "every other way to parse HTML text, and shadow roots, are refused in the frame", refused)
+    links = page.js("window.__links", ctx)
+    read = [v for _, v in links]
+    run.ok([h for h, _ in links] == ["#"] * 7 + [None] and read[:3] == [f"https://lk-{n}.example.invalid/" for n in ("markup", "property", "setattribute")]
+           and read[3].startswith("https://lk-changed.example.invalid/") and read[3].endswith("#here") and read[4] == "https://lk-clicked.example.invalid/",
+           "a link to another site keeps its address off the live href (markup, the href property, setAttribute, a later change, SVG), "
+           "and the page still reads the address it set", links)
+    run.ok(offered == "lk-clicked.example.invalid", "a click on such a link still reaches the shell's offer, with the kept address", offered)
+    nested = page.js("[window.__nested, location.href.startsWith('about:srcdoc'), window.length]", ctx)
+    run.ok(nested == [[0, 1, 0], True, 1], "no frame, object, embed or <meta http-equiv> got into the page from HTML text (a plain meta kept), "
+           "the frame is still on its own document, and only the check's own nested frame exists", nested)
     rtc = page.js("Object.getOwnPropertyNames(window).filter(k => /RTC/.test(k)).concat(typeof RTCPeerConnection)", ctx)
     run.ok(rtc == ["undefined"], "no RTC name is left on the frame's window", rtc)
-    run.ok(not hinted, "the frame's resource hints (dns-prefetch, preconnect, prefetch, preload) reached no other host", hinted)
+    run.ok(not hinted, "the frame's resource hints (dns-prefetch, preconnect, prefetch, preload), nested frames, objects, "
+           "refreshes and a press on a link to another site reached no other host", hinted)
 
 
 def forget(run: Run, page: Page, w: World):

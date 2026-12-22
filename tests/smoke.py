@@ -14570,7 +14570,8 @@ def u_landing_page():
     assert sm, "shim.js's markup cleaning block"
     block = sm.group(0)
     assert re.findall(r"inner\.set\.call\(([\w]+), ", block) == ["copy", "this"] and "const copy = ctx.cloneNode(false);" in block \
-        and 'if (!/<link/i.test(s)) return inner.set.call(this, s);' in block, "the cleaning parses into a detached copy; text with a link never reaches the page's own setter"
+        and 'if (!RISKY.test(s)) return inner.set.call(this, s);' in block \
+        and 'const RISKY = /<(link|i?frame|object|embed|meta)/i;' in block, "the cleaning parses into a detached copy; text that could make a link, frame, object, embed or meta never reaches the page's own setter"
     assert not re.search(r"\beval\(|new Function\(|\.(innerHTML|outerHTML)\s*=", block), "the cleaning block runs text or writes markup"
     shell["shim.js"] = shell["shim.js"].replace(block, "")
     for name, src in shell.items():
@@ -14663,12 +14664,13 @@ def u_remote_page_release():
     assert "data:font/woff2;base64," in body["app.css"].decode("utf-8"), "app.css's fonts aren't inlined"
     size = sum(len(b) for b in body.values())
     # what the frame's shim leaves out of its cleaning (CI-107): the page itself never sets a rel, never writes a <link>
-    # into HTML text and never parses a document from text
+    # into HTML text, never parses a document from text, and never builds a frame, object, embed, meta or link by script
     for js in sorted((ROOT / "undercover" / "web").glob("*.js")):
         src = js.read_text(encoding="utf-8")
         hit = re.search(r"\.rel\b|relList|[\"']rel[\"']|<link|DOMParser|parseHTMLUnsafe|execCommand|outerHTML\s*=|setHTMLUnsafe|"
-                        r"createContextualFragment|document\.write|attachShadow|shadowRoot", src, re.I)
-        assert not hit, f"{js.name} uses {hit.group(0)}: in the sealed frame the page may set a rel never, and parse HTML text only with innerHTML or insertAdjacentHTML"
+                        r"createContextualFragment|document\.write|attachShadow|shadowRoot|"
+                        r"createElement(NS)?\([^)]*[\"'](iframe|frame|object|embed|meta|link)[\"']", src, re.I)
+        assert not hit, f"{js.name} uses {hit.group(0)}: in the sealed frame the page never sets a rel or builds a frame, object, embed, meta or link by script, and parses HTML text only with innerHTML or insertAdjacentHTML"
     return f"{version} -> v/{h}: {len(files)} files, {size / 1e6:.2f} MB, {len(local)} page refs, {urls} CSS urls; min {vj['min']}; {len(named)} folder(s) kept"
 
 
