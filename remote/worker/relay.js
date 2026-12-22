@@ -8,6 +8,9 @@
 //     waiting it gets PRE_MSGS messages, PRE_BYTES bytes and PRE_SECONDS seconds, and the PC gets PRE_PC_MSGS about it.
 //     All of that was paid for as it connected, so a stranger can't spend a PC's share of the day;
 //   - every message after that is counted: the Relay asks the Ledger for BLOCK messages at a time;
+//   - a vouch may carry how many messages that page may still send ({"t":"auth","s":N,"left":M}, a guest's share as
+//     the PC reckons it): the page's message after its M-th ends it as if the PC had dropped it, and isn't passed on.
+//     No "left" is no such limit (the owner, and a PC from before it); a "left" that isn't a whole number from 0 is 0;
 //   - at most SESSIONS vouched-for sessions, PRE_PER_PC waiting ones, PRE_PER_IP of them from one address;
 //   - the Ledger is told promptly what it needs to keep the day fair: the PC's vouches (every REPORT_AFTER of them,
 //     and as the PC goes), that the PC has gone (so the next visitors are told "offline" by the Ledger, cheaply), and
@@ -18,7 +21,8 @@
 // what it had paid for and not used is kept ("left") for its next connection.
 //   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen }   (own: the owner's account; vouched: {sub: n};
 //                        gen: the Ledger's number for this connection of the PC)
-//   a visitor's socket:  { r: "c", s, sub, ip, auth, t0, pm, pb, pp, u }
+//   a visitor's socket:  { r: "c", s, sub, ip, auth, t0, pm, pb, pp, u [, left, sent] }   (left/sent: only when its vouch
+//                        carried "left"; sent counts what was passed on, while u is zeroed each time it is told)
 
 import { CLOSE, BLOCK, MAX_RELAY, MAX_NOTE, PRE_MSGS, PRE_PC_MSGS, PRE_BYTES, PRE_SECONDS, PRE_PER_IP, PRE_PER_PC, SESSIONS, REPORT_AFTER } from "./config.js";
 
@@ -251,6 +255,10 @@ export class Relay {
       if (a.pm > PRE_MSGS || a.pb > PRE_BYTES || this.clock() - a.t0 > PRE_SECONDS * 1000) return this.end(ws, CLOSE.preauth);
       ws.serializeAttachment(a);
     } else {
+      if (Number.isInteger(a.left)) {   // the page's own budget, from its vouch: spent, it ends here, with nothing passed on
+        if (a.sent >= a.left) return this.end(ws, CLOSE.dropped);
+        a.sent++;
+      }
       a.u++;
       ws.serializeAttachment(a);
       if (!await this.spend()) return;
@@ -281,7 +289,8 @@ export class Relay {
     try { c.send(message.subarray(4)); } catch { /* the visitor has gone: its close will follow */ }
   }
 
-  // The PC's own word about a session: {"t":"auth","s":N} vouches for it, {"t":"drop","s":N} ends it.
+  // The PC's own word about a session: {"t":"auth","s":N} vouches for it (with "left": M, a budget of M messages from
+  // the page; a second vouch changes nothing), {"t":"drop","s":N} ends it.
   async fromPcNote(pc, text) {
     if (text.length > MAX_NOTE) return this.end(pc, 1009);
     let n;
@@ -298,6 +307,7 @@ export class Relay {
     if (n.t === "auth" && !a.auth) {
       if (this.live("c").map(att).filter(x => x.auth).length >= SESSIONS) return this.end(c, CLOSE.full);
       a.auth = true;
+      if ("left" in n) { a.left = Number.isInteger(n.left) && n.left >= 0 ? n.left : 0; a.sent = 0; }
       c.serializeAttachment(a);
       const pa = att(pc);
       pa.vouched = merge(pa.vouched, { [a.sub]: 1 });

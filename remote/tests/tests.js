@@ -748,6 +748,72 @@ async function relayChecks() {
   return "waiting allowances, counted blocks, sleep, endings, the three budgets, and refusals a browser can read";
 }
 
+// A guest's page budget: a vouch with "left": M lets M messages from the page through; the next one ends it as if the
+// PC had dropped it (the PC told), with nothing passed on and nothing spent. No "left" is no limit.
+async function budgetChecks() {
+  const k = await relayKit();
+  const p = await k.pc();
+  const budgeted = async (left, sub = SUB(5)) => {
+    const c = await k.visitor(sub, "ip" + Math.random());
+    await k.relay.webSocketMessage(p, JSON.stringify(left === undefined ? { t: "auth", s: c.a.s } : { t: "auth", s: c.a.s, left }));
+    return c;
+  };
+  const send = async (c, n) => { for (let i = 0; i < n; i++) await k.relay.webSocketMessage(c, Uint8Array.of(i).buffer); };
+  // M = 3: three pass, the PC answers the third, the fourth ends the page with "dropped" and doesn't reach the PC
+  let c = await budgeted(3);
+  eq([c.a.auth, c.a.left, c.a.sent], [true, 3, 0]);
+  const before = p.data().length;
+  for (let i = 0; i < 3; i++) await k.relay.webSocketMessage(c, Uint8Array.of(i).buffer);
+  eq([p.data().length - before, c.a.sent, c.closed], [3, 3, null]);
+  await k.relay.webSocketMessage(p, withS(c.a.s, Uint8Array.of(9)).buffer);
+  eq(hex(c.data().at(-1)), "09");   // the answer to the M-th still reaches the page
+  const allow = p.a.allow, granted = k.grants();
+  await k.relay.webSocketMessage(c, Uint8Array.of(4).buffer);
+  eq([c.closed.code, p.data().length - before, p.a.allow, k.grants()], [cfg.CLOSE.dropped, 3, allow, granted]);
+  eq(p.notes().at(-1), { t: "close", s: c.a.s });   // the PC is told, as for any page that ends
+  await k.relay.webSocketMessage(c, Uint8Array.of(5).buffer);
+  eq(p.data().length - before, 3);   // an ended page's later messages go nowhere
+  // left: 0 passes nothing
+  c = await budgeted(0);
+  const b0 = p.data().length;
+  await k.relay.webSocketMessage(c, Uint8Array.of(1).buffer);
+  eq([c.closed.code, p.data().length - b0], [cfg.CLOSE.dropped, 0]);
+  // a "left" that isn't a whole number from 0 is 0, never no limit
+  for (const bad of [-1, 1.5, "5", null, true, [3], { n: 3 }]) {
+    c = await budgeted(bad);
+    eq(c.a.left, 0, "left " + JSON.stringify(bad));
+    await k.relay.webSocketMessage(c, Uint8Array.of(1).buffer);
+    eq(c.closed.code, cfg.CLOSE.dropped, "left " + JSON.stringify(bad));
+  }
+  // no "left": no limit (the owner, and a PC from before it); a second vouch with "left" changes nothing
+  c = await budgeted(undefined);
+  eq([c.a.left, c.a.sent], [undefined, undefined]);
+  await k.relay.webSocketMessage(p, JSON.stringify({ t: "auth", s: c.a.s, left: 0 }));
+  eq(c.a.left, undefined);
+  const b1 = p.data().length;
+  for (let i = 0; i < 50; i++) await k.relay.webSocketMessage(c, Uint8Array.of(i).buffer);
+  eq([c.closed, p.data().length - b1], [null, 50]);
+  // nor can a second vouch raise a budget mid-page
+  c = await budgeted(1);
+  await k.relay.webSocketMessage(p, JSON.stringify({ t: "auth", s: c.a.s, left: 100 }));
+  eq(c.a.left, 1);
+  await send(c, 2);
+  eq(c.closed.code, cfg.CLOSE.dropped);
+  // the budget lives on the socket: put to sleep and woken, it is still counted
+  c = await budgeted(2);
+  await k.relay.webSocketMessage(c, Uint8Array.of(1).buffer);
+  k.sleep();
+  await k.relay.webSocketMessage(c, Uint8Array.of(2).buffer);
+  ok(!c.closed);
+  await k.relay.webSocketMessage(c, Uint8Array.of(3).buffer);
+  eq([c.a.sent, c.closed.code], [2, cfg.CLOSE.dropped]);
+  // the PC's own messages to the page aren't counted against it
+  c = await budgeted(1);
+  for (let i = 0; i < 20; i++) await k.relay.webSocketMessage(p, withS(c.a.s, Uint8Array.of(i)).buffer);
+  eq([c.data().length, c.a.sent, c.closed], [20, 0, null]);
+  return "a vouch's left: M messages pass, the next ends the page as dropped (the PC told), nothing passed or spent; bad values are 0; none is no limit; a second vouch changes nothing; kept through sleep";
+}
+
 // ---------------------------------------------------------------------------------------------- the door (door.js)
 
 const req = (method, path, { headers = {}, body = null } = {}) => {
@@ -1070,6 +1136,7 @@ const CHECKS = [
   ["the Ledger: the day's budget, the shares, registered PCs", ledgerChecks],
   ["the Ledger: no one account closes the relay to others; tries at a PC's secret, per address", fairnessChecks],
   ["the Relay: waiting sessions, counted messages, sleep, endings", relayChecks],
+  ["the Relay: a guest page's budget from its vouch", budgetChecks],
   ["the door (worker/door.js): what gets a ticket, what may connect", doorChecks],
   ...SHELL_CHECKS,
 ];

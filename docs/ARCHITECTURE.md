@@ -991,7 +991,9 @@ the browser's shell; sharing with friends comes next.
   yet; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
   a PC that isn't registered or isn't online costs its account the one call that says so. After a PC vouches for a
   session its messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block;
-  each `Relay` tells it the PC's vouches promptly and when the PC goes. No one account can fill the shared ceilings:
+  each `Relay` tells it the PC's vouches promptly and when the PC goes. A vouch may say how many messages that page
+  may still send (a guest's share, as the PC reckons it): the relay passes that many on and ends the page at the next,
+  as if the PC had dropped it; a vouch that doesn't say sets no limit. No one account can fill the shared ceilings:
   each has a small daily allowance of connections no PC vouches for (an owner at their own PC is charged to that PC's
   share instead, so others can't keep them out), and tries at a PC's secret are held per address
   (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
