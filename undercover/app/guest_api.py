@@ -296,13 +296,11 @@ NOT_YET = "That isn't open to guests on this PC yet."
 
 
 def _page(h, mark):
-    from . import server
-    return h._static(server.WEB / "index.html")
+    return h._static("index.html")
 
 
 def _static(h, mark, rest):
-    from . import server
-    return h._static(server.WEB / rest)   # (h._static serves a file inside the page's folder and nothing else)
+    return h._static(rest)   # (a name under the page's folder, checked as text there before the disk is asked)
 
 
 def _status(h, mark):
