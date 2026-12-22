@@ -261,8 +261,9 @@ class _Counted:
         return getattr(self._f, k)
 
 
-# Windows' device names, which name a device and not a file in any folder (with or without an extension).
-_DEVICE = re.compile(r"(?i)(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)(\..*)?")
+# Windows' device names, which name a device and not a file in any folder (with or without an extension, and older
+# Windows reads "con .txt" as the device too).
+_DEVICE = re.compile(r"(?i)(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)( *\..*)?")
 _PAGE_PIECE = re.compile(r"[A-Za-z0-9._-]+")
 
 
