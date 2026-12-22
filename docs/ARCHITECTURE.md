@@ -1167,8 +1167,14 @@ switched off. A copy run by the tests or a sandbox connects only to a relay on i
   only, in Settings under Your phone): Link to Discord shows the link's QR and address once, with its ten minutes;
   after that the devices with Remove, Add a device, the owner's full rights from afar, this PC's name, the site its
   links lead to (only when the relay lists several), the last things done from afar,
-  Turn Remote off and Unlink this PC. It is hidden, and Link refused, until `core/remote.OFFERED` is flipped by the
-  release that opens Remote (a PC that is linked keeps its card; a test copy always has it).
+  Turn Remote off and Unlink this PC. `core/remote.OFFERED` is on; a release that hides Remote flips it, and the card
+  is hidden and Link refused then (a PC that is linked keeps its card; a test copy always has it). Inviting people
+  has its own switch (`core/remote.SHARING`, off).
+- **What the PC calls itself to a relay.** Every request (the site list, a ticket, unregister, the WebSocket) carries
+  `User-Agent: UnderCover` (`remotelink.AGENT`, no version): a relay's host may turn away a client that gives a
+  library's name or none, before the relay hears of it. A 403 on a ticket is the relay's word only when it is the
+  relay's own answer (JSON with its `error`); any other 403 came from something in between, so the pass is kept, the
+  secret isn't shown for it, and the card says the relay can't be reached rather than that nobody has linked.
 - **Said on the PC.** Everything announced from afar (an enrolment, Remote's own routes, every `pc`-class action) is
   a line in the Doctor's log and a notice (`remote_api.announce`). The PC's own `/api/status` carries `from_afar`
   (`{n, since, last}`: how many since UnderCover started, when that was, and the newest); a phone's and a visitor's don't. The tray icon

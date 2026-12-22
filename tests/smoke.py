@@ -20814,6 +20814,7 @@ class _FakeRelay:
         self.sites = None              # what GET /relay/sites answers (a JWS); None: 404
         self.tickets: set = set()
         self.refuse = None             # (status, body) to answer every ticket with
+        self.unnamed: list = []        # requests that didn't give the app's name (User-Agent): turned away, as a relay's host may
         self.redirect = False          # answer every POST with a redirect to /relay/elsewhere
         self.followed = False          # ... which was followed
         self.pc = None                 # the PC's socket, once it has connected
@@ -20857,6 +20858,13 @@ class _FakeRelay:
             lines = head.decode("latin-1").split("\r\n")
             method, path = lines[0].split(" ")[:2]
             hdr = {k.strip().lower(): v.strip() for k, v in (ln.split(":", 1) for ln in lines[1:])}
+            if hdr.get("user-agent") != "UnderCover":   # (a library's own name, or none; the name is written out here, not read from the app)
+                with self.cv:
+                    self.unnamed.append((method, path, hdr.get("user-agent")))
+                    self.cv.notify_all()
+                page = b"<!doctype html><title>Forbidden</title>"
+                conn.sendall(f"HTTP/1.1 403 X\r\nContent-Type: text/html\r\nContent-Length: {len(page)}\r\nConnection: close\r\n\r\n".encode() + page)
+                return conn.close()
             if method == "POST":
                 n = int(hdr.get("content-length", "0"))
                 while len(rest) < n:
@@ -24189,6 +24197,28 @@ def u_remote_link():
             time.sleep(0.5)
             assert not relay.followed and relay.pc is None and link.status()["state"] == "connecting", link.status()
             relay.redirect = False
+            # a 403 that isn't the relay's own (something in between turned the request away) is not the relay's word:
+            # the pass stays, the secret isn't shown to whatever answered, and nothing says this PC is unknown
+            held, posts = remote.relay_pass(), len(relay.posts)
+            relay.refuse = (403, "<!doctype html>")
+            link.poke()
+            relay.wait(lambda: len(relay.posts) > posts, 10, "the PC asking again")
+            time.sleep(0.5)
+            assert held and remote.relay_pass() == held and all("secret" not in b for _, b in relay.posts[posts:]), "a pass was given up for a no that wasn't the relay's"
+            assert link.status()["state"] == "connecting" and "can't be reached" in link.status()["text"], link.status()
+            relay.refuse = None
+            # and a request that doesn't give the app's name never reaches the relay at all, as on a real host: asked
+            # under a library's name the PC is turned away, and says the relay can't be reached, not that nobody linked
+            assert L.AGENT == "UnderCover" and not relay.unnamed, relay.unnamed
+            was_agent, L.AGENT, posts = L.AGENT, "Python-urllib/3.12", len(relay.posts)
+            try:
+                link.poke()
+                relay.wait(lambda: any(p == "/relay/ticket" for _, p, _ in relay.unnamed), 10, "the PC asking under a library's name")
+                time.sleep(0.5)
+                assert len(relay.posts) == posts and relay.pc is None and link.status()["state"] == "connecting" and remote.relay_pass() == held, link.status()
+            finally:
+                L.AGENT = was_agent
+            del relay.unnamed[:]
             # the relay no longer knows this PC (unlinked from the owner's page): the pass goes, and it says so
             del relay.registered[parts["pcid"]]
             link.poke()
@@ -25498,8 +25528,8 @@ def a_remote():
     return "Link, enrol, the real routes through a sealed session, refusals, Remove, Unlink"
 
 
-@check("Remote's card on the PC's page (web/index.html, rooms.js; app/remote_api): hidden until a release offers it (core/remote.OFFERED, "
-       "off in the tree; a linked PC keeps its card, a test copy always has it) and Link is refused then; in headless Chrome (skipped "
+@check("Remote's card on the PC's page (web/index.html, rooms.js; app/remote_api): offered (core/remote.OFFERED, on in the tree); in a "
+       "release that hides it the card is gone and Link refused (a linked PC keeps its card, a test copy always has it); in headless Chrome (skipped "
        "without it): Link to Discord shows the QR and the address once, with its time; after a reload only the time and a new link; a "
        "linked PC lists its devices with Remove, Add a device, full rights and what was done from afar, with every name shown as text; "
        "off says so and offers Turn on; an unreadable record offers nothing; a page opened from afar hides the PC's controls")
@@ -25519,7 +25549,8 @@ def u_remote_card():
     assert 'if (room === "settings") { loadPhone(); loadRemote(); }' in rooms
     # the flag
     src = (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8")
-    assert re.search(r"^OFFERED = False\b", src, re.M), "Remote is offered in the tree: only the release that opens it flips this (and this check)"
+    assert re.search(r"^OFFERED = True\b", src, re.M), "Remote is hidden in the tree: only a release that hides it flips this (and this check)"
+    assert re.search(r"^SHARING = False\b", src, re.M), "inviting people is on in the tree: that comes with sharing's last part, not with the card"
     said = []
     h = SimpleNamespace(afar=None, _body=lambda: {"on": True}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
     with isolated_data():
@@ -25528,7 +25559,9 @@ def u_remote_card():
         try:
             assert remote.offered() and remote_api.state()["offered"], "a test copy has no card"
             remote._test_mode = lambda: False
-            assert not remote.offered() and not remote_api.state()["offered"], "offered outside a test copy with the flag off"
+            assert remote.offered() and remote_api.state()["offered"], "not offered outside a test copy, with the flag on"
+            remote.OFFERED = False   # a release that hides it
+            assert remote._test_mode() is False and not remote.offered() and not remote_api.state()["offered"], "offered outside a test copy with the flag off"
             for path in ("/api/remote/link", "/api/remote"):
                 assert remote_api.handle(h, "POST", path) and said.pop() == (409, remote.NOT_OFFERED_WHY), path
             assert not remote.enabled() and not remote.linking() and not remote.state_file().exists(), "something was made anyway"
