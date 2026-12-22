@@ -261,6 +261,32 @@ class _Counted:
         return getattr(self._f, k)
 
 
+# Windows' device names, which name a device and not a file in any folder (with or without an extension, and older
+# Windows reads "con .txt" as the device too).
+_DEVICE = re.compile(r"(?i)(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)( *\..*)?")
+_PAGE_PIECE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _inside(root: Path, rel: str, strict: bool = False) -> Path | None:
+    """`root / rel` when the text of `rel` can only name something plainly inside `root`, else None. Asked before
+    anything touches the disk: on Windows a path that begins with two slashes or backslashes names another computer
+    (\\\\host\\share), and resolving it (or asking whether it is a file) makes this PC go there and sign in as its user.
+    So: pieces split on "/" only, none empty (no doubled or leading slash), none "." or "..", no backslash, colon or
+    control character anywhere, no device name, no piece ending in a dot or a space (Windows drops those). `strict`
+    (the page's own files): each piece letters, digits, ".", "_" and "-" only. The joined path must then start with
+    the root's own parts; the caller still resolves it and checks it is inside, for links on the disk."""
+    if not rel or "\\" in rel or ":" in rel or any(ord(ch) < 32 or ord(ch) == 127 for ch in rel):
+        return None
+    pieces = rel.split("/")
+    for piece in pieces:
+        if piece in ("", ".", "..") or piece[-1] in ". " or _DEVICE.fullmatch(piece):
+            return None
+        if strict and not _PAGE_PIECE.fullmatch(piece):
+            return None
+    f = root.joinpath(*pieces)
+    return f if f.parts[:len(root.parts)] == root.parts and len(f.parts) == len(root.parts) + len(pieces) else None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "UnderCover"
     protocol_version = "HTTP/1.1"
@@ -545,15 +571,15 @@ class Handler(BaseHTTPRequestHandler):
                     or update_api.handle(self, "GET", p)):
                 return
             if p in ("/", "/index.html"):
-                return self._static(WEB / "index.html")
+                return self._static("index.html")
             if p in ("/move", "/away"):   # the page that moves a phone paired before the link onto it
-                return self._static(WEB / "move.html")
+                return self._static("move.html")
             if p == "/sw.js":   # the phone app's service worker (1.2): only where a phone can register one
-                return self._static(WEB / "sw.js") if self.away else self._error("Not found", 404)
+                return self._static("sw.js") if self.away else self._error("Not found", 404)
             if p == "/pair":
-                return self._static(WEB / "pair.html")
+                return self._static("pair.html")
             if p.startswith("/static/"):
-                return self._static(WEB / p.removeprefix("/static/"))
+                return self._static(p.removeprefix("/static/"))
             if p.startswith("/files/"):
                 return self._file(p, download="download" in q)
             if p == "/api/status":
@@ -775,9 +801,13 @@ class Handler(BaseHTTPRequestHandler):
             self._error(friendly(e), 500)
 
     # static + files
-    def _static(self, f: Path):
-        """A page file. no-cache as before (the browser asks every time), now with an ETag: an unchanged file is a 304
-        with no body. Over the network (a phone) text files go gzipped when the browser takes it."""
+    def _static(self, rel: str):
+        """A page file, by its path under the page's folder. no-cache as before (the browser asks every time), now with
+        an ETag: an unchanged file is a 304 with no body. Over the network (a phone) text files go gzipped when the
+        browser takes it."""
+        f = _inside(WEB, rel, strict=True)
+        if f is None:
+            return self._error("Not found", 404)
         f = f.resolve()
         if WEB.resolve() not in f.parents or not f.is_file():
             return self._error("Not found", 404)
@@ -811,7 +841,10 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) < 4 or parts[2] not in roots:
             return self._error("Not found", 404)
         root = roots[parts[2]]
-        f = (root / unquote(parts[3])).resolve()
+        f = _inside(root, unquote(parts[3]))
+        if f is None:
+            return self._error("That file no longer exists.", 404)
+        f = f.resolve()
         if root not in f.parents or not f.is_file():
             return self._error("That file no longer exists.", 404)
         if self.remote and f.suffix.lower() not in AUDIO_EXT:   # a phone plays and downloads audio, nothing else (phase 11)

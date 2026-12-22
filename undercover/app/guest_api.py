@@ -296,13 +296,11 @@ NOT_YET = "That isn't open to guests on this PC yet."
 
 
 def _page(h, mark):
-    from . import server
-    return h._static(server.WEB / "index.html")
+    return h._static("index.html")
 
 
 def _static(h, mark, rest):
-    from . import server
-    return h._static(server.WEB / rest)   # (h._static serves a file inside the page's folder and nothing else)
+    return h._static(rest)   # (a name under the page's folder, checked as text there before the disk is asked)
 
 
 def _status(h, mark):
@@ -328,11 +326,14 @@ def _cancel(h, mark, job_id):
 # on the PC is open to guests (the owner's decision), by its name and what it is; never where it came from, the
 # owner's thumbs on it, its training, or what waits in the owner's queue for it
 VOICE_KEYS = ("name", "display", "version", "sr", "index", "f0", "installed", "trained", "demo", "likeness_word")
+# (never where a voice's pitch was measured from: the engine words that with the person's name)
 SPEAK_VOICE_KEYS = ("name", "display", "trained", "demo", "likeness_word", "kind", "reader", "reader_label", "pitch", "target_hz",
-                    "target_low", "pitch_from")
+                    "target_low")
 READER_KEYS = ("id", "label", "hz", "grade", "auto")
-PLAN_KEYS = ("voice", "mode", "reader", "auto", "reader_label", "reader_hz", "target_hz", "target_low", "pitch_from", "pitch",
+PLAN_KEYS = ("voice", "mode", "reader", "auto", "reader_label", "reader_hz", "target_hz", "target_low", "pitch",
              "nudge", "speed", "pace", "has_cadence", "engine_name")
+NO_VOICE = "That voice isn't on this PC."
+NUDGE = 12.0   # semitones either way a guest may move a reading's pitch
 ESTIMATE_KEYS = ("estimate", "audio_seconds", "sentences", "mode", "first_s", "first_why")
 KEY_KEYS = ("tonic", "mode", "name", "confidence")
 SORRY = "That didn't work on this PC. Try again in a while."
@@ -349,16 +350,40 @@ def voices() -> list:
     return _rows(server.voices_json(), VOICE_KEYS)
 
 
+def voice(name):
+    """A voice a guest names, for a read or for work: found by its name as the lists give it, among the voices people
+    pick from (core/voices.listed_voices) and nowhere else. One that no list shows (a retrained candidate waiting
+    beside its own) answers exactly as one that isn't there. Whatever a guest names a voice for goes through here."""
+    from ..core.voices import listed_voices
+    if isinstance(name, str) and name:
+        for v in listed_voices():
+            if v.name == name:
+                return v
+    raise LookupError(NO_VOICE)
+
+
+def _number(v, usual: float, lo: float, hi: float) -> float:
+    """A number a guest sends, as the engine may read it: finite and within its range, else the usual one."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return usual
+    return min(hi, max(lo, f)) if f == f and abs(f) != float("inf") else usual
+
+
+def _reading(q: dict) -> dict:
+    """What a guest asks a reading to be: the voice (theirs to name: voice()), and its numbers held to their ranges."""
+    return {"v": voice(q.get("voice")), "speed": _number(q.get("speed"), 1.0, *speak.SPEEDS), "nudge": _number(q.get("nudge"), 0.0, -NUDGE, NUDGE)}
+
+
 def speak_voices() -> list:
-    return [{**_ours(v, SPEAK_VOICE_KEYS, ("pitch_from",)), "cadence": {"has": bool((v.get("cadence") or {}).get("has"))}}
-            for v in speak.voices()]
+    return [{**_ours(v, SPEAK_VOICE_KEYS), "cadence": {"has": bool((v.get("cadence") or {}).get("has"))}} for v in speak.voices()]
 
 
 def speak_plan(q: dict) -> dict:
-    from ..speakeasy import api as speakeasy_api
-    num = speakeasy_api._num
-    return _ours(speak.plan(q.get("voice", ""), q.get("reader", "auto"), num(q.get("speed"), 1.0), num(q.get("nudge"), 0.0),
-                            False if q.get("cadence") in ("0", "false") else None, q.get("pace")), PLAN_KEYS, ("pitch_from",))
+    r = _reading(q)
+    return _ours(speak.plan(r["v"].name, q.get("reader", "auto"), r["speed"], r["nudge"],
+                            False if q.get("cadence") in ("0", "false") else None, q.get("pace"), r["v"]), PLAN_KEYS)
 
 
 def speak_estimate(q: dict, own=None) -> dict:
@@ -366,7 +391,9 @@ def speak_estimate(q: dict, own=None) -> dict:
     from ..speakeasy import api as speakeasy_api
     text = q.get("text") if isinstance(q.get("text"), str) else ""
     guest.check("speech_chars", len(text.strip()), own)
-    return _ours(speakeasy_api._estimate({**q, "text": text}), ESTIMATE_KEYS, ("first_why",))
+    r = _reading(q)
+    return _ours(speakeasy_api._estimate({**q, "text": text, "voice": r["v"].name, "speed": r["speed"], "nudge": r["nudge"]}),
+                 ESTIMATE_KEYS, ("first_why",))
 
 
 def song_key(mark, song_id) -> dict:

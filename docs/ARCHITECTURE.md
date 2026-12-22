@@ -371,7 +371,10 @@ guest's read tidies nothing in the owner's themes folder); and what a guest read
 shipped, their own recent covers and speech and their own library, a song they hold and its key, a file whose
 real path is one of theirs (`_file(may=)`: resolved once, asked, and that path opened), every voice on the PC by a
 list of keys (`VOICE_KEYS`: never its source, the owner's thumbs or its training), SpeakEasy's voices, Readers,
-plan and estimate by their keys. A refusal of the engine's is said to a guest only when it names nothing of the
+plan and estimate by their keys (never where a voice's pitch was measured from: the engine words that with the
+person's name). A voice a guest names is found by `guest_api.voice`: by its name as the lists give it, among the
+voices people pick from, so one no list shows answers as one that isn't there; a reading's speed and nudge are
+held to finite numbers in range first. A refusal of the engine's is said to a guest only when it names nothing of the
 PC's. A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
@@ -1010,7 +1013,10 @@ the browser's shell; sharing with friends comes next.
   yet; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
   a PC that isn't registered or isn't online costs its account the one call that says so. After a PC vouches for a
   session its messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block;
-  each `Relay` tells it the PC's vouches promptly and when the PC goes. No one account can fill the shared ceilings:
+  each `Relay` tells it the PC's vouches promptly and when the PC goes. A vouch may say how many messages that page
+  may still send (a guest's share, as the PC reckons it): the relay passes that many on and ends the page at the next,
+  as if the PC had dropped it; a vouch that doesn't say sets no limit. The PC may later set such a page's figure again
+  (the whole count since the vouch), so a guest's share goes out a slice at a time. No one account can fill the shared ceilings:
   each has a small daily allowance of connections no PC vouches for (an owner at their own PC is charged to that PC's
   share instead, so others can't keep them out), and tries at a PC's secret are held per address
   (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
