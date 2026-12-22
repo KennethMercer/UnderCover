@@ -114,7 +114,7 @@ def voices() -> list[dict]:
     for v in listed_voices():
         ex = v.extra or {}
         try:
-            p = plan(v.name)
+            p = plan(v.name, v=v)   # (the voice in hand: by name, each one re-listed every voice)
         except Exception:
             continue
         out.append({"name": v.name, **voice_info(v), "likeness": ex.get("likeness"),

@@ -12520,6 +12520,33 @@ def u_likeness_word():
     return "trained 0.50 fair / 0.70 good / 0.80 great; checked 0.35 fair / 0.50 good / 0.60 great / -0.02 poor; on all four voice APIs"
 
 
+@check("SpeakEasy's voice list plans each voice from the voice in hand, never by name (each by name re-listed every voice: "
+       "3.9 s at 160 voices); the list is the same either way")
+def u_speak_voices_once():
+    from undercover.speakeasy import speak
+    with isolated_data():
+        for i in range(6):
+            _fake_voice(f"zz-s{i}", "trained" if i % 2 else "https://x/y", {"trained": True, "likeness": 0.7} if i % 2 else {})
+        real_plan, real_get, asked = speak.plan, speak.get_voice, []
+
+        def by_name(voice, *a, v=None, **k):   # the old way: the voice looked up again by its name
+            return real_plan(voice, *a, **k)
+
+        def counted(name):
+            asked.append(name)
+            return real_get(name)
+        try:
+            speak.plan = by_name
+            before = speak.voices()
+            speak.plan, speak.get_voice = real_plan, counted
+            after = speak.voices()
+        finally:
+            speak.plan, speak.get_voice = real_plan, real_get
+        assert after == before and len(after) >= 6, (len(before), len(after))
+        assert not asked, f"plan looked voices up by name: {asked}"
+    return f"{len(after)} voices listed the same; no voice looked up by name"
+
+
 @check("yield: long videos in spread stretches, the hiss rule per voice (real hiss still out), music under speech when the clip came out clean, the names check of a character's voice")
 def u_yield():
     import numpy as np
@@ -26054,7 +26081,7 @@ def main():
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
-               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
+               u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
                u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
