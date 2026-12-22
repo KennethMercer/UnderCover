@@ -79,6 +79,11 @@ BOUNDS = {
 }
 HOURLY = ("uploads", "upload_bytes", "fetches", "searches")
 HOUR = 3600
+TOGETHER = {        # all guests together, in an hour: what goes out to YouTube from the owner's address. YouTube's
+    "fetches": 20,  # own limit is on that address, whoever asked, and nothing on this PC gives its standing back
+    "searches": 120,
+}
+OVER_TOGETHER = "This PC's guests have asked as much of YouTube as they may for now. Try again in a while."
 OVER = {
     "disk": "Your things on this PC have reached the room a guest has here ({n}). Ask the PC's owner to make room.",
     "uploads": "A guest can bring {n} songs an hour to this PC. Try again in a while.",
@@ -197,6 +202,9 @@ def spend(mark, costs: dict, own=None, now: float | None = None):
         for name, n in costs.items():
             if sum(c for at, c in _SPENT.get((mark, name), ()) if now - at < HOUR) + n > bound(name, own):
                 raise _over(name, own)
+        for name, n in costs.items():   # (their own bound first: its sentence is about them. Then every guest's together)
+            if name in TOGETHER and n and sum(c for (_, what), v in _SPENT.items() if what == name for at, c in v if now - at < HOUR) + n > TOGETHER[name]:
+                raise OverBound(OVER_TOGETHER, name)
         for name, n in costs.items():
             if n:
                 _SPENT[(mark, name)] = [(at, c) for at, c in _SPENT.get((mark, name), ()) if now - at < HOUR] + [(now, n)]

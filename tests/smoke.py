@@ -22353,9 +22353,9 @@ def _guest_gate():
                          "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview",
                          "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
                          "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover",
-                         "make a cover again (the ear's fix)", "prepare a song"}, sorted(built)
+                         "make a cover again (the ear's fix)", "prepare a song", "song search", "fetch a song from a link"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
-        assert not_yet == {"Retry", "song search", "fetch a song from a link", "a short preview of a cover", "two octaves of a cover, for a quick blind pick",
+        assert not_yet == {"Retry", "a short preview of a cover", "two octaves of a cover, for a quick blind pick",
                            "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
                            "rename / keep speech", "download covers", "rename / keep"}, sorted(not_yet)
         for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
@@ -22655,6 +22655,295 @@ def _guest_reads():
     return "a guest's lists, a song and its key, files, voices and SpeakEasy's reads: their own, by their keys"
 
 
+@check("sharing, the gate for a guest, what they ask of YouTube (app/guest_api._search, _fetch, _video_id; frontman/songs.video): a search is one "
+       "plain bounded line, counted by the hour, its results by their keys; a song is asked for by a YouTube video's id only (read out of a YouTube "
+       "link here, no other address ever fetched), counted and their room asked before anything goes out, its name and length YouTube's own and "
+       "never the request's, a long or live one refused before the download and the download bounded to a guest's song; one search and one fetch "
+       "at a time for a person; a video that is here is held, not fetched again; the Doctor has a line with who and which video")
+def u_guest_fetch():
+    with isolated_data(), _audio_reads():
+        return _guest_fetch()
+
+
+def _guest_fetch():
+    import numpy as np
+    import soundfile as sf
+    import hashlib
+    import inspect
+    from urllib.parse import quote
+    from undercover.app import guest_api, server
+    from undercover.core import doctor, guest, jobs, remote, storage, youtube
+    from undercover.core.config import path
+    from undercover.core.voices import ModelError
+    from undercover.frontman import songs
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
+    robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
+    sam = {**base, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    real = (remote.SHARING, remote.current_marks, remote.touch, getattr(jobs.ORIGIN, "h", None), doctor.log, guest_api.disk, songs.search, songs._ydl,
+            songs._bounded, storage.start_writing, songs.remade)
+    real_bounds, real_spent = dict(guest.BOUNDS), dict(guest._SPENT)
+    remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
+    logged, room, searched, asked, fetched, remade = [], [0], [], [], [], []
+
+    def by_soundfile(src, dst, seconds, own=None):   # where there's no ffmpeg: its own writing of what was fetched, to the bound
+        data, sr = sf.read(str(src), always_2d=True)
+        data = data[: int(seconds * sr), :2]
+        if not len(data):
+            raise ValueError("nothing in it decodes")
+        with sf.SoundFile(str(dst), "w", sr, data.shape[1], format="FLAC", subtype="PCM_24") as f:
+            if own:
+                f.comment = own
+            f.write(data)
+        return len(data) / sr
+    read_once = real[10] if shutil.which("ffmpeg") else by_soundfile
+    spoiled = [False]
+
+    def once(src, dst, seconds, own=None):   # (what the one read was given, and what it wrote)
+        if spoiled[0]:
+            raise ValueError("not a song a stranger may bring")
+        got = read_once(src, dst, seconds, own)
+        remade.append((Path(src).name, seconds, Path(dst).read_bytes(), own))
+        return got
+    songs.remade = once
+    doctor.log, guest_api.disk = logged.append, (lambda mark: room[0])
+    guest._SPENT.clear()
+    VID, LONG, LIVE, LIAR = "dQw4w9WgXcQ", "LLLLLLLLLLL", "VVVVVVVVVVV", "RRRRRRRRRRR"
+    tube = {VID: {"title": "Some Band - A Song (Official Video)", "channel": "Some Band", "duration": 3.0, "holds": 3.0},
+            LONG: {"title": "A whole album", "channel": "x", "duration": 13 * 60.0, "holds": 13 * 60.0},
+            LIVE: {"title": "A live stream", "channel": "x", "duration": None, "is_live": True, "holds": 5.0},
+            LIAR: {"title": "Says three seconds", "channel": "x", "duration": 3.0, "holds": 9.0}}
+
+    class Tube:   # stands in for yt-dlp: what YouTube says of a video, and its audio as long as the bound it was given allows
+        def __init__(self, **opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            asked.append(url)
+            v = tube[url.rsplit("=", 1)[1]]
+            return {k: v[k] for k in v if k not in ("holds", "pitch")} | {"id": url.rsplit("=", 1)[1], "webpage_url": "https://elsewhere.example/x"}
+
+        def download(self, urls):
+            fetched.append((urls[0], self.opts["postprocessor_args"]["extractaudio"]))
+            a = self.opts["postprocessor_args"]["extractaudio"]
+            n = min(tube[urls[0].rsplit("=", 1)[1]]["holds"], float(a[a.index("-t") + 1]))
+            pitch = tube[urls[0].rsplit("=", 1)[1]].get("pitch", 0.05)
+            sf.write(self.opts["outtmpl"].replace("%(ext)s", "flac"), (0.1 * np.sin(np.arange(int(n * 8000)) * pitch)).astype("float32"), 8000)
+            return 0
+    songs._ydl = lambda **opts: Tube(**opts)
+    if not shutil.which("ffmpeg"):   # (where there's none, GitHub's runner: what was written is what there is)
+        songs._bounded = lambda src, dst, seconds: shutil.copyfile(src, dst)
+
+    def search(q):
+        searched.append(q)
+        if q == "blocked":
+            raise youtube.YouTubeBlocked(youtube.BLOCKED_MSG)
+        if q == "broken":
+            raise ModelError("Couldn't search (C:\\Users\\someone\\AppData\\yt-dlp failed).")
+        return [youtube.SongResult(id=VID, url="https://www.youtube.com/watch?v=" + VID, title="Some Band - A Song", raw_title="A Song (Official Video)",
+                                   channel="Some Band", duration=3.0, score=7.5, views=12)]
+    songs.search = search
+
+    def run(who, m, p_, body=b""):
+        ask = _RemoteAsk(who, m, p_, json.dumps(body).encode() if isinstance(body, dict) else body, {})
+        server.RemoteHandler(ask).run()
+        return ask
+    err = lambda ask: ask.json().get("error")
+    spent = lambda who, what: sum(c for _, c in guest._SPENT.get((who, what), ()))
+    find = lambda who, q: run(who, "GET", "/api/songs/search?q=" + quote(q))
+    fetch = lambda who, body: run(who, "POST", "/api/songs/youtube", body)
+    up = path("uploads_dir")
+    up.mkdir(parents=True, exist_ok=True)
+    here = lambda: sorted(f.name for f in up.iterdir())
+    try:
+        # -- a search: one plain line, counted, its results by their keys
+        got = find(robin, "a song  by some band")
+        assert got.status == 200 and searched == ["a song  by some band"] and spent(ROBIN, "searches") == 1, (got.status, searched)
+        rows = got.json()
+        assert len(rows) == 1 and set(rows[0]) == set(guest_api.SEARCH_KEYS) and rows[0]["id"] == VID and "url" not in rows[0] and "score" not in rows[0], rows
+        got = find(robin, "x" * 500 + "\n\x00second line")
+        assert got.status == 200 and searched[-1] == "x" * guest_api.SEARCH_CHARS and spent(ROBIN, "searches") == 2
+        for q in ("", "   ", "\n\x00"):   # nothing to search for: said, not counted, nothing goes out
+            got = find(robin, q)
+            assert (got.status, err(got)) == (400, guest_api.NO_SEARCH) and len(searched) == 2 and spent(ROBIN, "searches") == 2, (q, got.status)
+        got = find(sam, "a song")   # (someone who may not make things here)
+        assert got.status == 403 and len(searched) == 2, got.status
+        for q, status, said in (("blocked", 503, guest_api.BLOCKED), ("broken", 400, guest_api.SORRY)):   # YouTube's refusal and a fault's path: ours
+            got = find(robin, q)
+            assert (got.status, err(got)) == (status, said), (q, got.status, err(got))
+        lock = guest_api._alone("search", ROBIN)   # one at a time for a person: the second isn't counted and doesn't go out
+        assert lock.acquire(blocking=False)
+        try:
+            n = len(searched)
+            got = find(robin, "another")
+            assert (got.status, err(got)) == (429, guest_api.ONE_AT_A_TIME) and len(searched) == n and spent(ROBIN, "searches") == 4
+            assert find(dana, "another").status == 200   # (another person's search isn't held by it)
+        finally:
+            lock.release()
+        guest.BOUNDS["searches"] = 5   # the hour's count: the one past it doesn't go out
+        assert find(robin, "fifth").status == 200
+        n, got = len(searched), find(robin, "sixth")
+        assert got.status == 429 and err(got) == str(guest._over("searches")) and len(searched) == n, (got.status, err(got))
+        # -- which video a guest names: an id, or a YouTube link read here; nothing else
+        for url in (f"https://www.youtube.com/watch?v={VID}", f"https://youtu.be/{VID}", f"https://music.youtube.com/watch?v={VID}&list=PLx",
+                    f"http://m.youtube.com/watch?feature=share&v={VID}", f"https://www.youtube.com/shorts/{VID}", f"  https://YOUTU.BE/{VID}?t=3 "):
+            assert guest_api._video_id({"url": url}) == VID, url
+        assert guest_api._video_id({"id": VID, "url": "https://evil.example/x"}) == VID   # (an id given: the link isn't read at all)
+        for body in ({"url": f"https://evil.example/watch?v={VID}"}, {"url": f"https://youtube.com.evil.example/watch?v={VID}"},
+                     {"url": f"https://www.youtube.com@evil.example/watch?v={VID}"}, {"url": f"https://user:pw@www.youtube.com/watch?v={VID}"},
+                     {"url": f"file:///C:/Users/x/{VID}"}, {"url": "http://127.0.0.1:7860/api/status"}, {"url": f"https://www.youtube.com/playlist?list={VID}"},
+                     {"url": f"https://www.youtube.com/watch?v={VID}x"}, {"url": f"https://youtu.be/{VID}/more"}, {"url": "https://[::1/x"}, {"url": 7},
+                     {"id": "../../etc/x"}, {"id": VID + "&list=x"}, {"id": 7}, {"id": [VID]}, {}):
+            assert guest_api._video_id(body) is None, body
+            got = fetch(robin, body)
+            assert (got.status, err(got)) == (400, guest_api.NOT_A_VIDEO), (body, got.status, err(got))
+        assert asked == fetched == [] and spent(ROBIN, "fetches") == 0 and not logged and here() == []   # nothing went out for any of them
+        # -- a song fetched: asked of YouTube by an address made here, its name and length YouTube's, held by the guest
+        guest.BOUNDS["song_s"] = 6
+        got = fetch(robin, {"id": VID, "url": "https://evil.example/x", "title": "<img src=x onerror=1>", "raw_title": "x", "channel": "x", "duration": 1})
+        sng = got.json()
+        assert got.status == 200 and set(sng) <= set(songs.SONG_KEYS) and sng["title"] == "Some Band - A Song", (got.status, sng)   # (YouTube's title, tidied as every fetched song's is)
+        address = f"https://www.youtube.com/watch?v={VID}"
+        assert asked == [address] and fetched == [(address, ["-t", "7"])], (asked, fetched)   # (bounded to a guest's song and a second)
+        assert [m["id"] for m in songs.held(ROBIN)] == [sng["id"]] and songs.held(DANA) == [] and spent(ROBIN, "fetches") == 1
+        assert len(logged) == 1 and "Robin (a guest)" in logged[0] and f"video {VID}" in logged[0] and "evil" not in logged[0] and "<img" not in str(here()), logged
+        stored = json.loads((up / f"{sng['id']}.json").read_text(encoding="utf-8"))
+        assert stored["source_url"] == address and "evil" not in json.dumps(stored) and "elsewhere" not in json.dumps(stored), stored
+        # what was fetched is read once more as a brought song is (to a guest's song and a second), and only that is kept
+        kept_bytes = (up / f"{sng['id']}.flac").read_bytes()
+        assert len(remade) == 1 and remade[0][:2] == ("bounded.flac", 7) and kept_bytes == remade[0][2] and kept_bytes[:4] == b"fLaC", [r[:2] for r in remade]
+        own_r = hashlib.sha256(f"kept for {ROBIN}".encode()).hexdigest()[:16]   # (their own writing of it carries a tag of theirs, never their mark)
+        assert remade[0][3] == own_r and own_r.encode() in kept_bytes and ROBIN.encode() not in kept_bytes, remade[0][3]
+        assert sng["id"] == hashlib.sha256(kept_bytes).hexdigest()[:16] and not [p.name for p in path("cache_dir").rglob("kept.flac")]
+        src = inspect.getsource(guest_api._fetch)
+        assert src.index("songs.remade(") < src.index("songs.register_song(made") and "songs.download(r, kept," in src, "a fetched song is kept as it came"
+        assert "if not 0 < got <= seconds + 1:" in inspect.getsource(real[10]), "a length past what was asked for is taken for a song's"
+        # -- what anyone else has fetched plays no part. The same video asked for by the next guest is fetched for them:
+        # a song of their own, the same keys in the answer, nothing written on the first one's, and no record kept of
+        # which videos guests fetched
+        robins = (up / f"{sng['id']}.json").read_bytes()
+        got = fetch(dana, {"id": VID})
+        hers = got.json()
+        assert got.status == 200 and hers["id"] != sng["id"] and len(fetched) == 2 and len(asked) == 2, (got.status, fetched)
+        assert set(hers) == set(sng) and {k: hers[k] for k in hers if k not in ("id", "file", "url")} == {k: sng[k] for k in sng if k not in ("id", "file", "url")}, (hers, sng)
+        assert hers["youtube_id"] == VID and (up / f"{sng['id']}.json").read_bytes() == robins and songs.holders(json.loads(robins)) == {ROBIN}
+        assert [m["id"] for m in songs.held(DANA)] == [hers["id"]] and "Dana (a guest)" in logged[-1] and spent(DANA, "fetches") == 1
+        assert not (path("cache_dir") / "youtube_songs.json").exists() and songs.known_song(VID) is None, "a guest's fetch was remembered for the next asker"
+        # a video the owner fetched before: the same again. Fetched for the guest, the same keys, the owner's song untouched
+        OWNS = "OOOOOOOOOOO"
+        tube[OWNS] = dict(tube[VID], title="The owner's find", pitch=0.07)   # (another sound: a song is named by its content)
+        n_f = len(fetched)
+        owners = songs.download(songs.video(OWNS), songs.register_song)   # (the owner, at the PC: no mark)
+        owners_json = (up / f"{owners['id']}.json").read_bytes()
+        assert len(fetched) == n_f + 1 and songs.known_song(OWNS) == owners["id"] and songs.holders(owners) == {songs.OWNER}
+        got = fetch(robin, {"id": OWNS})
+        theirs = got.json()
+        assert got.status == 200 and len(fetched) == n_f + 2 and theirs["id"] != owners["id"] and set(theirs) == set(sng) and theirs["youtube_id"] == OWNS, (got.status, len(fetched) - n_f, theirs["id"], owners["id"], sorted(set(theirs) ^ set(sng)))
+        assert (up / f"{owners['id']}.json").read_bytes() == owners_json and songs.known_song(OWNS) == owners["id"], "a guest's fetch touched the owner's song"
+        assert json.loads((path("cache_dir") / "youtube_songs.json").read_text(encoding="utf-8")) == {OWNS: owners["id"]}
+        # and the owner who fetches a video a guest fetched gets a song of their own, never the guest's
+        n_f = len(fetched)
+        o2 = songs.download(songs.video(VID), songs.register_song)
+        assert len(fetched) == n_f + 1 and o2["id"] not in (sng["id"], hers["id"]) and songs.holders(o2) == {songs.OWNER} and (up / f"{sng['id']}.json").read_bytes() == robins
+        assert songs.download(songs.video(VID), songs.register_song)["id"] == o2["id"] and len(fetched) == n_f + 1   # (the owner's own, fetched before: as it was)
+        # only their own earlier fetch, still theirs alone, is given again without one: nothing goes out, nothing is counted
+        n_f, n_asked, n_log, n_spent = len(fetched), len(asked), len(logged), spent(ROBIN, "fetches")
+        got = fetch(robin, {"id": VID})
+        assert got.status == 200 and got.json() == sng and (len(fetched), len(asked), len(logged), spent(ROBIN, "fetches")) == (n_f, n_asked, n_log, n_spent)
+        src = inspect.getsource(guest_api._fetch)
+        assert "known=False" in src and "songs.holders(m) == {mark}" in src and "known_song" not in src and "songs.hold(" not in src
+        # the one read refuses what was fetched: said in a sentence of ours, nothing kept
+        files = here()
+        tube["NNNNNNNNNNN"] = dict(tube[VID])
+        spoiled[0] = True
+        got = fetch(robin, {"id": "NNNNNNNNNNN"})
+        spoiled[0] = False
+        assert (got.status, err(got)) == (400, "Downloaded the song but couldn't read it as audio.") and here() == files and not list(path("cache_dir").glob("yt_*")), (got.status, err(got))
+        # YouTube's bot check at the first step is said as itself
+        real_ydl = songs._ydl
+
+        class Checked(Tube):
+            def extract_info(self, url, download=False):
+                raise RuntimeError("ERROR: [youtube] x: Sign in to confirm you're not a bot.")
+        songs._ydl = lambda **opts: Checked(**opts)
+        got = fetch(robin, {"id": "CCCCCCCCCCC"})
+        songs._ydl = real_ydl
+        assert (got.status, err(got)) == (503, guest_api.BLOCKED) and here() == files, (got.status, err(got))
+        # refused before the download: longer than a guest's song as YouTube says it, or with no length at all (live)
+        n_f = len(fetched)
+        for vid, said in ((LONG, str(guest._over("song_s"))), (LIVE, "That can't be measured, so it can't be used here.")):
+            got = fetch(robin, {"id": vid})
+            assert (got.status, err(got)) == (429, said) and len(fetched) == n_f and here() == files and f"video {vid}" in logged[-1], (vid, got.status, err(got))
+        # longer than it said: the download and the decode stop at the bound, and it is refused in a sentence that names nothing of the PC's
+        got = fetch(robin, {"id": LIAR})
+        assert got.status == 400 and "runs longer than" in err(got) and fetched[-1][1] == ["-t", "7"] and here() == files, (got.status, err(got))
+        assert not list(path("cache_dir").glob("yt_*")), "a refused download's working folder was left"
+        # one at a time; their room; the Storage move; the hour's count: each before anything goes out
+        n_asked, n_spent = len(asked), spent(ROBIN, "fetches")
+        lock = guest_api._alone("fetch", ROBIN)
+        assert lock.acquire(blocking=False)
+        try:
+            got = fetch(robin, {"id": VID})
+            assert (got.status, err(got)) == (429, guest_api.ONE_AT_A_TIME) and spent(ROBIN, "fetches") == n_spent
+        finally:
+            lock.release()
+        tube["BBBBBBBBBBB"] = dict(tube[VID])   # (one they don't have: their own is given again before any of this)
+        room[0] = guest.bound("disk")
+        got = fetch(robin, {"id": "BBBBBBBBBBB"})
+        assert got.status == 429 and err(got) == str(guest._over("disk")) and len(asked) == n_asked, (got.status, err(got))
+        room[0] = 0
+        storage.start_writing = lambda: "The Storage move to E:\\UnderCover is running."
+        n_f = len(fetched)
+        got = fetch(robin, {"id": "BBBBBBBBBBB"})
+        assert (got.status, err(got)) == (409, guest_api.BUSY) and len(fetched) == n_f and here() == files, (got.status, err(got))
+        storage.start_writing = real[9]
+        guest.BOUNDS["fetches"] = spent(ROBIN, "fetches")
+        n_asked, n_log = len(asked), len(logged)
+        got = fetch(robin, {"id": "BBBBBBBBBBB"})
+        assert got.status == 429 and err(got) == str(guest._over("fetches")) and len(asked) == n_asked and len(logged) == n_log, (got.status, err(got))
+        assert fetch(sam, {"id": VID}).status == 403 and len(asked) == n_asked
+        # all guests together, by the hour: what goes out to YouTube from the owner's address has one total, whoever
+        # asked. Past it nothing goes out, nothing is counted, and the sentence says nothing of who used it
+        assert guest.TOGETHER == {"fetches": 20, "searches": 120} and "{" not in guest.OVER_TOGETHER
+        real_together = dict(guest.TOGETHER)
+        try:
+            guest.BOUNDS["fetches"], guest.BOUNDS["searches"] = 50, 50
+            both = lambda what: spent(ROBIN, what) + spent(DANA, what)
+            guest.TOGETHER["fetches"] = both("fetches") + 1
+            tube["TTTTTTTTTTT"], tube["UUUUUUUUUUU"] = dict(tube[VID]), dict(tube[VID])
+            assert fetch(dana, {"id": "TTTTTTTTTTT"}).status == 200   # (the last one)
+            n_asked, n_log, n_spent = len(asked), len(logged), both("fetches")
+            for who in (robin, dana):
+                got = fetch(who, {"id": "UUUUUUUUUUU"})
+                assert (got.status, err(got)) == (429, guest.OVER_TOGETHER) and (len(asked), len(logged), both("fetches")) == (n_asked, n_log, n_spent), (got.status, err(got))
+            guest.TOGETHER["searches"] = both("searches") + 1
+            assert find(robin, "one more").status == 200
+            n_searched = len(searched)
+            for who in (robin, dana):
+                got = find(who, "and another")
+                assert (got.status, err(got)) == (429, guest.OVER_TOGETHER) and len(searched) == n_searched, (got.status, err(got))
+            assert spent(ROBIN, "uploads") == 0 and "uploads" not in guest.TOGETHER   # (what a guest brings goes nowhere: no total)
+        finally:
+            guest.TOGETHER.clear()
+            guest.TOGETHER.update(real_together)
+        # the owner's own fetch is as it was: the song rule's 20 minutes, read when it is asked
+        assert songs.download.__defaults__ == (None, None, True) and 'upto = MAX_SONG_S if upto is None else min(upto, MAX_SONG_S)' in Path(songs.__file__).read_text(encoding="utf-8") and 'under = "20 minutes" if upto == MAX_SONG_S' in Path(songs.__file__).read_text(encoding="utf-8")
+    finally:
+        (remote.SHARING, remote.current_marks, remote.touch, jobs.ORIGIN.h, doctor.log, guest_api.disk, songs.search, songs._ydl, songs._bounded,
+         storage.start_writing, songs.remade) = real
+        guest.BOUNDS.clear()
+        guest.BOUNDS.update(real_bounds)
+        guest._SPENT.clear()
+        guest._SPENT.update(real_spent)
+    return f"{len(searched)} searches; {len(asked)} videos asked about, {len(fetched)} downloads started"
+
+
 @check("sharing, the gate for a guest, what they make, its first part (app/guest_api._bring, _asked, _Kept; core/guest.audio_kind): a song a guest "
        "brings is held to its name's ending, its size, their songs and bytes this hour and their room before its body is read, then to an audio "
        "container's first bytes, then read once by a reader from a fixed list and written again as this PC's own FLAC of a guest's length (the song "
@@ -22690,15 +22979,18 @@ def _guest_make():
             F.JOBS, F.GPU_QUEUE, voices.get_voice, pipeline.estimate, doctor.log, guest_api.disk, songs.remade, songs.register_song, F._options)
     has_ff = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
-    def by_soundfile(src, dst, seconds):   # stands in for ffmpeg's one read where there's none (GitHub's runner)
+    def by_soundfile(src, dst, seconds, own=None):   # stands in for ffmpeg's one read where there's none (GitHub's runner)
         try:
-            data, sr = sf.read(str(src), dtype="float32")
+            data, sr = sf.read(str(src), dtype="float32", always_2d=True)
         except Exception:   # noqa: BLE001
             raise ValueError("not a song")
         data = data[: int(seconds * sr)]
         if not len(data):
             raise ValueError("nothing in it decodes")
-        sf.write(str(dst), data, sr, format="FLAC", subtype="PCM_24")   # (its own writing of it: never the bytes that came)
+        with sf.SoundFile(str(dst), "w", sr, data.shape[1], format="FLAC", subtype="PCM_24") as f:   # (its own writing of it: never the bytes that came)
+            if own:
+                f.comment = own
+            f.write(data)
         return len(data) / sr
     read_once = real[13] if has_ff else by_soundfile
     real_bounds, real_spent, real_made = dict(guest.BOUNDS), dict(guest._SPENT), dict(jobs._MADE)
@@ -22715,7 +23007,8 @@ def _guest_make():
     pipeline.estimate = lambda song, opts: {"separating": 1.0, "converting": 2.0, "mixing": 0.5, "total": 3.5, "stems_cached": True, "song_seconds": 1.0,
                                             "backing_quiet": None, "where": "C:\\Users\\someone\\cache"}
     guest_api.disk = lambda mark: (asked_room.append(mark), room[0])[1]
-    songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
+    tags = []
+    songs.remade = lambda src, dst, seconds, own=None: (decoded.append("remade"), tags.append(own), read_once(src, dst, seconds, own))[2]
     songs.register_song = lambda *a, **kw: (decoded.append("library"), real[14](*a, **kw))[1]
     guest._SPENT.clear()
     jobs._MADE.clear()
@@ -22822,11 +23115,11 @@ def _guest_make():
         ask = bring(robin, tone(0.06), "short.flac", said=len(tone(0.06)) + 10)   # (it ended early)
         assert ask.status == 400 and err(ask) == guest_api.CUT_SHORT and decoded == ["remade"] and here() == files
         # a fault that is a missing key or index is a fault, not "not found": one sentence for the guest, a line for the owner with its type only
-        def faulty(src, dst, seconds):
+        def faulty(src, dst, seconds, own=None):
             raise KeyError("C:\\Users\\someone\\uploads")
         songs.remade, n_log = faulty, len(logged)
         ask = bring(robin, tone(0.06), "fault.flac")
-        songs.remade = lambda src, dst, seconds: (decoded.append("remade"), read_once(src, dst, seconds))[1]
+        songs.remade = lambda src, dst, seconds, own=None: (decoded.append("remade"), tags.append(own), read_once(src, dst, seconds, own))[2]
         assert (ask.status, err(ask)) == (500, guest_api.SORRY) and len(logged) == n_log + 1 and logged[-1].endswith("(POST /api/upload): KeyError") and here() == files, (ask.status, logged[-1:])
         # the song is what this PC made of the file, never the bytes sent: a FLAC whatever the name said, with none of the file's own tags
         buf = io.BytesIO()
@@ -22854,6 +23147,7 @@ def _guest_make():
         assert ask.status == 400 and err(ask) == guest_api.NOT_AUDIO and decoded == [] and here() == files, (ask.status, decoded)
         src = inspect.getsource(real[13])
         assert src.index('"-format_whitelist", STRANGER_FORMATS') < src.index('"-i", str(src)') and "timeout=REMAKE_S" in src and '"-map_metadata", "-1"' in src
+        assert "if not 0 < got <= seconds + 1:" in src, "a length past what was asked for is taken for a song's"
         assert songs.STRANGER_FORMATS == "mp3,aac,wav,flac,ogg,mov,aiff,matroska,asf"   # (plain audio containers: no list, no manifest, no description of a stream)
         live = "no ffmpeg here: the list read from the source"
         if has_ff:
@@ -22871,6 +23165,20 @@ def _guest_make():
                 except ValueError:
                     assert not (work / "out.flac").exists()
             live = "this ffmpeg reads the list file as a list" if plain else "this ffmpeg doesn't read the list file at all"
+            # a written file whose header says more than was asked for holds no sound behind it (an empty FLAC reads as
+            # an absurd length): that is "not a song", never "too long"
+            from types import SimpleNamespace
+            real_info, songs.sf.info = songs.sf.info, (lambda p: SimpleNamespace(duration=2.09e14))
+            try:
+                real[13](work / "t.flac", work / "out.flac", 10)
+                raise AssertionError("a length past what was asked for was taken for a song's")
+            except ValueError as e:
+                assert str(e) == "nothing in it decodes", e
+            finally:
+                songs.sf.info = real_info
+                (work / "out.flac").unlink(missing_ok=True)
+            assert real[13](work / "t.flac", work / "out.flac", 10) > 0   # (and the same file, read honestly, is a song)
+            (work / "out.flac").unlink()
             # six channels at 96 kHz come out as stereo at an ordinary rate
             buf = io.BytesIO()
             sf.write(buf, (0.05 * np.sin(np.arange(96000)[:, None] * 0.01 * np.arange(1, 7))).astype("float32"), 96000, format="WAV", subtype="PCM_24")
@@ -22899,8 +23207,33 @@ def _guest_make():
         mine = ask.json()
         assert ask.status == 200 and mine["name"] == "Mine.flac" and b"owner" not in bytes(ask.out) and mine["id"] != own_song["id"]
         assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER} and songs.song_meta(own_song["id"])["name"] == "The owner's name for it.flac"
-        hers = bring(dana, o_bytes, "Hers.flac").json()   # two guests who bring the same file hold one song, each under their own name
-        assert hers["id"] == mine["id"] and hers["name"] == "Hers.flac" and songs.holders(songs.song_meta(mine["id"])) == {ROBIN, DANA}
+        # a guest's song is theirs alone: the kept file carries one tag of theirs (never their mark), so two guests who
+        # bring the same file have a song each, with the same keys, and nothing is written on the first one's
+        own_r, own_d = (hashlib.sha256(f"kept for {m}".encode()).hexdigest()[:16] for m in (ROBIN, DANA))
+        robins = (up / f"{mine['id']}.json").read_bytes()
+        assert tags[-1] == own_r == guest_api._own(ROBIN) and own_r.encode() in (up / mine["file"]).read_bytes() and ROBIN.encode() not in (up / mine["file"]).read_bytes()
+        hers = bring(dana, o_bytes, "Hers.flac").json()
+        assert hers["id"] != mine["id"] and hers["name"] == "Hers.flac" and set(hers) == set(mine) and tags[-1] == own_d != own_r
+        assert songs.holders(songs.song_meta(mine["id"])) == {ROBIN} and songs.holders(songs.song_meta(hers["id"])) == {DANA} and (up / f"{mine['id']}.json").read_bytes() == robins
+        # the same by the other door: a file this PC kept (for the owner, with no tag: what a guest's own writing of
+        # a song comes out as without theirs) brought back by a guest is still their own song, the owner's untouched
+        read_once(up / own_song["file"], path("cache_dir") / "k.flac", 10)
+        kept_as_made = (path("cache_dir") / "k.flac").read_bytes()
+        read_once(path("cache_dir") / "k.flac", path("cache_dir") / "k2.flac", 10)
+        assert (path("cache_dir") / "k2.flac").read_bytes() == kept_as_made, "the one read doesn't give the same file twice: the case below proves nothing"
+        (path("cache_dir") / "k2.flac").unlink()
+        jobs.ORIGIN.h = None
+        owners_kept = real[14](path("cache_dir") / "k.flac", "Kept for the owner.flac")
+        owners_json = (up / f"{owners_kept['id']}.json").read_bytes()
+        guest._SPENT.pop((ROBIN, "uploads"), None)   # (a new hour)
+        back = bring(robin, kept_as_made, "Back again.flac")
+        # (it is the sound they brought before, so it is the song they have: theirs, under the name they give it now)
+        assert back.status == 200 and back.json()["id"] == mine["id"] != owners_kept["id"] and back.json()["name"] == "Back again.flac" and set(back.json()) == set(mine), (back.status, back.json().get("id"))
+        assert (up / f"{owners_kept['id']}.json").read_bytes() == owners_json and songs.holders(songs.song_meta(owners_kept["id"])) == {songs.OWNER}
+        again = bring(robin, (up / back.json()["file"]).read_bytes(), "Back again.flac")   # (their own kept file, brought back: the song they have)
+        assert again.status == 200 and again.json()["id"] == back.json()["id"] and songs.holders(songs.song_meta(back.json()["id"])) == {ROBIN}
+        src = inspect.getsource(guest_api._bring)
+        assert 'guest.bound("song_s") + 1, _own(mark))' in src and 'guest.bound("song_s") + 1, _own(mark))' in inspect.getsource(guest_api._fetch)
         made_by(ROBIN, lambda: songs.hold(own_song["id"], "Mine.flac"))   # (a song held with the owner, as a video fetched before is)
         assert songs.holders(songs.song_meta(own_song["id"])) == {songs.OWNER, ROBIN}
         # a name of theirs is text: one line, and never where the file goes
@@ -26279,7 +26612,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
