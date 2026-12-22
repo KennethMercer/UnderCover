@@ -24851,7 +24851,7 @@ def u_remote_sites():
     return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
-@check("Remote's staging switch (core/remote.chosen_host): a test copy whose config says [remote] host = '<profile file>' links to that host and may reach that one relay on the internet; nothing named, the default host; refused and nothing changed: a path that isn't full, a file that's missing, too big or not a profile, one naming the live host or its earlier address; outside test mode the key is never read; a release pins only the live key")
+@check("Remote's staging switch (core/remote.chosen_host): a test copy whose config says [remote] host = '<profile file>' links to that host and may reach that one relay on the internet; nothing named, the default host; refused and nothing changed: a path that isn't full or is a network share's (never opened), a file that's missing, too big or not a profile, one naming the live host or its earlier address; outside test mode the key is never read; a release pins only the live key")
 def u_remote_staging():
     import tempfile
     from types import SimpleNamespace
@@ -24891,7 +24891,8 @@ def u_remote_staging():
             big = Path(t) / "big.json"
             big.write_text(json.dumps({**stage, "pad": "x" * remote.HOST_FILE_MAX}), encoding="utf-8")
             odd = {"a relative path": "staging.json", "a missing file": str(Path(t) / "nothing.json"), "a file too big": str(big),
-                   "not a path but a list": ["x"]}
+                   "not a path but a list": ["x"], "a network share": "\\\\127.0.0.1\\c$\\staging.json",
+                   "a network share, forward": "//127.0.0.1/c$/staging.json", "a NUL": str(f) + "\0"}
             for name, body in (("not JSON", "{"), ("not a profile", "[]"), ("no keys", json.dumps({**stage, "keys": {}})),
                                ("an http relay", json.dumps({**stage, "relay": "http://staging.example/relay"})),
                                ("the live host", json.dumps({**stage, "site": "https://goundercover.app"})),
@@ -24900,6 +24901,11 @@ def u_remote_staging():
                 one = Path(t) / f"{len(odd)}.json"
                 one.write_text(body, encoding="utf-8")
                 odd[name] = str(one)
+            opened, real_open = [], open
+
+            def watched(p, *a, **k):
+                opened.append(str(p))
+                return real_open(p, *a, **k)
             for name, v in odd.items():
                 switch(v)
                 try:
@@ -24910,6 +24916,17 @@ def u_remote_staging():
                 got = link()
                 assert got[0] in (400, 409) and remote.profile() == stage, (name, got)
                 assert not L._reachable(stage), name
+                if name.startswith(("a network share", "a NUL")):
+                    import builtins
+                    builtins.open = watched
+                    try:
+                        try:
+                            remote.chosen_host()
+                        except remote.RemoteError:
+                            pass
+                    finally:
+                        builtins.open = real_open
+                    assert not opened, (name, opened)
             # outside test mode (a release): the key is never read, whatever it says
             switch(str(f))
             was = storage.ALLOWED_ROOTS

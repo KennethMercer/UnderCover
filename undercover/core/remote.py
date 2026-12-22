@@ -252,9 +252,10 @@ def chosen_host() -> dict | None:
     named = (config.CONFIG.get("remote") or {}).get("host")
     if named in (None, ""):
         return None
-    f = Path(named) if isinstance(named, str) else None
+    # (a path on this machine: a network share's, \\host\share or //host/share, would reach another machine to read it)
+    f = Path(named) if isinstance(named, str) and not named.startswith(("\\", "//")) and "\0" not in named else None
     if f is None or not f.is_absolute():
-        raise RemoteError("The staging switch ([remote] host) must be the full path of a profile file.")
+        raise RemoteError("The staging switch ([remote] host) must be the full path of a profile file on this PC.")
     try:
         with open(f, "rb") as fh:
             raw = fh.read(HOST_FILE_MAX + 1)
