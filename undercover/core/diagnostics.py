@@ -123,21 +123,24 @@ def names() -> list[str]:
 
 
 _LETTER = r"[^\W\d_]"
+# One rule around all the names, asked once at a place and not once a name (a long list of names over a long log).
+# At a name's start: no letter before it, or its own first character is no letter. At its end: no letter after it, or
+# its own last character is no letter.
+_START, _END = rf"(?:(?<!{_LETTER})|(?!{_LETTER}))", rf"(?:(?!{_LETTER})|(?<!{_LETTER}))"
 
 
-def _whole(name: str) -> str:
-    """A name as it is looked for: where it begins or ends with a letter, no letter touches that end. A short name
-    (a cover called "Run") is hidden where it stands by itself or beside a space, a digit or punctuation (a file's
-    name made from it: "Run_v2.flac", "run-2.mp3"), never out of the middle of one of the report's own words."""
-    return ((rf"(?<!{_LETTER})" if name[:1].isalpha() else "") + re.escape(name)
-            + (rf"(?!{_LETTER})" if name[-1:].isalpha() else ""))
+def _whole(names: list) -> str:
+    """The names as they are looked for, longest first: where a name begins or ends with a letter, no letter touches
+    that end. A short name (a cover called "Run") is hidden where it stands by itself or beside a space, a digit or
+    punctuation (a file's name made from it: "Run_v2.flac", "run-2.mp3"), never out of the middle of one of the
+    report's own words."""
+    return _START + "(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + ")" + _END
 
 
 def hide_names(text: str, known: list[str]) -> str:
     known = [n for n in known or [] if n]
     if known:   # one pass, longest name first (a title that holds a voice's name goes whole)
-        rx = re.compile("|".join(_whole(n) for n in sorted(known, key=len, reverse=True)), re.IGNORECASE)
-        text = rx.sub("<name>", text)
+        text = re.compile(_whole(known), re.IGNORECASE).sub("<name>", text)
     return TS_NODE.sub("<node>.ts.net", text)
 
 

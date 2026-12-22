@@ -1736,6 +1736,7 @@ def u_harden1():
     assert DG.hide_names("Pink Pony Clubs and Pink, song(live)x, Take 5s, étés de l'été.", ["Pink Pony Club", "Pink", "(live)", "Take 5", "été"]) == \
         "<name> Pony Clubs and <name>, song<name>x, <name>s, étés de l'<name>."   # (longest first, then the next that fits; an end that is no letter binds nothing)
     assert DG.hide_names("as it was", []) == "as it was" and DG.hide_names("as it was", ["", "was"]) == "as it <name>"
+    assert DG.hide_names("Pink Pony Club is on", ["Pink", "Pony", "Pink Pony Club"]) == "<name> is on"   # (a title that holds another name goes whole)
     with isolated_data():
         from undercover.core.config import path as cpath
         (cpath("output_dir")).mkdir(parents=True, exist_ok=True)
