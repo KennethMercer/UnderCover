@@ -589,7 +589,9 @@ async function laneChecks() {
   for (let i = 0; i < cfg.KNOWN_PER_PC; i++) many[SUB(400 + i)] = 1;
   await w.ask({ op: "report", pcid: PC(3), owner: SUB(1), vouched: many });
   eq([Object.keys(w.ledgerState.storage.m.get("pc:" + PC(3)).known).length, await lane(301), await lane(400)], [cfg.KNOWN_PER_PC, "pre", "known"]);
-  // unlinked and linked again: it starts with no one known
+  // linked again by its owner (a new secret): the people it knows stay known; unlinked and linked again: no one is
+  await w.ask({ op: "register", sub: SUB(1), pcid: PC(3), hash: HASH(4) });
+  eq(await lane(400), "known");
   await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3) });
   await w.ask({ op: "register", sub: SUB(1), pcid: PC(3), hash: HASH(3) }); await online();
   eq(await lane(400), "pre");

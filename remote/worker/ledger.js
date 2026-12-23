@@ -271,7 +271,7 @@ export class Ledger {
     if (row && row.sub !== sub) return { ok: false, why: "taken" };
     const mine = (await this.storage.get("sub:" + sub)) || [];
     if (!row && mine.length >= PCS_PER_SUB) return { ok: false, why: "many" };
-    await this.storage.put("pc:" + pcid, { sub, hash, at: this.clock(), on: row ? !!row.on : false, seen: row ? row.seen || 0 : 0, gen: row ? row.gen || 0 : 0 });
+    await this.storage.put("pc:" + pcid, { sub, hash, at: this.clock(), on: row ? !!row.on : false, seen: row ? row.seen || 0 : 0, gen: row ? row.gen || 0 : 0, ...(row && row.known ? { known: row.known } : {}) });   // (its people stay known)
     if (!mine.includes(pcid)) await this.storage.put("sub:" + sub, [...mine, pcid]);
     return { ok: true };
   }
