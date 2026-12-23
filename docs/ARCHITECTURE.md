@@ -421,7 +421,10 @@ question first (`remote_api.announce` keeps who came in; the PC's own status onl
 work still finishes and that Remove stops a person's work at once. A guest is told once, per browser and PC
 (`web/app.js guestSaid`, the PC's name from `guest_api.status`), that they may use every voice there and that the
 owner can see and hear everything they make, the text of their speech included.
-A check lists the routes still to build; the list must be empty before sharing is switched on.
+Every route a guest may have is answered from the guest's own table: Retry asks a failed job of theirs again through
+that table, so every check runs again; the covers zip holds their covers only, at most 20 and 300 MB, made in memory,
+each file named by its title made safe as a file name. A short preview and two octaves are not a guest's. A check asks
+every route in the route table as a guest and fails on any a guest may have that the table doesn't answer.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and

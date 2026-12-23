@@ -392,7 +392,7 @@ function renderOS(ev) {
 function osOctaves(plan, item) {
   const fit = plan.settings_fit, alt = fit?.alt;
   $("#os-oct")?.remove();
-  if (!alt || !item?.id) return;
+  if (!alt || !item?.id || document.body.hasAttribute("data-guest")) return;   // (not open to guests: app/phone_api.ROUTES)
   const cur = { octave: fit.octave ?? 0, key: fit.key || 0 }, other = { octave: alt.octave ?? 0, key: alt.key || 0 };
   const who = plan.voice ? plan.voice.display || voiceDisplay(plan.voice.name) : "this voice";
   $("#os-plan").insertAdjacentHTML("beforeend", `<div class="os-oct" id="os-oct">
