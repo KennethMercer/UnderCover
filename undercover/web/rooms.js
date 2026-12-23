@@ -681,7 +681,7 @@ function afarSaid(fa) {
 async function removeGuest(sub, label) {
   try {
     const st = await api("/api/remote/remove-person", { json: { sub } });
-    showError(`${label || "They"} was shown out. Their work was stopped; what they made stays on this PC.`, "UnderCover Remote", null, true);
+    showError(`${label || "That guest"} was shown out. Their work was stopped; what they made stays on this PC.`, "UnderCover Remote", null, true);
     if (R.room === "settings") loadRemote(st); else RM.st = st;
   } catch (e) { showError(e.message, "Couldn't remove them"); }
 }
