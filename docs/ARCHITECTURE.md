@@ -1055,16 +1055,19 @@ the browser's shell; sharing with friends comes next.
   anything but "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: the first deploy published
   its key's list before anyone could connect, and the relay opened after that.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
-  account (as a visitor, or as the owner of a PC) or to one of two small ceilings (connections no PC has vouched for
-  yet; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
+  account (as a visitor, or as the owner of a PC) or to one of two small ceilings (a PC's connections from strangers
+  it hasn't vouched for yet, per PC; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
   a PC that isn't registered or isn't online costs its account the one call that says so. After a PC vouches for a
   session its messages are bought in blocks of 250, so the `Ledger` is asked once per connection and once per block;
   each `Relay` tells it the PC's vouches promptly and when the PC goes. A vouch may say how many messages that page
   may still send (a guest's share, as the PC reckons it): the relay passes that many on and ends the page at the next,
   as if the PC had dropped it; a vouch that doesn't say sets no limit. The PC may later set such a page's figure again
   (the whole count since the vouch), so a guest's share goes out a slice at a time. No one account can fill the shared ceilings:
-  each has a small daily allowance of connections no PC vouches for (an owner at their own PC is charged to that PC's
-  share instead, so others can't keep them out), and tries at a PC's secret are held per address
+  each has a small daily allowance of connections no PC vouches for. Visitors come in three kinds: the PC's owner, an
+  account the PC has let in within 30 days ("known": the `Ledger` learns it from the vouches and keeps a short hash,
+  for at most 32 accounts a PC), and a stranger. Only strangers are counted in that PC's ceiling; the owner and the
+  people the PC knows are charged to the PC's share, and each kind has its own waiting places at the `Relay` (the
+  "open" note tells the PC which, `own` or `known`), so strangers can't keep them out. Tries at a PC's secret are held per address
   (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
   a WebSocket close code a browser can read, or a 503 with the time it ends, and the door stops asking until then.
   The limits are in `remote/worker/config.js`.

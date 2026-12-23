@@ -119,14 +119,15 @@ async function ledger(env, ask, who = "", ip = "") {
 }
 
 function refusal(no) {
-  if (["resting", "pre", "anon"].includes(no.why)) return reply(503, { error: "resting", until: no.until });
-  if (["sub", "pc", "wait", "ip", "slow"].includes(no.why)) return reply(503, { error: no.why === "ip" ? "slow" : no.why, until: no.until });
+  if (["resting", "anon"].includes(no.why)) return reply(503, { error: "resting", until: no.until });
+  // (pre: this PC's strangers have had their day, which the page says as an account's unvouched tries do)
+  if (["sub", "pc", "wait", "pre", "ip", "slow"].includes(no.why)) return reply(503, { error: { ip: "slow", pre: "wait" }[no.why] || no.why, until: no.until });
   if (no.why === "unknown") return reply(403, REFUSED);
   if (no.why === "taken" || no.why === "many") return reply(409, { error: no.why });
   return reply(400, BAD);
 }
 
-const closeCode = why => ({ resting: CLOSE.resting, pre: CLOSE.resting, anon: CLOSE.resting, sub: CLOSE.subShare, pc: CLOSE.pcShare, wait: CLOSE.waits, unknown: CLOSE.unknown, offline: CLOSE.offline })[why] || 1011;
+const closeCode = why => ({ resting: CLOSE.resting, pre: CLOSE.waits, anon: CLOSE.resting, sub: CLOSE.subShare, pc: CLOSE.pcShare, wait: CLOSE.waits, unknown: CLOSE.unknown, offline: CLOSE.offline })[why] || 1011;
 
 export async function handle(request, env) {
   const url = new URL(request.url), now = Date.now();
@@ -253,5 +254,6 @@ async function connect(request, env, path, ip, now) {
   headers.set("X-UC-Sub", t.sub);
   headers.set("X-UC-IP", t.ip);
   if (role === "pc") headers.set("X-UC-Gen", String(Number.isInteger(got.gen) ? got.gen : 0));   // which connection of this PC
+  else headers.set("X-UC-Lane", ["own", "known"].includes(got.lane) ? got.lane : "pre");   // the owner, someone it knows, or a stranger
   return env.RELAY.get(env.RELAY.idFromName(pcid)).fetch(request.url, { method: "GET", headers });
 }

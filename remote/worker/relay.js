@@ -14,7 +14,10 @@
 //     The PC may set the figure again for a page let in with one ({"t":"left","s":N,"left":M}, M the whole count since
 //     the vouch, raised or lowered, so a guest's share goes out a slice at a time and a repeat changes nothing); a
 //     figure that isn't a whole number from 0 is ignored there, and a page let in with none never gets one (the owner);
-//   - at most SESSIONS vouched-for sessions, PRE_PER_PC waiting ones, PRE_PER_IP of them from one address;
+//   - at most SESSIONS vouched-for sessions; waiting ones in three lanes, as the Ledger answered each at connect (the
+//     PC's owner, an account the PC knows, a stranger), each with PRE_PER_PC places and PRE_PER_IP of them from one
+//     address, so strangers waiting can't keep the owner or the PC's people out. The "open" note tells the PC the
+//     lane ({"t":"open","s":N} and "own": true or "known": true), for its own waiting places;
 //   - the Ledger is told promptly what it needs to keep the day fair: the PC's vouches (every REPORT_AFTER of them,
 //     and as the PC goes), that the PC has gone (so the next visitors are told "offline" by the Ledger, cheaply), and
 //     any visitor it had let through that this object turned away (so that visitor's prepaid cost comes back).
@@ -24,8 +27,9 @@
 // what it had paid for and not used is kept ("left") for its next connection.
 //   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen }   (own: the owner's account; vouched: {sub: n};
 //                        gen: the Ledger's number for this connection of the PC)
-//   a visitor's socket:  { r: "c", s, sub, ip, auth, t0, pm, pb, pp, u [, left, sent] }   (left/sent: only when its vouch
-//                        carried "left"; sent counts what was passed on, while u is zeroed each time it is told)
+//   a visitor's socket:  { r: "c", s, sub, ip, l, auth, t0, pm, pb, pp, u [, left, sent] }   (l: its lane, own, known or
+//                        pre; left/sent: only when its vouch carried "left"; sent counts what was passed on, while u
+//                        is zeroed each time it is told)
 
 import { CLOSE, BLOCK, MAX_RELAY, MAX_NOTE, PRE_MSGS, PRE_PC_MSGS, PRE_BYTES, PRE_SECONDS, PRE_PER_IP, PRE_PER_PC, SESSIONS, REPORT_AFTER } from "./config.js";
 
@@ -63,6 +67,8 @@ const merge = (...maps) => {
 const total = m => Object.values(m || {}).reduce((a, n) => a + n, 0);
 // A page's figure from the PC: a whole number from 0, anything else 0 (never no limit).
 const figure = v => Number.isInteger(v) && v >= 0 ? v : 0;
+const LANES = ["own", "known", "pre"];
+const laneOf = a => LANES.includes(a && a.l) ? a.l : "pre";   // (a socket from before lanes: a stranger)
 
 export class Relay {
   constructor(state, env, clock = () => Date.now()) {
@@ -76,7 +82,7 @@ export class Relay {
   // The door has checked the ticket and says who this is in X-UC-* headers of its own (for a PC, sub is its owner).
   async fetch(request) {
     const h = request.headers;
-    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "", gen: Number(h.get("X-UC-Gen")) || 0 };
+    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "", gen: Number(h.get("X-UC-Gen")) || 0, lane: laneOf({ l: h.get("X-UC-Lane") }) };
     if (who.role === "kick") {   // the PC was unlinked: its connection and its sessions end now
       this.closeAll(CLOSE.unknown, false);
       await this.keeping;
@@ -99,14 +105,14 @@ export class Relay {
     if (who.role === "pc") return null;
     if (who.role !== "c") return { code: 1008 };
     if (!this.pc()) {   // the Ledger thought the PC was here: it is told otherwise, and gives the visitor's prepaid cost back
-      await this.tell({ op: "away", pcid: who.pcid, sub: who.sub, offline: true, gen: (await this.ctx.storage.get("gen")) || 0 });
+      await this.tell({ op: "away", pcid: who.pcid, sub: who.sub, lane: who.lane, offline: true, gen: (await this.ctx.storage.get("gen")) || 0 });
       const seen = await this.ctx.storage.get("seen");
       return { code: CLOSE.offline, reason: seen ? "last seen " + seen : "never seen" };
     }
     this.sweep();
-    const waiting = this.live("c").map(att).filter(a => !a.auth);
+    const waiting = this.live("c").map(att).filter(a => !a.auth && laneOf(a) === who.lane);   // (its own lane's places)
     if (waiting.length >= PRE_PER_PC || waiting.filter(a => a.ip === who.ip).length >= PRE_PER_IP) {
-      await this.tell({ op: "away", pcid: who.pcid, sub: who.sub });
+      await this.tell({ op: "away", pcid: who.pcid, sub: who.sub, lane: who.lane });
       return { code: CLOSE.busy };
     }
     return null;
@@ -166,8 +172,8 @@ export class Relay {
     pa.next = s >= 0xFFFFFFFF ? 1 : s + 1;
     pc.serializeAttachment(pa);
     this.ctx.acceptWebSocket(ws, ["c", "s" + s]);
-    ws.serializeAttachment({ r: "c", s, sub: who.sub, ip: who.ip, auth: false, t0: now, pm: 0, pb: 0, pp: 0, u: 0 });
-    note(pc, { t: "open", s });
+    ws.serializeAttachment({ r: "c", s, sub: who.sub, ip: who.ip, l: who.lane, auth: false, t0: now, pm: 0, pb: 0, pp: 0, u: 0 });
+    note(pc, who.lane === "own" ? { t: "open", s, own: true } : who.lane === "known" ? { t: "open", s, known: true } : { t: "open", s });
   }
 
   // End one socket ourselves. A visitor's end is told to the PC unless the PC asked for it; a PC's leaves what it
@@ -325,7 +331,7 @@ export class Relay {
       if ("left" in n) { a.left = figure(n.left); a.sent = 0; }
       c.serializeAttachment(a);
       const pa = att(pc);
-      pa.vouched = merge(pa.vouched, { [a.sub]: 1 });
+      pa.vouched = merge(pa.vouched, { [(laneOf(a) === "known" ? "k:" : "") + a.sub]: 1 });   // (a known one's cost is the PC's already)
       pc.serializeAttachment(pa);
       if (total(pa.vouched) >= REPORT_AFTER) await this.report(pc);
     }
