@@ -20072,7 +20072,7 @@ def u_updater():
     # mismatch decides the wording (the flag is reset before it and read before the old version goes back)
     assert "$script:Mismatch = $true; return $false }" in helper
     assert helper.index("$script:Mismatch = $false") < helper.index("$ok = Invoke-Installer $env:UC_EXE") < helper.index("elseif ($script:Mismatch)")
-    assert "elseif ($script:Mismatch) { \"The download didn't match what was checked, so nothing was run.\" }" in helper
+    assert "elseif ($script:Mismatch) { \"The download didn't match what was checked, so nothing new was installed.\" }" in helper
     assert helper.index("elseif ($script:Mismatch)") < helper.index("$back = Invoke-Installer")
     assert "is still being made." in api and "Something new started first." in api
     js = (ROOT / "undercover" / "web" / "update.js").read_text(encoding="utf-8")

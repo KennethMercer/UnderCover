@@ -77,7 +77,7 @@ if ($ok) {
     Write-Log 'update: the new version did not answer within 3 minutes'
 }
 # The running version back, from its own signed installer (fetched and checked by the app before it quit).
-$why = if ($ok) { "$($env:UC_TO) didn't start." } elseif ($script:Mismatch) { "The download didn't match what was checked, so nothing was run." } else { 'The installer stopped partway.' }
+$why = if ($ok) { "$($env:UC_TO) didn't start." } elseif ($script:Mismatch) { "The download didn't match what was checked, so nothing new was installed." } else { 'The installer stopped partway.' }
 if ($env:UC_BACK -and (Test-Path -LiteralPath $env:UC_BACK)) {
     foreach ($p in Get-Busy) { try { Stop-Process -Id $p.ProcessId -Force } catch { } }
     Start-Sleep -Seconds 2
