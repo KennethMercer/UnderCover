@@ -343,8 +343,7 @@ def zip_name(title, ext: str, taken: set) -> str:
     """A title as a file's name in a zip: printable, one line, no path or Windows-forbidden characters, no leading or
     trailing dots and spaces, not a device's name (CON, NUL, COM1 ...), at most 80 characters before its ending, and
     not one already taken in this zip (case aside)."""
-    import unicodedata
-    s = "".join(c for c in str(title or "") if c.isprintable() and unicodedata.category(c) not in ("Cf", "Co", "Cs"))
+    s = "".join(c for c in str(title or "") if c.isprintable())   # (direction, zero-width and private-use characters aren't)
     s = re.sub(r'[<>:"/\\|?*]', "_", s).strip(" .")[:80].strip(" .") or "Cover"
     if s.split(".")[0].strip().upper() in _RESERVED:
         s = "_" + s
