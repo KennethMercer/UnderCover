@@ -414,6 +414,13 @@ A guest's rename (`guest_api._named_kept`) changes the name a cover or a speech 
 file moves and no file's name is chosen by a guest (`speak.set_title`, a cover's `title`), so no answer can say
 whether a file of some name is on the PC. Keep and unkeep set the flag the trays read. Each acts only on a thing
 found as the guest's own first (`pipeline.cover_for`, `speak.speech_for`).
+On the PC, Remote's card has Guests while sharing is on (`web/rooms.js`): Invite someone asks a name and shows its
+one tick (every voice on the PC); the link is shown once with its QR, never taken for the owner's own link; invites
+out have Cancel and each guest has Remove. A guest's arrival is said on the PC in any room, with Remove and no
+question first (`remote_api.announce` keeps who came in; the PC's own status only). The Off switch says that waiting
+work still finishes and that Remove stops a person's work at once. A guest is told once, per browser and PC
+(`web/app.js guestSaid`, the PC's name from `guest_api.status`), that they may use every voice there and that the
+owner can see and hear everything they make, the text of their speech included.
 A check lists the routes still to build; the list must be empty before sharing is switched on.
 
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).

@@ -11,7 +11,7 @@ import time
 
 from pathlib import Path
 
-from ..core import config, guest, jobs, remotelink, trash, worklist
+from ..core import config, guest, jobs, remote, remotelink, trash, worklist
 from ..frontman import history, pipeline, songs
 from ..frontman.api import _ui_defaults
 from ..safehouse import library
@@ -67,7 +67,7 @@ def check_room(mark, own=None):
 
 
 # -- a guest's views ---------------------------------------------------------------------------------------------------
-STATUS_KEYS = ("build", "client", "guest", "device", "afar", "models", "paused", "ahead", "job")
+STATUS_KEYS = ("build", "client", "guest", "pc", "device", "afar", "models", "paused", "ahead", "job")
 # a job of theirs, from its snapshot: what it is and how far along. Never its log (the PC's paths and names), the
 # engine's settings, the graphics card's numbers, a training project or what a job works on
 JOB_KEYS = ("id", "kind", "state", "title", "created", "ended", "pausing", "stage", "retry", "message", "events",
@@ -95,6 +95,7 @@ def status(mark, who: dict, build) -> dict:
     running = sorted((j for j in mine if j.state == "running"), key=lambda j: j.created)
     word = str(jobs.STATUS.get("models") or "starting").split(":")[0]
     return {"build": build, "client": "remote", "guest": True,   # (guest: the page hides the owner's controls; the gate decides)
+            "pc": remote.pc_name(),   # (what this PC is called on its people's screens: their notice names it)
             "device": who.get("name"),
             "afar": {"person": who.get("label"), "device": who.get("name"), "owner": False, "full": False},
             "models": word if word in ("ready", "loading", "starting") else "error",

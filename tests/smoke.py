@@ -23711,6 +23711,158 @@ def _guest_make():
     return f"a guest's song is checked before it is read, read once and kept as this PC's own FLAC ({live}); their covers and preparations are their own jobs, from their own songs"
 
 
+@check("sharing, the PC's card and a guest's notice (web/rooms.js renderRemote, afarSaid, removeGuest; web/app.js guestSaid; app/remote_api.announce; "
+       "app/guest_api.status): with sharing on the card has Guests: Invite someone asks a name and shows the one tick, their link is shown once with "
+       "its QR and is never taken for the owner's own, invites out have Cancel, each guest has Remove with what it does, and the Off switch says that "
+       "waiting work finishes and Remove stops it; a guest's arrival is said on the PC with Remove, which removes at once; a guest is told once where "
+       "they are and that the owner sees and hears what they make; every name is shown as text; with sharing off none of it shows")
+def u_share_page():
+    from types import SimpleNamespace
+    from undercover.app import guest_api, remote_api
+    from undercover.core import remote
+    web = ROOT / "undercover" / "web"
+    page, rooms, app = ((web / n).read_text(encoding="utf-8") for n in ("index.html", "rooms.js", "app.js"))
+    for i in ("remote-guests", "remote-invite", "remote-inviting", "remote-guest-name", "remote-guest-make", "remote-invite-make", "remote-invite-no",
+              "remote-invited", "remote-invite-qr", "remote-invite-how", "remote-invite-url", "remote-invite-copy", "remote-invites", "remote-guest-list",
+              "remote-guest-say", "remote-off-say"):
+        assert page.count(f'id="{i}"') == 1, i
+    box = page[page.index('id="remote-box"'):page.index('id="remote-unlink-wrap"')]
+    assert 'id="remote-guests" hidden' in box and 'id="remote-off-say" hidden' in box, "the Guests block isn't inside the PC's own card, hidden until the server says"
+    assert "if (s.guest) guestSaid(s);" in app and '$("#remote-guests").hidden = !sharing;' in rooms
+    assert re.search(r"^SHARING = False\b", (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8"), re.M)
+    # the server's part: a guest's arrival names who came in (for Remove); nothing else done from afar does; a guest's status names the PC
+    was = (list(remote_api.NOTICES), remote_api.SAID[0], remote_api.doctor_log, guest_api.remote.pc_name)
+    try:
+        remote_api.NOTICES.clear()
+        remote_api.doctor_log = lambda line: None
+        remote_api._heard("enrolled", {"sub": "sub-robin", "label": "Robin", "name": "Phone", "account": "robin#1", "new_guest": True, "new_owner": False})
+        assert remote_api.NOTICES[-1]["guest"] == "sub-robin" and remote_api.said()["last"]["guest"] == "sub-robin" and "robin#1" in remote_api.NOTICES[-1]["what"]
+        remote_api._heard("enrolled", {"sub": "sub-me", "label": "Me", "name": "Laptop", "new_guest": False, "new_owner": False})
+        remote_api.announce({"label": "Me", "name": "Laptop", "sub": "sub-me"}, "removed a person")
+        remote_api.announce({"label": "x"}, "did", guest={"sub": "x"})
+        assert len(remote_api.NOTICES) == 4 and all("guest" not in n for n in list(remote_api.NOTICES)[1:]), list(remote_api.NOTICES)
+        guest_api.remote.pc_name = lambda: "DESK <b>"
+        st = guest_api.status("ab" * 8, {"label": "Robin", "name": "Phone"}, "b1")
+        assert tuple(st) == guest_api.STATUS_KEYS and st["pc"] == "DESK <b>" and st["guest"] is True, st
+    finally:
+        remote_api.NOTICES.clear()
+        remote_api.NOTICES.extend(was[0])
+        remote_api.SAID[0], remote_api.doctor_log, guest_api.remote.pc_name = was[1], was[2], was[3]
+    body = r"""
+    const gone = el => el.hidden || getComputedStyle(el).display === "none" || el.closest("[hidden]") !== null;
+    const now = Date.now() / 1000, evil = '<img src=x onerror="document.title=1">';
+    const owner = { sub: "s", label: "Me", owner: true, groups: [], may_add: true, devices: [{ id: "d1", name: "Laptop", added: now - 9, added_by: "link", used: now }] };
+    const off = { state: "off", text: "", until: null, sessions: [] };
+    const base = { on: true, linked: true, full_rights: true, offered: true, unreadable: false, sharing: true, name: "DESK", host: { name: "h", site: "https://undercover.example" },
+                   site: "https://undercover.example", sites: ["https://undercover.example"], people: [owner], codes: [], notices: [],
+                   link: { state: "connected", text: "", until: null, sessions: [] } };
+    const show = st => { RM.st = { ...base, ...st }; renderRemote(); };
+    const asked = [], wasApi = api;
+    const note = (p, o) => { if (p.startsWith("/api/remote")) asked.push([p, o && o.json]); };   // (the page's own polls ask other things meanwhile)
+    document.body.dataset.client = "pc"; showTab("safehouse"); showRoom("settings");
+    await wait(500);   // (the rooms' own first reads fail here, with no server: let them say so before the card is walked)
+    $("#err").hidden = true;
+    show({ sharing: false, people: [owner, { sub: "g0", label: "Dana", owner: false, groups: ["make"], may_add: false, devices: [] }] });
+    ok("sharing off: no Guests, no Off words", gone($("#remote-guests")) && gone($("#remote-off-say")) && !gone($("#remote-box")));
+    show({});
+    ok("sharing on: Guests with Invite someone, and nothing else yet", !gone($("#remote-guests")) && !gone($("#remote-invite")) && gone($("#remote-inviting")) && gone($("#remote-invited"))
+       && gone($("#remote-guest-say")) && gone($("#remote-off-say")) && /can't train, install or delete/.test($("#remote-guests").textContent));
+    $("#remote-invite").click();
+    ok("Invite someone asks what to call them, with the one tick on", !gone($("#remote-inviting")) && $("#remote-guest-make").checked && $("#remote-guest-make").disabled
+       && /What do you call them\?/.test($("#remote-inviting").textContent) && /They can make covers and speech with every voice on this PC\./.test($("#remote-inviting").textContent));
+    api = async (p, o) => { note(p, o); throw new Error("asked"); };
+    $("#remote-guest-name").value = "   "; $("#remote-invite-make").click();   // (said before anything is awaited: read at once)
+    ok("no name: nothing is asked, and it says why", !asked.length && /Give them a name first/.test($("#err-msg").textContent));
+    $("#err").hidden = true;
+    const inv = { kind: "invite", until: now + 86000, id: "abc123abc123", label: evil, groups: ["make"] };
+    const link = "https://undercover.example/link#pc.key.code.hash";
+    api = async (p, o) => { note(p, o); return { ...base, codes: [inv], url: link, qr: "<svg id='t-inv'></svg>", until: inv.until }; };
+    $("#remote-guest-name").value = "  " + evil + " "; $("#remote-invite-make").click(); await wait(100);
+    ok("the invite is asked with their name, to make", asked.length === 1 && asked[0][0] === "/api/remote/invite" && asked[0][1].label === evil && JSON.stringify(asked[0][1].groups) === '["make"]');
+    ok("their link: the QR, the address to copy, the words", !gone($("#remote-invited")) && !!$("#remote-invite-qr #t-inv") && $("#remote-invite-url").value === link
+       && $("#remote-invite-how").textContent === evil + "'s link. Good for one person, for a day. Send it to them yourself." && gone($("#remote-inviting")) && $("#remote-guest-name").value === "");
+    ok("an invite is never taken for the owner's own link", RM.url === null && gone($("#remote-linking")) && gone($("#remote-out")) && !gone($("#remote-add-row")));
+    ok("the invite is listed with Cancel, its name as text", $$("#remote-invites [data-cancel]").length === 1 && $("#remote-invites").textContent.includes("<img src=x") && !$("#remote-box img") && document.title !== "1");
+    asked.length = 0; api = async (p, o) => { note(p, o); return { ...base, codes: [] }; };
+    $("#remote-invites [data-cancel]").click(); await wait(100);
+    ok("Cancel asks for that invite, and its address leaves the page", asked.length === 1 && asked[0][0] === "/api/remote/cancel-invite" && asked[0][1].id === "abc123abc123"
+       && gone($("#remote-invited")) && RM.invite === null && !$$("#remote-invites .sys").length);
+    show({ codes: [inv] });
+    ok("after a reload: the invite is listed, its address isn't shown again", $$("#remote-invites .sys").length === 1 && gone($("#remote-invited")) && gone($("#remote-out")));
+    show({ codes: [inv, { kind: "device", until: now + 500 }] });
+    ok("the owner's own link out is told apart from an invite", !gone($("#remote-out")) && /A link is out for another [0-9]:[0-9][0-9]\./.test($("#remote-out-left").textContent) && gone($("#remote-add-row")));
+    RM.invite = { url: link, qr: "<svg></svg>", until: inv.until, label: "Robin" };
+    show({ codes: [inv], on: false, link: off });
+    ok("off: an invite's address isn't shown (nothing would answer it), and no new one is offered", gone($("#remote-invited")) && RM.invite !== null && gone($("#remote-invite")));
+    show({ codes: [] });
+    ok("a used invite leaves the page", RM.invite === null && gone($("#remote-invited")));
+    clearInterval(RM.tick);
+    // the guests
+    const robin = { sub: "g1", label: evil, owner: false, groups: ["make"], may_add: false, account: "robin#1 <b>x</b>", devices: [{ id: "d9", name: "Phone", added: now - 5, added_by: "invite", used: now }] };
+    const came = { at: now, who: evil, device: "Phone", what: "came in as a guest with an invite (their account calls itself x)", guest: "g1" };
+    show({ people: [owner, robin], notices: [came, { at: now, who: "Me", device: "Laptop", what: "did a thing" }] });
+    ok("a guest is listed with Remove, every name as text, with what Remove does", $$("#remote-guest-list [data-remove-person]").length === 1 && $("#remote-guest-list").textContent.includes("<img src=x")
+       && $("#remote-guest-list").textContent.includes("robin#1 <b>x</b>") && !$("#remote-box img") && !gone($("#remote-guest-say"))
+       && /stops their work at once\. What they made stays on this PC/.test($("#remote-guest-say").textContent));
+    ok("the Off switch's words: waiting work finishes, Remove stops it", !gone($("#remote-off-say")) && /Work your guests already asked for still finishes; Remove stops a person's work at once\./.test($("#remote-off-say").textContent));
+    ok("the arrival's line has Remove; another line has none", $$("#remote-notices [data-shown-out]").length === 1 && $$("#remote-notices .sys").length === 2);
+    asked.length = 0; api = async (p, o) => { note(p, o); return { ...base, people: [owner], notices: [came] }; };
+    const rb = $("#remote-guest-list [data-remove-person]");
+    rb.click(); await wait(60);
+    ok("Remove in the list asks first", !asked.length && rb.classList.contains("confirm"));
+    await wait(CONFIRM_MS + 200); rb.click(); await wait(120);
+    ok("... then removes that person, and says so", asked.length === 1 && asked[0][0] === "/api/remote/remove-person" && asked[0][1].sub === "g1" && /was shown out\. Their work was stopped; what they made stays on this PC\./.test($("#err-msg").textContent)
+       && $("#err").classList.contains("info") && !$$("#remote-guest-list .sys").length && gone($("#remote-off-say")) && gone($("#remote-guest-say")));
+    ok("a guest who is gone has no Remove on their line", !$$("#remote-notices [data-shown-out]").length && $$("#remote-notices .sys").length === 1);
+    show({ people: [owner, robin], notices: [came] });
+    asked.length = 0; $("#remote-notices [data-shown-out]").click(); await wait(120);
+    ok("Remove beside the arrival's line removes that person", asked.length === 1 && asked[0][0] === "/api/remote/remove-person" && asked[0][1].sub === "g1");
+    // said on the PC in any room: a guest came in, with Remove
+    $("#err").hidden = true; RM.said = null; showRoom("system");
+    const did = (n, last) => ({ n, since: 7, last });
+    afarSaid(did(1, { who: "x", device: "y", what: "old", at: now }));
+    afarSaid(did(2, came));
+    ok("a guest's arrival is said with Remove, as text", !$("#err").hidden && $("#err-title").textContent === "A guest came in" && !$("#err-action").hidden && $("#err-action").textContent === "Remove"
+       && $("#err-msg").textContent.includes("<img src=x") && !$("#err img") && document.title !== "1");
+    asked.length = 0; $("#err-action").click(); await wait(120);
+    ok("Remove on the notice removes that person at once, with no question", asked.length === 1 && asked[0][0] === "/api/remote/remove-person" && asked[0][1].sub === "g1" && /was shown out/.test($("#err-msg").textContent) && $("#err-action").hidden);
+    afarSaid(did(3, { who: "Me", device: "Laptop", what: "did a thing", at: now }));
+    ok("another thing done from afar has no Remove", $("#err-title").textContent === "From afar" && $("#err-action").hidden);
+    afarSaid(did(4, { ...came, guest: { sub: "g1" } }));
+    ok("a notice whose guest isn't a name offers nothing", $("#err-title").textContent === "From afar" && $("#err-action").hidden);
+    api = async (p, o) => { note(p, o); throw new Error("That person isn't on this PC."); };
+    afarSaid(did(5, came)); $("#err-action").click(); await wait(120);
+    ok("a Remove that fails says so", $("#err-title").textContent === "Couldn't remove them" && /isn't on this PC/.test($("#err-msg").textContent) && !$("#err").classList.contains("info"));
+    api = wasApi; $("#err").hidden = true; showRoom("settings");
+    show({ on: false, people: [owner, robin], link: off });
+    ok("Remote off: the guests stay listed with Remove", $$("#remote-guest-list [data-remove-person]").length === 1 && gone($("#remote-off-say")) && !gone($("#remote-guest-say")));
+    clearInterval(RM.tick); clearInterval(RM.poll);
+    // a guest's own page: told once where they are and who sees what
+    document.body.dataset.client = "remote";
+    try { localStorage.clear(); } catch (e) { }
+    GUEST.told = false; $("#err").hidden = true;
+    showError("The disk is full.", "Couldn't save");
+    guestSaid({ guest: true, pc: evil });
+    ok("a guest's notice never covers a real error", $("#err-title").textContent === "Couldn't save" && !GUEST.told);
+    $("#err").hidden = true; guestSaid({ guest: true, pc: evil });
+    ok("a guest is told where they are, as text", !$("#err").hidden && $("#err-title").textContent === "You're a guest on " + evil && !$("#err img") && document.title !== "1");
+    ok("... that every voice is theirs to use, and that the owner sees and hears what they make", $("#err-msg").textContent ===
+       "You can use every voice here. What you make is yours to hear and download. The owner can see and hear everything you make here, the text of your speech included.");
+    ok("... and it stays until read", $("#err-action").textContent === "Got it" && !$("#err-action").hidden);
+    $("#err-action").click();
+    ok("Got it puts it away", $("#err").hidden);
+    GUEST.told = false; guestSaid({ guest: true, pc: evil });
+    ok("... for good, in this browser", $("#err").hidden && GUEST.told);
+    GUEST.told = false; guestSaid({ guest: true, pc: "Another PC" });
+    ok("another PC says its own", !$("#err").hidden && $("#err-title").textContent === "You're a guest on Another PC");
+    $("#err").hidden = true; GUEST.told = false; guestSaid({ guest: true, pc: { name: "x" } });
+    ok("a PC with no name to say is this PC", $("#err-title").textContent === "You're a guest on this PC");
+    $("#err").hidden = true;
+"""
+    got = _page_selftest(body)
+    return got or "the server's part and the page's markup; no Chrome here: the page walk was skipped"
+
+
 @check("sharing, a guest's share of the connection (core/remotelink.py vouch, spent, _full, room): a guest has two places and their oldest page ends for a "
        "newer one, guests together six of the eight, and the owner is let in while a guest holds a place; what the relay takes from the PC's day because of a "
        "guest is counted (a message out, a message in, a page let in, a page dropped), and at a guest's share or all guests' their pages end and nothing more "
@@ -24058,8 +24210,8 @@ def _guest_views():
         who = {"label": "Robin", "name": "Robin's phone", "owner": False, "full": False, "pid": ROBIN, "sub": "secret-account", "epk": "key"}
         jobs.STATUS["models"] = "ready"
         st = guest_api.status(ROBIN, who, "b1")
-        assert tuple(st) == guest_api.STATUS_KEYS and set(st) == {"build", "client", "guest", "device", "afar", "models", "paused", "ahead", "job"}, list(st)
-        assert st == {"build": "b1", "client": "remote", "guest": True, "device": "Robin's phone", "models": "ready", "paused": False, "ahead": 0, "job": None,
+        assert tuple(st) == guest_api.STATUS_KEYS and set(st) == {"build", "client", "guest", "pc", "device", "afar", "models", "paused", "ahead", "job"}, list(st)
+        assert st == {"build": "b1", "client": "remote", "guest": True, "pc": guest_api.remote.pc_name(), "device": "Robin's phone", "models": "ready", "paused": False, "ahead": 0, "job": None,
                       "afar": {"person": "Robin", "device": "Robin's phone", "owner": False, "full": False}}, st
         for word, said in (("loading", "loading"), ("starting", "starting"), (None, "starting"), ("error: The graphics card isn't available. Check C:\\Users\\someone", "error"), ("odd", "error")):
             jobs.STATUS["models"] = word
@@ -27115,7 +27267,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

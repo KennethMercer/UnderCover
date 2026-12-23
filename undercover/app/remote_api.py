@@ -54,17 +54,18 @@ def _heard(kind: str, info: dict):
         if info.get("new_guest"):   # (what the account calls itself, which is whatever its holder wants: said, never a check)
             theirs = f"their account calls itself {info['account']}" if info.get("account") else "their account gave no name"
             what = f"came in as a guest with an invite ({theirs})"
-        announce(info, what)
+        announce(info, what, guest=info.get("sub") if info.get("new_guest") else None)
     elif kind == "sites":
         doctor_log(f"Remote: the relay's site list wasn't taken ({info.get('why')}). The one this PC has stays.")
 
 
-def announce(who: dict, what: str):
-    """Something done from afar: one line in the Doctor's log, and a notice the PC's page shows."""
+def announce(who: dict, what: str, guest=None):
+    """Something done from afar: one line in the Doctor's log, and a notice the PC's page shows. guest: the person who
+    just came in as a guest (their sub), so the notice can offer Remove."""
     label, device = who.get("label") or "someone", who.get("name") or "a device"
     doctor_log(f"From afar: {label}'s {device}: {what}.")
     with _LOCK:
-        NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what})
+        NOTICES.append({"at": time.time(), "who": label, "device": device, "what": what, **({"guest": guest} if isinstance(guest, str) and guest else {})})
         SAID[0] += 1
 
 

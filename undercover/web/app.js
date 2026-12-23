@@ -165,6 +165,19 @@ function showError(msg, title = "Something went wrong", action = null, info = fa
 }
 $("#err-x").onclick = () => { $("#err").hidden = true; };
 
+// A guest's notice (app/guest_api.status says guest and the PC's name): once per browser and PC, kept up until read.
+// It never covers a real error; it is said at the next look instead.
+const GUEST = { told: false };
+function guestSaid(s) {
+  const pc = typeof s.pc === "string" && s.pc ? s.pc : "this PC", key = `uc-guest-told:${pc}`;
+  if (GUEST.told) return;
+  try { if (localStorage.getItem(key)) { GUEST.told = true; return; } } catch (e) { /* no storage here: once a visit */ }
+  if (!$("#err").hidden && !$("#err").classList.contains("info")) return;
+  GUEST.told = true;
+  showError("You can use every voice here. What you make is yours to hear and download. The owner can see and hear everything you make here, the text of your speech included.",
+    `You're a guest on ${pc}`, { label: "Got it", run: () => { $("#err").hidden = true; try { localStorage.setItem(key, "1"); } catch (e) { /* as above */ } } }, true);
+}
+
 const fmtTime = s => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 // over 90 min in hours, by halves, the server's own rule (jobs.eta_words; the drill-in: "259 min" read as a number to work out)
 const hoursText = s => { const x = Math.round(s / 1800) / 2, h = Number.isInteger(x) ? String(x) : `${Math.floor(x) || ""}½`; return `${h} hour${h === "1" ? "" : "s"}`; };
@@ -224,6 +237,7 @@ async function pollStatus() {
     if (s.build && !pageBuild) pageBuild = s.build;
     else if (s.build && s.build !== pageBuild) $("#uc-updated").hidden = false;
     document.body.dataset.client = s.client || "pc";   // "phone": a paired phone (phase 11); [data-pc] controls hide
+    if (s.guest) guestSaid(s);   // a guest on someone's PC (UnderCover Remote, sharing): told once where they are and who sees what
     if (typeof phoneApp === "function") phoneApp(s);   // 1.2: the away app's service worker and its alerts (phonealerts.js)
     $("#ph-move").hidden = !s.move;   // 1.2.1: a phone from before, on the home Wi-Fi ("ready": Switch; "waiting": the PC's step)
     if (s.move) { $("#ph-move-say").textContent = s.move === "ready" ? "UnderCover has a new link for this phone." : "On the PC, set up Your phone in SafeHouse's Settings to keep this phone connected."; $("#ph-move-go").hidden = s.move !== "ready"; }
