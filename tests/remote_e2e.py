@@ -459,7 +459,7 @@ class PcSession:
             b = json.loads(body.decode("utf-8"))
         except ValueError:
             b = None
-        cnf = b64u(self.key)
+        cnf = b64u(hashlib.sha256(self.key).digest())   # as core/remote.verify_assertion checks it
         ok = (isinstance(b, dict) and not w.code_used and b.get("code") == w.code
               and any(c == cnf and a == b.get("proof") for c, a in w.asserts))
         if not ok:
@@ -1017,7 +1017,8 @@ def first_visit(run: Run, page: Page, w: World, shots: Path | None, frame_checks
     run.ok(w.registered == [w.pcid], "registered the PC once, with the secret's hash", w.registered)
     run.ok(len(w.sessions) >= 1 and w.sessions[-1]["enrolled"], "the PC asked for ENROL and accepted the code and the assertion", w.errors)
     dev = w.sessions[-1].get("device_key")
-    run.ok(dev is not None and [c for c, _ in w.asserts] == [b64u(dev)], "the assertion was asked for this browser's device key")
+    run.ok(dev is not None and [c for c, _ in w.asserts] == [b64u(hashlib.sha256(dev).digest())],
+           "the assertion was asked for this browser's device key, as its SHA-256 (as the PC checks it)")
     run.ok(page.js("document.body.classList.contains('in-pc')"), "body has in-pc")
     run.ok(page.js("document.getElementById('pc-state').textContent") == "Connected", "#pc-state says Connected")
     run.ok(page.js("document.getElementById('pc-name').textContent") == "\u201cTESTPC\u201d",
