@@ -45,7 +45,7 @@ function Invoke-Installer([string]$exe, [string]$want, [string]$name) {
         $held = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
         $sha = [Security.Cryptography.SHA256]::Create()
         $got = -join ($sha.ComputeHash($held) | ForEach-Object { $_.ToString('x2') })
-        if ($got -ne $want) { Write-Log "$name`: the installer's checksum changed since it was checked; not run"; return $false }
+        if ($got -ne $want) { Write-Log "$name`: the installer's checksum changed since it was checked; not run"; $script:Mismatch = $true; return $false }
         $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $install),
                   ('/LOG="{0}"' -f ($log + '.' + $name + '.setup.log')))
         $p = Start-Process -FilePath $exe -ArgumentList $setupArgs -PassThru -Wait
@@ -69,6 +69,7 @@ if ((Get-Busy).Count) {
     exit 1
 }
 
+$script:Mismatch = $false
 $ok = Invoke-Installer $env:UC_EXE $env:UC_SHA256 'new'
 if ($ok) {
     Start-App
@@ -76,7 +77,7 @@ if ($ok) {
     Write-Log 'update: the new version did not answer within 3 minutes'
 }
 # The running version back, from its own signed installer (fetched and checked by the app before it quit).
-$why = if ($ok) { "$($env:UC_TO) didn't start." } else { 'The installer stopped partway.' }
+$why = if ($ok) { "$($env:UC_TO) didn't start." } elseif ($script:Mismatch) { "The download didn't match what was checked, so nothing was run." } else { 'The installer stopped partway.' }
 if ($env:UC_BACK -and (Test-Path -LiteralPath $env:UC_BACK)) {
     foreach ($p in Get-Busy) { try { Stop-Process -Id $p.ProcessId -Force } catch { } }
     Start-Sleep -Seconds 2

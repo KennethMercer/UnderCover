@@ -20068,6 +20068,12 @@ def u_updater():
     st = U.state()
     assert st["handing"] is None and st["waiting_for"] == "", st
     assert "to=p[\"to\"]" in src and "$env:UC_TO) didn't start." in helper and "The installer stopped partway." in helper
+    # P2 (2026-12-23): a checksum mismatch ran nothing, so it says so, not "stopped partway"; only the new installer's
+    # mismatch decides the wording (the flag is reset before it and read before the old version goes back)
+    assert "$script:Mismatch = $true; return $false }" in helper
+    assert helper.index("$script:Mismatch = $false") < helper.index("$ok = Invoke-Installer $env:UC_EXE") < helper.index("elseif ($script:Mismatch)")
+    assert "elseif ($script:Mismatch) { \"The download didn't match what was checked, so nothing was run.\" }" in helper
+    assert helper.index("elseif ($script:Mismatch)") < helper.index("$back = Invoke-Installer")
     assert "is still being made." in api and "Something new started first." in api
     js = (ROOT / "undercover" / "web" / "update.js").read_text(encoding="utf-8")
     assert "Back in about a minute." in js and "Update when it's done" in js and "Don't update" in js and "is back, as it was." in js
