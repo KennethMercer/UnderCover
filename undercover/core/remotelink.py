@@ -129,8 +129,14 @@ def unregister(old: dict):
 
 
 def _reachable(prof: dict) -> bool:
-    """A copy run by the tests (or a sandbox) connects only to a relay on this machine, never to one on the internet."""
-    return not remote._test_mode() or prof["relay"].startswith("http://127.0.0.1")
+    """A copy run by the tests (or a sandbox) connects only to a relay on this machine, or to the one host its config's
+    staging switch names (remote.chosen_host), never to any other on the internet."""
+    if not remote._test_mode() or prof["relay"].startswith("http://127.0.0.1"):
+        return True
+    try:
+        return prof == remote.chosen_host()
+    except remote.RemoteError:
+        return False
 
 
 class _Later(Exception):
@@ -962,7 +968,7 @@ class Link:
     def _connect(self, ident: dict, prof: dict):
         from . import noise   # (ImportError here: cryptography isn't installed)
         if not _reachable(prof):
-            raise _Later(600.0, "off", "A test copy connects only to a relay on this machine.")
+            raise _Later(600.0, "off", "A test copy connects only to a relay on this machine (or its staging switch's).")
         if self._polls == 0 and remote.linking() and not remote.linked():   # a first Link: nobody can have opened it yet
             self._polls = 1
             raise _Later(POLL_LINKING[0], "linking", "Waiting for the link to be opened.")

@@ -24,6 +24,10 @@ here it opens nothing, and a code never passes the relay in the clear.
 
 In test mode (storage.ALLOWED_ROOTS) the file is only written inside the test's folders, and only there may a profile
 point at this machine over plain http (a stand-in relay).
+
+The staging switch (`chosen_host`): a test copy whose config says `[remote] host = '<file>'` links to the host that
+file describes (the maintainers' staging copy of the site and relay, with its own signing key) and may reach that one
+relay on the internet. Only in test mode: a release never reads the key, and pins only HOME.
 """
 from __future__ import annotations
 
@@ -119,7 +123,7 @@ def clean_name(name, fallback: str = "") -> str:
 # ------------------------------------------------------------------------------------------------ the file
 OFFERED = True    # Remote's card and Link. A release that hides them flips this, with its check (u_remote_card): a PC
 #                   that is linked already keeps its card then; a test copy always has it (it only ever reaches a relay
-#                   on its own machine).
+#                   on its own machine, or its staging switch's: chosen_host).
 NOT_OFFERED_WHY = "UnderCover Remote isn't part of this release yet."
 
 
@@ -233,6 +237,39 @@ def clean_profile(p) -> dict:
             raise RemoteError("That host's profile has a signing key that can't be read.")
         out["keys"][kid] = x
     return out
+
+
+HOST_FILE_MAX = 4096
+
+
+def chosen_host() -> dict | None:
+    """The staging switch: the host a test copy's config names ([remote] host, an absolute path to a profile file:
+    name, site, relay, keys), checked like any other profile -> that profile, or None when none is named. Never the
+    default host (a file naming goundercover.app would be read as the app's own pin anyway): a switch that names it is
+    refused. Outside test mode always None, whatever the config says: a release links only to HOME."""
+    if not _test_mode():
+        return None
+    named = (config.CONFIG.get("remote") or {}).get("host")
+    if named in (None, ""):
+        return None
+    # (a path on this machine: a network share's, \\host\share or //host/share, would reach another machine to read it)
+    f = Path(named) if isinstance(named, str) and not named.startswith(("\\", "//")) and "\0" not in named else None
+    if f is None or not f.is_absolute():
+        raise RemoteError("The staging switch ([remote] host) must be the full path of a profile file on this PC.")
+    try:
+        with open(f, "rb") as fh:
+            raw = fh.read(HOST_FILE_MAX + 1)
+        data = json.loads(raw.decode("utf-8")) if len(raw) <= HOST_FILE_MAX else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        raise RemoteError("The staging switch's profile file can't be read.")
+    live = {urlsplit(a).hostname for a in (HOME["site"], HOME["relay"], *RETIRED)}
+    relay = _address(data.get("relay"), site=False)
+    if _address(data.get("site"), site=True) in (HOME["site"], *RETIRED) or (relay and urlsplit(relay).hostname in live):
+        # (its site or its relay: a test copy never reaches the live relay, whatever a profile file says)
+        raise RemoteError("The staging switch names the live host; it is only for another one.")
+    return clean_profile(data)
 
 
 def _clean_state(data: dict) -> dict:
