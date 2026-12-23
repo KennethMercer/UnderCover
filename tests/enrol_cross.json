@@ -1,0 +1,6 @@
+{
+ "about": "UnderCover Remote's enrolment cross-vector: the cnf the shell sends the relay for its device key (remote/web/door.js assertion) must be the one the PC checks (undercover/core/remote.verify_assertion): the key's SHA-256, base64url. The key is the browser's static key in tests/noise_cross.json, the one the PC hears in the handshake.",
+ "pcid": "0123456789abcdef0123456789abcdef",
+ "device_public": "e1ca9648edfed99edafa90529ed7788b6f3ad47fd0b0fd83fa1e1a281f955167",
+ "cnf": "QQwkA_c8mfHBSOcOkAeVTJedErbYnkr2Y03rKW4uwxY"
+}

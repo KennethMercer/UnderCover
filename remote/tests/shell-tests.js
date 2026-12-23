@@ -7,6 +7,7 @@ import * as wire from "../web/wire.js";
 import * as S from "../web/session.js";
 import { cleanSaved, cleanPc } from "../web/store.js";
 import { staticPath } from "../web/host.js";
+import * as door from "../web/door.js";
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const ok = (cond, what) => { if (!cond) throw new Error(what || "check failed"); };
@@ -315,6 +316,23 @@ async function sessionFrames(load) {
   return `${v.frames.length} frames`;
 }
 
+// the enrolment proof's cnf: what the shell asks the relay to vouch for is the cnf the PC checks (tests/enrol_cross.json,
+// checked on the PC's side by smoke's u_remote_cnf against core/remote.verify_assertion). Sent as a fetch would send it.
+async function enrolProof(load) {
+  const v = await load("enrol_cross.json");
+  const unhex = s => Uint8Array.from(s.match(/../g) || [], x => parseInt(x, 16));
+  const was = globalThis.fetch, sent = [];
+  globalThis.fetch = async (url, init) => { sent.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ assertion: "aa.bb.cc" }), { status: 200, headers: { "Content-Type": "application/json" } }); };
+  try {
+    eq(await door.assertion("a-token", v.pcid, unhex(v.device_public)), "aa.bb.cc", "the relay's assertion");
+  } finally { globalThis.fetch = was; }
+  eq(sent.length, 1, "one request");
+  ok(sent[0].url.endsWith("/relay/assert"), "to the relay's /assert");
+  eq(sent[0].body, { token: "a-token", pcid: v.pcid, cnf: v.cnf }, "what the relay is asked to vouch for");
+  return "the cnf the PC checks";
+}
+
 // a PC's saved settings: counted as the frame's shim counts them (two bytes a character), one too big left out alone
 function savedSettings() {
   const cap = 256 * 1024;
@@ -352,6 +370,7 @@ export const SHELL_CHECKS = [
   ["a PC's saved settings (web/store.js): the shim's count, one too big left out alone", savedSettings],
   ["a PC's own name for itself (web/store.js): apart from the person's, no format characters", pcNames],
   ["the session's frames, byte for byte (tests/session_frames.json)", sessionFrames],
+  ["the enrolment proof names the device key as the PC checks it (tests/enrol_cross.json)", enrolProof],
   ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],
   ["the session: windows both ways", sessionWindows],
   ["the session: enrolment, refusals and endings", sessionEnrolAndEndings],
