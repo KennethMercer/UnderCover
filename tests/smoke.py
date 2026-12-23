@@ -19515,21 +19515,27 @@ def u_sandbox_game():
         for d in ("sb", "sb2"):   # (sandbox_server makes its root before the config)
             (root / d).mkdir()
         user = ("[gpu]\nbackend = 'rocm'\n\n[game_pause]\nask = true\nnever_ask = ['game.exe']\n\n"   # asking, a game on never_ask
-                "[vault]\nfolder = 'E:\\\\Vault'\nsize = 'everything'\n")                              # and a vault drive
+                "[vault]\nfolder = 'E:\\\\Vault'\nsize = 'everything'\n\n"                            # and a vault drive
+                "[remote]\nhost = 'C:\\\\elsewhere\\\\profile.json'\n")                             # and a staging switch
         cfg, mine = _sandbox_config(root / "sb", {"models_dir": root / "models"}, user=user)
         got = tomllib.loads(cfg.read_text(encoding="utf-8"))
         assert got["game_pause"] == {"ask": False}, got.get("game_pause")   # replaced, not merged
         assert got["gpu"] == {"backend": "rocm"} and {k: Path(v) for k, v in got["paths"].items()} == mine, got
         assert got["vault"] == {"folder": ""}, got.get("vault")   # the user's vault drive never comes along (2026-11-08)
+        assert "remote" not in got, got.get("remote")   # nor a staging switch: a sandbox names its own host or none
+        (root / "sb3").mkdir()
+        cfg3, _ = _sandbox_config(root / "sb3", {"models_dir": root / "models"}, user=user, remote_host=root / "staging.json")
+        assert tomllib.loads(cfg3.read_text(encoding="utf-8"))["remote"] == {"host": str(root / "staging.json")}
         cfg2, _ = _sandbox_config(root / "sb2", {"models_dir": root / "models"}, user="")   # no user config at all
         got2 = tomllib.loads(cfg2.read_text(encoding="utf-8"))
         assert got2["game_pause"] == {"ask": False} and got2["vault"] == {"folder": ""}, got2
-    return "[game_pause] ask = false and [vault] off over the user's own, the rest kept; paths in the sandbox"
+    return "[game_pause] ask = false, [vault] off and [remote] the sandbox's own over the user's, the rest kept; paths in the sandbox"
 
 
-def _sandbox_config(root: Path, real: dict, user: str | None = None) -> tuple[Path, dict]:
+def _sandbox_config(root: Path, real: dict, user: str | None = None, remote_host: Path | None = None) -> tuple[Path, dict]:
     """The sandbox's config.toml: the real settings (user: that text instead, for the check) with [paths] replaced
-    and the game question off. Asserted before anything starts: every folder but the read-only model files is inside
+    and the game question off. [remote] is the sandbox's own: none, or with remote_host the staging switch's profile
+    file (core/remote.chosen_host), never what the user's file says. Asserted before anything starts: every folder but the read-only model files is inside
     `root`."""
     import re
     import tomllib
@@ -19547,6 +19553,7 @@ def _sandbox_config(root: Path, real: dict, user: str | None = None) -> tuple[Pa
     # the user's vault folder never comes along: vault.start() runs at server start and backs the library up when the
     # GPU is idle, so a sandbox inheriting it would put its copied voices into the user's real vault (a_vault sets its own)
     text = config.replace_section(text, "vault", "[vault]\nfolder = ''\n\n")
+    text = config.replace_section(text, "remote", None if remote_host is None else f"[remote]\nhost = '{Path(remote_host)}'\n\n")
     cfg = root / "config.toml"
     cfg.write_text(text, encoding="utf-8")
     got = {k: Path(v) for k, v in tomllib.loads(text)["paths"].items()}
@@ -19610,9 +19617,10 @@ def _sandbox_fixtures(root: Path, real: dict, mine: dict, full: bool = False) ->
 
 
 @contextlib.contextmanager
-def sandbox_server(port: int, gpu_lock: bool = True, full: bool = False):
+def sandbox_server(port: int, gpu_lock: bool = True, full: bool = False, remote_host: Path | None = None):
     """Start a sandbox server, point this process's own config and the app's guards at the same scratch folders (so
-    checks that touch folders directly stay inside it too), and stop and remove everything afterwards. With gpu_lock
+    checks that touch folders directly stay inside it too), and stop and remove everything afterwards. remote_host:
+    the staging switch's profile file, for a live test against the staging relay (dev tools). With gpu_lock
     (every sandbox run: covers, separation and speech load models; --full trains and transcribes too) the
     cross-process GPU lock is taken first, waiting for another run to finish, and let go at the very end. smoke-full.ps1's
     own lock is a different file (smoke-full.lock), so a run under it never waits on itself."""
@@ -19633,7 +19641,7 @@ def sandbox_server(port: int, gpu_lock: bool = True, full: bool = False):
     saved = (dict(config.CONFIG["paths"]), config.CONFIG_FILE, storage.ALLOWED_ROOTS, BASE)
     proc = log = None
     try:
-        cfg, mine = _sandbox_config(root, real)
+        cfg, mine = _sandbox_config(root, real, remote_host=remote_host)
         _sandbox_fixtures(root, real, mine, full)
         env = {**os.environ, "UNDERCOVER_CONFIG": str(cfg), "UNDERCOVER_TEST_ROOTS": str(root), "UNDERCOVER_PHONE_ADDR": PHONE_ADDR,
                "UNDERCOVER_NO_BACKFILL": "1"}   # (rc-preview: the checks expect the queue as they left it)
@@ -24995,6 +25003,99 @@ def u_remote_sites():
     return f"{len(bad) + 1} lists refused; first site, the pick, restart, Unlink, another host, another key; the connector's asking"
 
 
+@check("Remote's staging switch (core/remote.chosen_host): a test copy whose config says [remote] host = '<profile file>' links to that host and may reach that one relay on the internet; nothing named, the default host; refused and nothing changed: a path that isn't full or is a network share's (never opened), a file that's missing, too big or not a profile, one naming the live host or its earlier address, as its site or its relay; outside test mode the key is never read; a release pins only the live key")
+def u_remote_staging():
+    import tempfile
+    from types import SimpleNamespace
+    from undercover.app import remote_api
+    from undercover.core import config, remote, storage
+    from undercover.core import remotelink as L
+    kid, x, _ = _remote_signer("uc-staging-test-1")
+    assert list(remote.HOME["keys"]) == ["uc-enrol-goundercover-1"], remote.HOME["keys"]   # (a release: the live key alone)
+    stage = {"name": "staging", "site": "https://staging.example", "relay": "https://staging.example/relay", "keys": {kid: x}}
+    with isolated_data(), tempfile.TemporaryDirectory(prefix="uc-staging-") as t:
+        remote.forget_cache()
+        said = []
+        h = SimpleNamespace(afar=None, _body=lambda: {}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
+
+        def link():
+            assert remote_api.handle(h, "POST", "/api/remote/link")
+            return said.pop()
+
+        def switch(v):
+            config.CONFIG["remote"] = {"host": v}
+        f = Path(t) / "staging.json"
+        f.write_text(json.dumps(stage), encoding="utf-8")
+        try:
+            config.CONFIG.pop("remote", None)
+            assert remote.chosen_host() is None and link()[1]["url"].startswith(remote.HOME["site"] + "/link#")
+            assert not L._reachable(stage) and L._reachable({"relay": "http://127.0.0.1:9"})
+            switch("")
+            assert remote.chosen_host() is None
+            switch(str(f))
+            assert remote.chosen_host() == stage and L._reachable(stage)
+            first = link()[1]["url"]
+            assert first.startswith("https://staging.example/link#") and remote.profile() == stage, first
+            again = link()[1]["url"]   # (the same host again: the PC keeps its name there)
+            assert again.startswith("https://staging.example/link#") and again.split("#")[1].split(".")[0] == first.split("#")[1].split(".")[0]
+            assert not L._reachable({**stage, "relay": "https://other.example/relay"}) and not L._reachable(remote.HOME)
+            # refused: the route says why, the PC keeps the host it had, and no relay on the internet is reachable
+            big = Path(t) / "big.json"
+            big.write_text(json.dumps({**stage, "pad": "x" * remote.HOST_FILE_MAX}), encoding="utf-8")
+            odd = {"a relative path": "staging.json", "a missing file": str(Path(t) / "nothing.json"), "a file too big": str(big),
+                   "not a path but a list": ["x"], "a network share": "\\\\127.0.0.1\\c$\\staging.json",
+                   "a network share, forward": "//127.0.0.1/c$/staging.json", "a NUL": str(f) + "\0"}
+            for name, body in (("not JSON", "{"), ("not a profile", "[]"), ("no keys", json.dumps({**stage, "keys": {}})),
+                               ("an http relay", json.dumps({**stage, "relay": "http://staging.example/relay"})),
+                               ("the live host", json.dumps({**stage, "site": "https://goundercover.app"})),
+                               ("the live host, spelled otherwise", json.dumps({**stage, "site": "https://GoUnderCover.app:443/"})),
+                               ("the live host's earlier address", json.dumps({**stage, "site": remote.RETIRED[0]})),
+                               ("the live relay", json.dumps({**stage, "relay": remote.HOME["relay"]})),
+                               ("the live relay, spelled otherwise", json.dumps({**stage, "relay": "https://GOUNDERCOVER.app:443/relay/"})),
+                               ("the live host's earlier relay", json.dumps({**stage, "relay": remote.RETIRED[0] + "/relay"}))):
+                one = Path(t) / f"{len(odd)}.json"
+                one.write_text(body, encoding="utf-8")
+                odd[name] = str(one)
+            opened, real_open = [], open
+
+            def watched(p, *a, **k):
+                opened.append(str(p))
+                return real_open(p, *a, **k)
+            for name, v in odd.items():
+                switch(v)
+                try:
+                    remote.chosen_host()
+                    raise AssertionError(f"{name}: taken")
+                except remote.RemoteError:
+                    pass
+                got = link()
+                assert got[0] in (400, 409) and remote.profile() == stage, (name, got)
+                assert not L._reachable(stage), name
+                if name.startswith(("a network share", "a NUL")):
+                    import builtins
+                    builtins.open = watched
+                    try:
+                        try:
+                            remote.chosen_host()
+                        except remote.RemoteError:
+                            pass
+                    finally:
+                        builtins.open = real_open
+                    assert not opened, (name, opened)
+            # outside test mode (a release): the key is never read, whatever it says
+            switch(str(f))
+            was = storage.ALLOWED_ROOTS
+            try:
+                storage.ALLOWED_ROOTS = None
+                assert remote.chosen_host() is None
+            finally:
+                storage.ALLOWED_ROOTS = was
+        finally:
+            config.CONFIG.pop("remote", None)
+            remote.forget_cache()
+    return f"the switch's host linked and reachable, nothing else; {len(odd)} switches refused with the host kept; ignored outside test mode"
+
+
 @check("Remote on the PC, the connection (core/remotelink.py) against a stand-in relay on loopback: it asks whether it is registered while a Link code is out, connects with a ticket, and later with its pass and no secret; an unknown device may only enrol; a known one is vouched for and told who it is; requests and answers pass sealed, with windows both ways (an upload past the window waits for credit, a download stops at the window until the browser grants more), in a few relay messages; refused: a changed or replayed message, a request before enrolling, a used code, more body than said, a stream number reused, a seventeenth request at once, a handshake that never finishes, a first handshake message sent again (no place, not listed, not marked as used); a removed device's sessions end at once; a used-up share waits, an unknown PC drops its pass, Remote off hangs up; the shell's frame vectors (tests/session_frames.json) are the bytes this end builds; what waits for the connection is capped, and a body waits past the cap; a session whose id answers for another key is nobody; a session that keeps asking past its sixteen is ended after a run of refusals; pushed status: nothing is looked at until a page says it watches, then it is told the whole state, only the part that changed, \"still so\" when nothing did, soon after its own change, once a minute while hidden, to ask for a part too large for a frame, and that watching ended when an answer wasn't a plain 200; a WATCH that can't be read ends that session; nothing with a secret is sent to a browser")
 def u_remote_link():
     import hashlib
@@ -27166,7 +27267,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

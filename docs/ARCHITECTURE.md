@@ -1119,7 +1119,10 @@ outgoing WebSocket to its relay (`core/remotelink.py`), asked for with a one-min
 for a signed pass so the secret is rarely sent. That request is never redirected. While a first Link code is out the
 PC asks whether it is registered yet: after 15 s, every 10 s to two minutes, then every 30 s. The connection backs off from 1 s to
 60 s, waits until 00:00 UTC when the relay says a share is used up, and hangs up within a second of Remote being
-switched off. A copy run by the tests or a sandbox connects only to a relay on its own machine.
+switched off. A copy run by the tests or a sandbox connects only to a relay on its own machine, or to the one host
+its config's staging switch names (`[remote] host`, the full path of a profile file: `remote.chosen_host`), the
+maintainers' staging copy of the site and relay with a signing key of its own; Link then links to that host. A
+release never reads that key and pins only the live one.
 
 - **Who may come in** is `core/remote.py` and its file `remote.json`, next to the config (this PC's name at the relay,
   its secret and its private key; the people and their device keys; codes, stored hashed). The vault and the

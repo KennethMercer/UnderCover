@@ -144,7 +144,8 @@ def _route(h, method: str, p: str):
             raise RemoteError("Linking is done at the PC.", 403)
         if not remote.offered():
             raise RemoteError(remote.NOT_OFFERED_WHY, 409)
-        got = remote.link_code()
+        host = remote.chosen_host()   # (a test copy's staging switch; None in a release)
+        got = remote.link_code(host if host is not None and host != remote.profile() else None)
         if not remote.enabled():
             remote.set_enabled(True)
         doctor_log("Remote: a link was made at the PC (10 minutes, one use).")
