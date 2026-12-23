@@ -357,8 +357,12 @@ details.adv[open] summary { border-bottom: 1px solid var(--line); }
 .shape .sh-edge::before { content: ""; position: absolute; left: 6px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--fg); }
 .shape .sh-edge.moving::before, .shape .sh-edge:focus-visible::before { width: 3px; left: 5px; background: var(--accent); }
 .shape .sh-edge:disabled { cursor: default; opacity: .4; }
-.shape .sh-rail { position: relative; height: 6px; }
-.shape .sh-rail i { position: absolute; top: 0; width: 1px; height: 6px; background: var(--muted); opacity: .6; }
+.shape .sh-rail { position: relative; height: 18px; }
+.shape .sh-rail i { position: absolute; bottom: 0; width: 1px; height: 4px; background: var(--muted); opacity: .6; }
+.shape .sh-rail b { position: absolute; top: 0; padding-left: 3px; border-left: 1px solid var(--line); font: 500 11px/12px var(--mono); color: var(--muted); text-transform: capitalize; white-space: nowrap; }
+.shape .sh-legline { display: flex; gap: 6px 16px; justify-content: space-between; flex-wrap: wrap; align-items: center; font-size: 12.5px; }
+.shape .sh-legline .sh-legend { margin: 0; }
+.shape .sh-edge.landing::before { background: none; border-left: 2px dashed var(--fg); }
 .shape .sh-bandsbox .busy, .shape .sh-bandsbox .land-say { margin: 0; }
 .shape .lyr { display: grid; gap: 2px; padding: 4px 0; max-height: 60vh; overflow: auto; }
 .shape .lyr .sec { margin: 12px 0 2px; font: 500 12px var(--mono); color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
@@ -385,6 +389,8 @@ body.deep .shape .land { display: inline-block; }
 .shape .land.dip, .shape .deeplegend i.dip { background: color-mix(in srgb, var(--warn) 55%, transparent); }
 .shape .land.none, .shape .deeplegend i.none { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
 .shape .sh-bar { display: grid; gap: 12px; padding: 12px 16px; border-radius: var(--r); background: var(--panel-2); }
+/* (a stretch is picked: its menu stays on screen under the list, however far down the list runs) */
+.shape .sh-bar { position: sticky; bottom: 12px; z-index: 5; box-shadow: 0 6px 20px rgb(0 0 0 / .28); }
 .shape .sh-bar .pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
 .shape .sh-bar .pick q { font-weight: 600; overflow-wrap: anywhere; }
 .shape .sh-t { font: 500 12.5px var(--mono); color: var(--muted); }
