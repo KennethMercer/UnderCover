@@ -53,9 +53,11 @@ export async function ticket(token, pcid) {
 export async function register(token, pcid, secretHash) { await post("/register", { token, pcid, secret_hash: secretHash }); }
 export async function unregister(token, pcid) { await post("/unregister", { token, pcid }); }
 
-// The relay vouches that this Discord account holds this device key, for this PC, for five minutes.
+// The relay vouches that this Discord account holds this device key, for this PC, for five minutes. cnf is the key's
+// SHA-256, as the PC checks it (core/remote.verify_assertion), never the key itself.
 export async function assertion(token, pcid, devicePub) {
-  const d = await post("/assert", { token, pcid, cnf: b64u(devicePub) });
+  const cnf = b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", devicePub)));
+  const d = await post("/assert", { token, pcid, cnf });
   if (typeof d.assertion !== "string" || !JWS.test(d.assertion)) throw new DoorError(SAY.bad, "bad");
   return d.assertion;
 }
