@@ -59,7 +59,10 @@ MAX_REQ = 16384                # a REQ's JSON
 MAX_PATH = 2048
 MAX_WATCH = 64                 # a WATCH's JSON
 HANDSHAKE_S = 10.0             # from "open" to a finished handshake, and from HELLO to ENROL or to a first frame
-WAITING = 4                    # sessions not yet vouched for
+WAITING = 4                    # sessions not yet vouched for: a stranger's (the relay says nothing of who it is)
+LANE_WAITING = 2               # and as many again for the owner's pages, and for an account let in here before, each
+                               # (the relay's open note says own or known): strangers can't keep them waiting. Only
+                               # waiting: who gets in is still the device key and this PC's record
 SESSIONS = 8                   # vouched sessions (the relay's own number)
 # guests (sharing): what they may take of the connection, so the owner is never shut out of their own PC by them
 GUEST_SESSIONS = 2             # one guest's pages at once: a third ends their oldest
@@ -304,6 +307,7 @@ class Session:
         self._refused = 0                 # requests refused in a row for being too many (a refusal is a frame too)
         self.watch: dict | None = None    # pushed status, once the browser asked: {on, hidden, soon, sent, at, said}
         self.vouched = False              # let in at the relay (Link.vouch): from then the relay charges this PC for it
+        self.lane = None                  # while it waits: "own", "known" or None (a stranger), as the relay's open note said
         self.arrived = 0                  # relay messages from this page since it was let in, and how many in all the
         self.allowed = None               # relay has been told it may pass on (a guest's page; None: no limit)
 
@@ -1066,10 +1070,14 @@ class Link:
         elif note.get("t") == "open":
             if old is not None:
                 old.close(tell=False)
-            waiting = sum(1 for s in list(self._sessions.values()) if s.state != "open")
-            if waiting >= WAITING or len(self._sessions) >= SESSIONS + WAITING:
+            own, known = note.get("own") is True, note.get("known") is True
+            lane = "own" if own and not known else "known" if known and not own else None   # (anything else: a stranger)
+            waiting = sum(1 for s in list(self._sessions.values()) if s.state != "open" and s.lane == lane)
+            if waiting >= (WAITING if lane is None else LANE_WAITING) or len(self._sessions) >= SESSIONS + WAITING + 2 * LANE_WAITING:
                 return self._note({"t": "drop", "s": n})
-            self._sessions[n] = Session(self, n, noise.Handshake(False, key, prologue))
+            s = Session(self, n, noise.Handshake(False, key, prologue))
+            s.lane = lane
+            self._sessions[n] = s
 
     def _relay_data(self, message: bytes):
         try:

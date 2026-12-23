@@ -21053,10 +21053,11 @@ class _FakeBrowser:
         self.t = None
         self.sid = 0
 
-    def open(self, m1_change=None, ready=True):
-        """-> HELLO. ready: answer a known device's HELLO with READY, as the shell does (the PC lets it in on that)."""
+    def open(self, m1_change=None, ready=True, **lane):
+        """-> HELLO. ready: answer a known device's HELLO with READY, as the shell does (the PC lets it in on that).
+        lane: what the relay's open note says of the visitor (own=True, known=True)."""
         from undercover.core import noise
-        self.relay.note(t="open", s=self.n)
+        self.relay.note(t="open", s=self.n, **lane)
         hs = noise.Handshake(True, self.key, noise.prologue(self.pcid), rs=self.pc_public)
         self.m1 = m1 = hs.write_message(b"")
         self.relay.data(self.n, [m1_change(m1) if m1_change else m1])
@@ -25268,6 +25269,22 @@ def u_remote_link():
             for n in range(91, 91 + L.WAITING + 1):
                 relay.note(t="open", s=n)
             relay.saw("drop", 91 + L.WAITING, 5)
+            # ... but the owner's page, and an account let in here before, each have places of their own (the relay's
+            # open note says own or known): strangers waiting don't turn them away
+            assert L.LANE_WAITING == 2
+            bo = _FakeBrowser(relay, 120, parts["pcid"], parts["public"], key=b1.key)
+            assert bo.open(own=True)[0] == L.HELLO and bo.get("/who")[0] == 200, "the owner was turned away by strangers waiting"
+            drops = lambda n: any(x == {"t": "drop", "s": n} for x in relay.notes)
+            for n, lane in ((121, {"own": True}), (122, {"own": True}), (124, {"known": True}), (125, {"known": True})):
+                relay.note(t="open", s=n, **lane)
+            for n, lane in ((123, {"own": True}), (126, {"known": True}), (127, {"own": True, "known": True}), (128, {"own": "true"}),
+                            (129, {"known": 1}), (130, {"own": False})):   # (a lane full; anything else is a stranger, and theirs is full)
+                relay.note(t="open", s=n, **lane)
+                relay.saw("drop", n, 5)
+            time.sleep(0.3)
+            assert not any(drops(n) for n in (121, 122, 124, 125)), "a lane's own place was refused"
+            assert {s.lane for s in link._sessions.values() if s.state != "open"} == {None, "own", "known"}
+            relay.saw("drop", 121, 12), relay.saw("drop", 125, 12)   # (they wait their time like any)
             relay.saw("drop", 90 + L.WAITING, 8)   # (and the ones that waited run out)
             # a removed device: its sessions end now, and its key is unknown from then on
             assert link.status()["sessions"] and all(s["device"] == me for s in link.status()["sessions"])
