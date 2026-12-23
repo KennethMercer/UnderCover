@@ -20006,6 +20006,14 @@ def u_updater():
     assert not U.may_check(7860, 7860)[0] or (ST.ALLOWED_ROOTS is None and U.RELEASE_KEYS)   # (test mode, no key: never)
     if not U.RELEASE_KEYS:
         assert U.check_now(force=True) is None and not U.may_check(7860, 7860)[0]   # (nothing asked without a key)
+    # the pinned keys: two, each a raw 32-byte Ed25519 public key under the id release_key.py gives it (sha-256, 12 hex)
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    import hashlib
+    assert len(U.RELEASE_KEYS) == 2, U.RELEASE_KEYS
+    for kid, pub in U.RELEASE_KEYS.items():
+        raw = base64.b64decode(pub, validate=True)
+        Ed25519PublicKey.from_public_bytes(raw)
+        assert len(raw) == 32 and RK.key_id(raw) == kid == hashlib.sha256(raw).hexdigest()[:12], kid
     # after an update: the helper's result (with Windows PowerShell's byte-order mark) is read; the installers stay
     # until the helper has said how it ended, since it may still need the running version's to put it back
     ah = tmp / "after"

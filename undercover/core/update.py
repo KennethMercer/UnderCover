@@ -41,9 +41,11 @@ from .config import ROOT
 
 # The release keys this app trusts: {key id: raw Ed25519 public key, base64}. Two from the first signed release on (the
 # second is the spare, kept apart), so a lost key doesn't stop updates and a stolen one can be dropped by a release the
-# spare signs. Empty until the maintainer makes the keys (installer/release_key.py): then no release verifies, and the
-# check says so plainly.
-RELEASE_KEYS: dict[str, str] = {}
+# spare signs. Made with installer/release_key.py; the private keys and their passphrases never touch either repository.
+RELEASE_KEYS: dict[str, str] = {
+    "eda14c35e00e": "nFBl7MfCAkgR8vSUuwBIMDX8/80VZedANcoOWSyMo+0=",   # the main key
+    "3fbc54ecde06": "rfljGEk/eYDVp+y2gyrYHkrhMNzrZf4rfFupaXUl27E=",   # the spare, kept apart
+}
 CONTEXT = b"undercover-release/1\n"    # what is signed: this line, then the release file's bytes
 
 REPO = "https://github.com/KennethMercer/UnderCover"
