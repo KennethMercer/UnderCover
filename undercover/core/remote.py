@@ -133,8 +133,8 @@ def offered() -> bool:
     return _UNREADABLE[0] is not None   # (a record that can't be read may be a linked PC's: its card says why Remote is off)
 
 
-SHARING = False   # Inviting people. Off until every part of it is built and reviewed: no invite is made and none is
-#                   taken while it is off, on a test copy too (the checks switch it on for themselves).
+SHARING = True    # Inviting people. Every part built and reviewed; off, no invite is made and none is taken (a
+#                   release that holds sharing back flips this and its checks).
 NO_SHARING_WHY = "Inviting people isn't part of this release yet."
 NOT_SHARED = "This PC isn't shared with this account."
 

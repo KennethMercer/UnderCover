@@ -21166,7 +21166,7 @@ def u_remote_invite():
             on_disk = lambda: json.loads(remote.state_file().read_text(encoding="utf-8"))
             # off: no invite is made, and one that is somehow in the file is not taken
             remote.SHARING = False
-            assert was is False, "sharing is switched on: it opens with its last slice, on MasterPlan's word"
+            assert was is True, "sharing is switched off in the code: only a release that holds it back flips this"
             assert refused(remote.invite_code, "Robin", status=409) and not remote.public()["sharing"] and not remote.public()["codes"]
             r = server._Replay("/api/remote/invite", {"label": "Robin"})
             assert remote_api.handle(r, "POST", "/api/remote/invite") and r.status == 409 and not remote.public()["codes"], r.status
@@ -22463,7 +22463,7 @@ def _guest_gate():
             getattr(server, a).handle = f
         for n, f in real_own.items():
             setattr(server.Handler, n, f)
-    assert remote.SHARING is False, "sharing is switched on in the code: that is its last part's, on MasterPlan's word"
+    assert remote.SHARING is True, "sharing is switched off in the code: only a release that holds it back flips this (and this check)"
     return f"{len(samples)} routes asked as a guest: {counts['all']} every guest's, {counts['make']} for those who make, {counts['no']} never; {len(built)} answered, {len(not_yet)} still to build"
 
 
@@ -22670,7 +22670,7 @@ def _guest_reads():
         (remote.SHARING, remote.current_marks, speak._mp3, jobs.ORIGIN.h, jobs.RUNNING.job, remote.touch, server.voices_json, speak.voices, speak.plan,
          speakeasy_api._estimate, pipeline.song_key) = real
         core_voices.listed_voices, service.speaking_pitch, service.cadence_pack, service.print_vote = real_engine
-    assert remote.SHARING is False
+    assert remote.SHARING is True
     return "a guest's lists, a song and its key, files, voices and SpeakEasy's reads: their own, by their keys"
 
 
@@ -23815,7 +23815,7 @@ def _guest_make():
         jobs._MADE.update(real_made)
         storage.MOVING.clear()
         voices.listed_voices = real_listed
-    assert remote.SHARING is False and jobs.JOBS is real[5]
+    assert remote.SHARING is True and jobs.JOBS is real[5]
     return f"a guest's song is checked before it is read, read once and kept as this PC's own FLAC ({live}); their covers and preparations are their own jobs, from their own songs"
 
 
@@ -23839,7 +23839,7 @@ def u_share_page():
     assert 'document.body.toggleAttribute("data-guest", !!s.guest);' in app and "if (s.guest) guestSaid(s);" in app
     assert "body[data-guest] [data-noguest] { display: none !important; }" in (ROOT / "undercover" / "web" / "app.css").read_text(encoding="utf-8")
     assert '$("#remote-guests").hidden = !sharing;' in rooms
-    assert re.search(r"^SHARING = False\b", (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8"), re.M)
+    assert re.search(r"^SHARING = True\b", (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8"), re.M)
     # the server's part: a guest's arrival names who came in (for Remove); nothing else done from afar does; a guest's status names the PC
     was = (list(remote_api.NOTICES), remote_api.SAID[0], remote_api.doctor_log, guest_api.remote.pc_name)
     try:
@@ -26183,7 +26183,7 @@ def u_trash_afar():
     import threading
     from types import SimpleNamespace
     from undercover.app import phone_api, remote_api, server, trash_api
-    from undercover.core import jobs, storage, themes, trash
+    from undercover.core import jobs, remote, storage, themes, trash
     from undercover.core.config import path
     from undercover.core.voices import ModelError
     from undercover.doubleagent import api as da_api, project as P
@@ -26233,10 +26233,10 @@ def u_trash_afar():
             routes = {"cover": f"/api/library/covers/{ids['cover']}", "speech": f"/api/library/speech/{ids['speech']}", "song": f"/api/library/songs/{ids['song']}",
                       "theme": f"/api/themes/{ids['theme']}", "project": f"/api/train/projects/{ids['project']}"}
             # ---- who may: not a friend, not with full rights off; and each kind's own "in use" comes first
-            for who, word in ((friend, "owner"), (plain, "Full rights")):
+            for who, words in ((friend, ("owner", remote.NOT_SHARED)), (plain, ("Full rights",))):   # (a friend with no mark here: refused at the door)
                 for kind, pth in routes.items():
                     status, got = run(who, "DELETE", pth)
-                    assert status == 403 and word in got["error"], (kind, status, got)
+                    assert status == 403 and any(w in got["error"] for w in words), (kind, status, got)
                 for m, pth in (("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty")):
                     assert run(who, m, pth, None if m == "GET" else {})[0] == 403, (who["label"], m, pth)
             storage.MOVING = True
@@ -27076,7 +27076,7 @@ def u_remote_card():
     # the flag
     src = (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8")
     assert re.search(r"^OFFERED = True\b", src, re.M), "Remote is hidden in the tree: only a release that hides it flips this (and this check)"
-    assert re.search(r"^SHARING = False\b", src, re.M), "inviting people is on in the tree: that comes with sharing's last part, not with the card"
+    assert re.search(r"^SHARING = True\b", src, re.M), "inviting people is off in the tree: only a release that holds sharing back flips this"
     said = []
     h = SimpleNamespace(afar=None, _body=lambda: {"on": True}, _json=lambda d, *a: said.append(("json", d)), _error=lambda m, s=400: said.append((s, m)))
     with isolated_data():
