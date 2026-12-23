@@ -18,7 +18,12 @@ export const JWKS_URL = ISSUER + "/.well-known/jwks.json";
 export const DAY = 25000;          // everything the relay may use in a day (UTC)
 export const PER_PC = 8000;        // one account's PCs, together
 export const PER_SUB = 8000;       // one Discord account
-export const PRE_DAY = 2000;       // connections that never got as far as a PC vouching for them
+// What one PC's strangers (accounts it hasn't let in within KNOWN_DAYS) may cost in a day before it vouches for them.
+// Per PC, never one pool for the whole relay: strangers at one PC can't keep anyone out of another, and the PC's
+// owner and the accounts it knows never draw on it (the maintainers' notes, prepool).
+export const PRE_PC_DAY = 400;
+export const KNOWN_PER_PC = 32;   // accounts a PC has let in that the Ledger remembers for it (the latest)
+export const KNOWN_DAYS = 30;     // ...for this long after the PC last let them in
 export const ANON_DAY = 1500;      // tries at a PC's secret that opened nothing (the one thing here that needs no login)
 export const WAIT_PER_SUB = 30;    // one account's connections that reached a PC and weren't vouched for (yet), a day
 export const REPORT_AFTER = 4;     // a Relay tells the Ledger its PC's vouches once this many are untold (and as the PC goes)

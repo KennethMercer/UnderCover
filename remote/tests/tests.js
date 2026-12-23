@@ -288,7 +288,7 @@ const SUB = n => `${String(n).padStart(8, "0")}-2222-3333-4444-555555555555`;
 const PC = n => String(n).padStart(32, "0");
 const HASH = n => String(n).padStart(64, "0");
 const DEC20 = Date.UTC(2026, 11, 20, 12, 0, 0), DEC21 = Date.UTC(2026, 11, 21);
-const blankDay = (more = {}) => ({ date: "2026-12-20", total: 0, pre: 0, anon: 0, own: {}, sub: {}, wait: {}, ...more });
+const blankDay = (more = {}) => ({ date: "2026-12-20", total: 0, pre: 0, prepc: {}, anon: 0, own: {}, sub: {}, wait: {}, ...more });
 
 function world() {
   const clock = { now: DEC20 };
@@ -334,7 +334,7 @@ async function ledgerChecks() {
   eq(w.day().anon, 3);
   // a visitor's connection pays for everything it can cost before the PC vouches for it, and not from the PC's share
   let before = w.day();
-  eq(await w.ask({ op: "connect", role: "c", sub: SUB(5), pcid: PC(1) }), { ok: true });
+  eq(await w.ask({ op: "connect", role: "c", sub: SUB(5), pcid: PC(1) }), { ok: true, lane: "pre" });
   eq([w.day().total - before.total, w.day().pre - before.pre, sub(5), own(1)], [cfg.CLIENT_COST, cfg.CLIENT_COST, cfg.CLIENT_COST, before.own[SUB(1)]]);
   // a grant: the vouched-for connection's cost moves from "pre" to the PC's account; the block is that account's
   before = w.day();
@@ -380,22 +380,27 @@ async function ledgerChecks() {
   eq((await w2.ask({ op: "connect", role: "pc", pcid: PC(11), sub: SUB(11), hash: HASH(1) })).ok, true);
   eq((await w2.ask({ op: "connect", role: "c", sub: SUB(3), pcid: PC(11) })).ok, true);
   eq([w2.day().date, w2.day().total], ["2026-12-21", cfg.PC_COST + cfg.CLIENT_COST]);
-  // connections nobody vouches for have a ceiling of their own (here from many accounts); PCs still get in
+  // strangers' connections nobody vouches for have a ceiling per PC (here from many accounts); PCs still get in,
+  // and strangers at another PC aren't touched
   const w3 = world();
   await w3.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   eq((await w3.ask({ op: "connect", role: "pc", pcid: PC(1), sub: SUB(1), hash: HASH(1) })).ok, true);
   let waiting = 0, r;
   while ((r = await w3.ask({ op: "connect", role: "c", sub: SUB(100 + waiting), pcid: PC(1) })).ok) waiting++;
-  eq([waiting, r.why, r.until], [Math.floor(cfg.PRE_DAY / cfg.CLIENT_COST), "pre", DEC21]);
+  eq([waiting, r.why, r.until], [Math.floor(cfg.PRE_PC_DAY / cfg.CLIENT_COST), "pre", DEC21]);
   eq((await w3.ask({ op: "connect", role: "pc", pcid: PC(1), sub: SUB(1), hash: HASH(1) })).ok, true);
+  await w3.ask({ op: "register", sub: SUB(2), pcid: PC(2), hash: HASH(2) });
+  eq((await w3.ask({ op: "connect", role: "pc", pcid: PC(2), sub: SUB(2), hash: HASH(2) })).ok, true);
+  eq(await w3.ask({ op: "connect", role: "c", sub: SUB(100), pcid: PC(2) }), { ok: true, lane: "pre" });
+  eq([w3.day().prepc[PC(1)], w3.day().prepc[PC(2)]], [waiting * cfg.CLIENT_COST, cfg.CLIENT_COST]);
   // wrong tries at a PC's secret have theirs; the right secret is still answered
   let wrong = 0;
   while ((r = await w3.ask({ op: "pcCheck", pcid: PC(1), hash: HASH(2) })).why === "unknown") wrong++;
   eq([wrong, r.why, r.until], [cfg.ANON_DAY - 1, "anon", DEC21]);
   eq((await w3.ask({ op: "unregister", pcid: PC(1), hash: HASH(2) })).why, "anon");
   eq((await w3.ask({ op: "pcCheck", pcid: PC(1), hash: HASH(1) })).ok, true);
-  ok(w3.ledgerState.storage.writes <= w3.calls.length + 4, "more than one write per call");   // (+4: the registering, two PC connections)
-  return `the day ${cfg.DAY}, an account's PCs ${cfg.PER_PC}, an account ${cfg.PER_SUB}, unvouched ${cfg.PRE_DAY}, wrong secrets ${cfg.ANON_DAY}; ${grants} grants filled a day`;
+  ok(w3.ledgerState.storage.writes <= w3.calls.length + 7, "more than one write per call");   // (+7: two registerings of two writes each, three PC connections)
+  return `the day ${cfg.DAY}, an account's PCs ${cfg.PER_PC}, an account ${cfg.PER_SUB}, a PC's strangers ${cfg.PRE_PC_DAY}, wrong secrets ${cfg.ANON_DAY}; ${grants} grants filled a day`;
 }
 
 // ---------------------------------------------------------------------------------------------- fairness (the Ledger)
@@ -418,26 +423,55 @@ async function fairnessChecks() {
   while ((r = await w.ask({ op: "connect", role: "c", sub: SUB(2), pcid: PC(1) })).ok) n++;
   eq([n, r.why, r.until, w.day().pre], [cfg.WAIT_PER_SUB, "wait", DEC21, cfg.WAIT_PER_SUB * cfg.CLIENT_COST]);
   eq((await w.ask({ op: "connect", role: "c", sub: SUB(4), pcid: PC(1) })).ok, true);
-  // connections the PC vouches for don't count: an account that gets in can come and go all day
+  // connections the PC vouches for don't count: an account that gets in can come and go all day. Once in, it is
+  // known at that PC: from its next visit it is charged to the PC's share, as its vouch would have charged it, and
+  // never to "pre" (its Relay reports its vouches as "k:" and the account)
   for (let i = 0; i < 3 * cfg.WAIT_PER_SUB; i++) {
-    eq((await w.ask({ op: "connect", role: "c", sub: SUB(5), pcid: PC(1) })).ok, true, "visit " + i);
-    eq((await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [SUB(5)]: 1 } })).ok, true);
+    const o = w.day().own[SUB(1)] || 0, pre = w.day().pre;
+    eq(await w.ask({ op: "connect", role: "c", sub: SUB(5), pcid: PC(1) }), { ok: true, lane: i ? "known" : "pre" }, "visit " + i);
+    if (i) eq([w.day().own[SUB(1)] - o, w.day().pre], [cfg.CLIENT_COST, pre]);
+    eq((await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [(i ? "k:" : "") + SUB(5)]: 1 } })).ok, true);
   }
-  eq([w.day().wait[SUB(5)], w.day().pre], [undefined, (cfg.WAIT_PER_SUB + 1) * cfg.CLIENT_COST]);
+  eq([w.day().wait[SUB(5)], w.day().pre, w.day().prepc[PC(1)]], [undefined, (cfg.WAIT_PER_SUB + 1) * cfg.CLIENT_COST, (cfg.WAIT_PER_SUB + 1) * cfg.CLIENT_COST]);
+  // the PC's strangers have had their day: a stranger is refused there...
+  {
+    const prepc = w.day().prepc;
+    w.setDay({ ...w.day(), prepc: { [PC(1)]: cfg.PRE_PC_DAY } });
+    eq((await w.ask({ op: "connect", role: "c", sub: SUB(4), pcid: PC(1) })).why, "pre");
+    // ...but an account the PC has let in still gets in, charged to the PC's share; turned away by its Relay, that
+    // comes back to the PC's share, and its wait with it
+    const o = w.day().own[SUB(1)];
+    eq(await w.ask({ op: "connect", role: "c", sub: SUB(5), pcid: PC(1) }), { ok: true, lane: "known" });
+    eq([w.day().prepc[PC(1)], w.day().own[SUB(1)] - o, w.day().wait[SUB(5)]], [cfg.PRE_PC_DAY, cfg.CLIENT_COST, 1]);
+    await w.ask({ op: "away", pcid: PC(1), sub: SUB(5), lane: "known" });
+    eq([w.day().prepc[PC(1)], w.day().own[SUB(1)] - o, w.day().wait[SUB(5)]], [cfg.PRE_PC_DAY, 0, undefined]);
+    // ...the PC's share used up: a known account is refused without a time (the door mustn't remember "pc" against
+    // that account, which may own a PC itself)
+    w.setDay({ ...w.day(), own: { ...w.day().own, [SUB(1)]: cfg.PER_PC } });
+    eq(await w.ask({ op: "connect", role: "c", sub: SUB(5), pcid: PC(1) }), { ok: false, why: "pc" });
+    w.setDay({ ...w.day(), own: { ...w.day().own, [SUB(1)]: o } });
+    // ...and strangers at another PC aren't touched
+    await w.ask({ op: "register", sub: SUB(7), pcid: PC(2), hash: HASH(2) });
+    await w.ask({ op: "connect", role: "pc", pcid: PC(2), sub: SUB(7), hash: HASH(2) });
+    eq(await w.ask({ op: "connect", role: "c", sub: SUB(4), pcid: PC(2) }), { ok: true, lane: "pre" });
+    await w.ask({ op: "away", pcid: PC(2), sub: SUB(4) });
+    eq(w.day().prepc[PC(2)], undefined);
+    w.setDay({ ...w.day(), prepc });
+  }
   // the owner at their own PC: charged to the PC's share, never to "pre" or its waits, so others' unvouched tries
   // (here: "pre" full) can't keep them out; their vouches and their turned-away visits leave "pre" alone too
   {
     const pre = w.day().pre, own = w.day().own[SUB(1)];
-    w.setDay({ ...w.day(), pre: cfg.PRE_DAY });
+    w.setDay({ ...w.day(), prepc: { [PC(1)]: cfg.PRE_PC_DAY } });
     eq((await w.ask({ op: "connect", role: "c", sub: SUB(4), pcid: PC(1) })).why, "pre");
     for (let i = 0; i < cfg.WAIT_PER_SUB + 5; i++) eq((await w.ask({ op: "connect", role: "c", sub: SUB(1), pcid: PC(1) })).ok, true, "owner visit " + i);
-    eq([w.day().pre, w.day().wait[SUB(1)], w.day().own[SUB(1)] - own], [cfg.PRE_DAY, undefined, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1)]);
+    eq([w.day().prepc[PC(1)], w.day().wait[SUB(1)], w.day().own[SUB(1)] - own], [cfg.PRE_PC_DAY, undefined, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1)]);
     await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [SUB(1)]: 2 } });
-    eq([w.day().pre, w.day().own[SUB(1)] - own], [cfg.PRE_DAY, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1) + 1]);   // (+1: the report)
+    eq([w.day().prepc[PC(1)], w.day().own[SUB(1)] - own], [cfg.PRE_PC_DAY, (cfg.WAIT_PER_SUB + 5) * (cfg.CLIENT_COST - 1) + 1]);   // (+1: the report)
     const before = { own: w.day().own[SUB(1)], sub: w.day().sub[SUB(1)] || 0 };
     await w.ask({ op: "away", pcid: PC(1), sub: SUB(1) });
-    eq([w.day().pre, w.day().own[SUB(1)], w.day().sub[SUB(1)]], [cfg.PRE_DAY, before.own - (cfg.CLIENT_COST - 2), before.sub + 1]);
-    w.setDay({ ...w.day(), pre, own: { ...w.day().own, [SUB(1)]: cfg.PER_PC } });   // the PC's share used up: the owner waits too
+    eq([w.day().prepc[PC(1)], w.day().own[SUB(1)], w.day().sub[SUB(1)]], [cfg.PRE_PC_DAY, before.own - (cfg.CLIENT_COST - 2), before.sub + 1]);
+    w.setDay({ ...w.day(), pre, prepc: { [PC(1)]: pre }, own: { ...w.day().own, [SUB(1)]: cfg.PER_PC } });   // the PC's share used up: the owner waits too
     eq((await w.ask({ op: "connect", role: "c", sub: SUB(1), pcid: PC(1) })).why, "pc");
     w.setDay({ ...w.day(), own: { ...w.day().own, [SUB(1)]: own } });
   }
@@ -453,11 +487,11 @@ async function fairnessChecks() {
   await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   eq(w.ledgerState.storage.m.get("pc:" + PC(1)).on, true);
   // reports, and visitors turned away, are taken even when the day is over; a refused grant still takes its report
-  w.setDay({ total: cfg.DAY, pre: 3 * cfg.CLIENT_COST, wait: { [SUB(6)]: 3 }, sub: { [SUB(6)]: 3 * cfg.CLIENT_COST } });
+  w.setDay({ total: cfg.DAY, pre: 3 * cfg.CLIENT_COST, prepc: { [PC(1)]: 3 * cfg.CLIENT_COST }, wait: { [SUB(6)]: 3 }, sub: { [SUB(6)]: 3 * cfg.CLIENT_COST } });
   eq((await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), vouched: { [SUB(6)]: 1 } })).ok, true);
   eq((await w.ask({ op: "away", pcid: PC(1), sub: SUB(6) })).ok, true);
   eq((await w.ask({ op: "grant", pcid: PC(1), owner: SUB(1), vouched: { [SUB(6)]: 1 } })).why, "resting");
-  eq([w.day().pre, w.day().wait], [0, {}]);
+  eq([w.day().pre, w.day().prepc, w.day().wait], [0, {}, {}]);
   for (const b of [{ op: "away", pcid: PC(1), sub: "x" }, { op: "report", pcid: PC(1), owner: "x" }, { op: "away", pcid: "x", sub: SUB(1) }]) eq((await w.ask(b)).why, "bad");
 
   // tries at a PC's secret, per address: a few wrong ones an hour at a registered PC...
@@ -492,6 +526,76 @@ async function fairnessChecks() {
   return `an account's unvouched ${cfg.WAIT_PER_SUB}, offline and unknown PCs cost 1 and nothing to "pre"; per address ${cfg.WRONG_PER_IP_HOUR} wrong an hour, ${cfg.EARLY_PER_IP_HOUR} an hour and ${cfg.EARLY_PER_IP_DAY} a day for a PC waiting to be linked`;
 }
 
+// ---------------------------------------------------------------------------------------------- lanes
+
+// Who is waiting at a PC: its owner, an account it has let in lately ("known", learnt from its vouches), or a stranger.
+// Strangers can't keep the other two out, at the Relay (each lane has its own waiting places) or at the Ledger (only
+// strangers are counted in the PC's "pre"); the PC hears the lane in its "open" note.
+async function laneChecks() {
+  const k = await relayKit();
+  const pc = await k.pc();
+  const row = () => k.w.ledgerState.storage.m.get("pc:" + PC(1));
+  // an account let in once is known at this PC once its vouch is reported; the Ledger keeps a tag, never the account
+  const first = await k.vouched(pc, SUB(5));
+  eq([first.a.l, pc.a.vouched], ["pre", { [SUB(5)]: 1 }]);
+  await k.relay.webSocketClose(first, 1000);
+  for (let i = 0; i < cfg.REPORT_AFTER - 1; i++) await k.relay.webSocketClose(await k.vouched(pc, SUB(60 + i)), 1000);
+  eq([Object.keys(row().known).length, pc.a.vouched], [cfg.REPORT_AFTER, {}]);
+  ok([5, 60, 61, 62].every(n => !JSON.stringify(row()).includes(SUB(n).slice(0, 8))), "an account kept as itself");
+  // four strangers wait, from two addresses: the next stranger is turned away...
+  const strangers = [];
+  for (const [s, ip] of [[6, "ipA"], [6, "ipA"], [7, "ipB"], [7, "ipB"]]) strangers.push(await k.visitor(SUB(s), ip));
+  ok(strangers.every(c => c instanceof Socket && c.a.l === "pre"), "a stranger wasn't let wait");
+  eq(pc.notes().at(-1), { t: "open", s: strangers[3].a.s });   // (a stranger's note says no more)
+  eq(await k.visitor(SUB(8), "ipC"), { code: cfg.CLOSE.busy });
+  // ...but the owner and an account the PC knows have places of their own, and the PC is told which they are
+  const mine = await k.visitor(SUB(1), "ipA");
+  ok(mine instanceof Socket, "the owner was turned away");
+  eq([mine.a.l, pc.notes().at(-1)], ["own", { t: "open", s: mine.a.s, own: true }]);
+  const known = await k.visitor(SUB(5), "ipB");
+  ok(known instanceof Socket, "a known account was turned away");
+  eq([known.a.l, pc.notes().at(-1)], ["known", { t: "open", s: known.a.s, known: true }]);
+  // each lane has its own PRE_PER_PC places, PRE_PER_IP of them from one address
+  ok((await k.visitor(SUB(1), "ipA")) instanceof Socket);
+  eq(await k.visitor(SUB(1), "ipA"), { code: cfg.CLOSE.busy });
+  for (const ip of ["ipC", "ipD"]) ok((await k.visitor(SUB(1), ip)) instanceof Socket);
+  eq(await k.visitor(SUB(1), "ipE"), { code: cfg.CLOSE.busy });
+  // a known account let in: reported as "k:" and the account, so nothing leaves the PC's "pre" (its cost is already the
+  // PC's), and its wait is over
+  const pre = k.w.day().prepc[PC(1)];
+  await k.relay.webSocketMessage(pc, JSON.stringify({ t: "auth", s: known.a.s }));
+  eq(pc.a.vouched, { ["k:" + SUB(5)]: 1 });
+  await k.relay.webSocketClose(pc, 1006);   // (the PC goes: what it hadn't told is told)
+  eq([k.w.day().prepc[PC(1)], k.w.day().wait[SUB(5)], k.w.calls.at(-1)], [pre, undefined, "report"]);
+  // the list: at most KNOWN_PER_PC, the latest; forgotten KNOWN_DAYS after the PC last let them in; only the owner's
+  // reports teach it
+  const w = world(), day = 86400e3;
+  await w.ask({ op: "register", sub: SUB(1), pcid: PC(3), hash: HASH(3) });
+  const online = () => w.ask({ op: "connect", role: "pc", pcid: PC(3), sub: SUB(1), hash: HASH(3) });
+  const lane = async n => (await w.ask({ op: "connect", role: "c", sub: SUB(n), pcid: PC(3) })).lane;
+  await online();
+  await w.ask({ op: "report", pcid: PC(3), owner: SUB(9), vouched: { [SUB(300)]: 1 } });   // not the owner's word
+  eq([await lane(300), w.ledgerState.storage.m.get("pc:" + PC(3)).known], ["pre", undefined]);
+  await w.ask({ op: "report", pcid: PC(3), owner: SUB(1), vouched: { [SUB(300)]: 1, ["k:" + SUB(301)]: 1, "k:x": 1, [SUB(1)]: 1 } });
+  eq([await lane(300), await lane(301), await lane(1)], ["known", "known", "own"]);
+  eq(Object.keys(w.ledgerState.storage.m.get("pc:" + PC(3)).known).length, 2);   // (nonsense and the owner aren't kept)
+  w.clock.now += (cfg.KNOWN_DAYS - 1) * day; await online();
+  await w.ask({ op: "report", pcid: PC(3), owner: SUB(1), vouched: { ["k:" + SUB(301)]: 1 } });   // let in again: kept on
+  eq(await lane(300), "known");
+  w.clock.now += day; await online();
+  eq([await lane(300), await lane(301)], ["pre", "known"]);   // KNOWN_DAYS since 300 was last let in
+  w.clock.now += day; await online();
+  const many = {};
+  for (let i = 0; i < cfg.KNOWN_PER_PC; i++) many[SUB(400 + i)] = 1;
+  await w.ask({ op: "report", pcid: PC(3), owner: SUB(1), vouched: many });
+  eq([Object.keys(w.ledgerState.storage.m.get("pc:" + PC(3)).known).length, await lane(301), await lane(400)], [cfg.KNOWN_PER_PC, "pre", "known"]);
+  // unlinked and linked again: it starts with no one known
+  await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3) });
+  await w.ask({ op: "register", sub: SUB(1), pcid: PC(3), hash: HASH(3) }); await online();
+  eq(await lane(400), "pre");
+  return `three lanes of ${cfg.PRE_PER_PC} waiting places; a PC's strangers ${cfg.PRE_PC_DAY} a day; ${cfg.KNOWN_PER_PC} known for ${cfg.KNOWN_DAYS} days`;
+}
+
 // ---------------------------------------------------------------------------------------------- the Relay
 
 async function relayKit() {
@@ -512,6 +616,7 @@ async function relayKit() {
     async visitor(sub = SUB(5), ip = "ip1") {   // as the door does it: the Ledger charges the connection, then the Relay is asked
       const who = { role: "c", pcid: PC(1), sub, ip };
       const got = await w.ask({ op: "connect", role: "c", sub, pcid: PC(1) });
+      who.lane = got.lane || "pre";   // (the door's X-UC-Lane)
       if (got.why === "offline") return { code: cfg.CLOSE.offline, reason: got.seen ? "last seen " + got.seen : "never seen" };
       if (!got.ok) return got;
       const no = await relay.admit(who);
@@ -1020,9 +1125,9 @@ async function doorChecks() {
   let seenBy = relayCalls.at(-1);
   eq([seenBy.headers.get("X-UC-Role"), seenBy.headers.get("X-UC-Sub"), seenBy.headers.get("X-UC-Gen"), w.day().own[SUB(1)] - owned], ["pc", SUB(1), "1", cfg.PC_COST]);
   // ...then the Ledger charges a visitor's connection and the Relay is told who it is
-  eq(await go(ws("/relay/c/" + PC(1), ticket, { ...shell, "X-UC-Sub": SUB(1), "X-UC-Role": "pc", "X-UC-Gen": "7" })), [200, "relayed"]);
+  eq(await go(ws("/relay/c/" + PC(1), ticket, { ...shell, "X-UC-Sub": SUB(1), "X-UC-Role": "pc", "X-UC-Gen": "7", "X-UC-Lane": "own" })), [200, "relayed"]);
   seenBy = relayCalls.at(-1);
-  eq(seenBy.headers.get("X-UC-Gen"), null);   // a visitor's own X-UC-* headers never reach the Relay
+  eq([seenBy.headers.get("X-UC-Gen"), seenBy.headers.get("X-UC-Lane")], [null, "pre"]);   // a visitor's own X-UC-* headers never reach the Relay: a stranger
   eq([seenBy.id, seenBy.headers.get("X-UC-Role"), seenBy.headers.get("X-UC-Sub"), seenBy.headers.get("X-UC-Pcid"), seenBy.headers.get("X-UC-IP")], [PC(1), "c", SUB(5), PC(1), claims.ip]);
   eq(seenBy.headers.get("Sec-WebSocket-Protocol"), "undercover.v1");   // the ticket goes no further
   eq([w.calls.at(-1), w.day().pre, w.day().sub[SUB(5)], w.day().wait[SUB(5)]], ["connect", cfg.CLIENT_COST, 1 + cfg.CLIENT_COST, 1]);
@@ -1109,16 +1214,17 @@ async function doorChecks() {
     eq(await visit(5), [503, { error: "sub", until: DEC21 }]);
     eq((await visit(6))[0], 200); eq(w.calls.length, asked);
     // connections nobody vouched for: visitors wait for tomorrow, a PC's pass still works
-    door.forget(); w.setDay({ pre: cfg.PRE_DAY });
+    door.forget(); w.setDay({ prepc: { [PC(1)]: cfg.PRE_PC_DAY } });
     [status, b] = await visit(6);
-    eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), closedResting);
-    eq(await visit(6), resting);
+    eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), [101, { code: cfg.CLOSE.waits, reason: "too many tries today that no PC let in: back at 00:00 UTC" }]);
+    eq(await visit(6), [503, { error: "wait", until: DEC21 }]);
     // ...remembered per visitor and PC: the PC's own owner is never told "pre", so another account's refusal can't
     // keep the owner from their own PC
     eq(w.ledgerState.storage.m.get("pc:" + PC(1)).sub, SUB(1));
     [status, b] = await visit(1);
     eq(status, 200);
     eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), [200, "relayed"]);
+    eq(relayCalls.at(-1).headers.get("X-UC-Lane"), "own");
     eq((await go(post("/relay/ticket", { pcid: PC(1), pass }, null)))[0], 200);
     // wrong secrets: at the ceiling the door stops asking about secrets, right or wrong; a pass still works
     door.forget(); w.setDay({ anon: cfg.ANON_DAY - 1 });
@@ -1189,6 +1295,7 @@ const CHECKS = [
   ["the Ledger: the day's budget, the shares, registered PCs", ledgerChecks],
   ["the Ledger: no one account closes the relay to others; tries at a PC's secret, per address", fairnessChecks],
   ["the Relay: waiting sessions, counted messages, sleep, endings", relayChecks],
+  ["the Relay and the Ledger: the owner, the PC's people and strangers wait apart", laneChecks],
   ["the Relay: a guest page's budget from its vouch", budgetChecks],
   ["the door (worker/door.js): what gets a ticket, what may connect", doorChecks],
   ...SHELL_CHECKS,
