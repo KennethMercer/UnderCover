@@ -359,7 +359,7 @@ details.adv[open] summary { border-bottom: 1px solid var(--line); }
 .shape .sh-edge:disabled { cursor: default; opacity: .4; }
 .shape .sh-rail { position: relative; height: 18px; }
 .shape .sh-rail i { position: absolute; bottom: 0; width: 1px; height: 4px; background: var(--muted); opacity: .6; }
-.shape .sh-rail b { position: absolute; top: 0; padding-left: 3px; border-left: 1px solid var(--line); font: 500 11px/12px var(--mono); color: var(--muted); text-transform: capitalize; white-space: nowrap; }
+.shape .sh-rail b { position: absolute; top: 0; padding-left: 3px; border-left: 1px solid var(--line); font: 500 11px/12px var(--mono); color: var(--muted); white-space: nowrap; }
 .shape .sh-legline { display: flex; gap: 6px 16px; justify-content: space-between; flex-wrap: wrap; align-items: center; font-size: 12.5px; }
 .shape .sh-legline .sh-legend { margin: 0; }
 .shape .sh-edge.landing::before { background: none; border-left: 2px dashed var(--fg); }

@@ -15181,7 +15181,7 @@ def u_shape_bands():
     ok("two lead bands, singer A then B", $$('[data-band^="lead:"]', box).map(b => b.className).join(",") === "sh-band a,sh-band b");
     ok("one edge, at the hand-over", $$("[data-edge]", box).length === 1 && parseFloat($('[data-edge="0"]', box).style.left) === 45);
     ok("the waveform is drawn", !!$(".sh-wave path", box));
-    ok("the sections named on the rail where they start", $$(".sh-rail b", box).map(b => b.textContent + "@" + parseFloat(b.style.left)).join(",") === "verse@0,chorus@45");
+    ok("the sections named on the rail where they start", $$(".sh-rail b", box).map(b => b.textContent + "@" + parseFloat(b.style.left)).join(",") === "Verse@0,Chorus@45");
     ok("the legend and the backing's line share the line under the rail", !!$(".sh-legline .sh-legend", box) && /Backing follows the lead/.test($(".sh-legline", box).textContent));
     ok("the hint says a tap picks; no cost line", /Tap a band: pick its words\./.test(box.textContent) && !/Each change sings just its stretch/.test(box.textContent));
     ok("the backing follows the lead: no row, a Show", !$(".sh-bands.back", box) && !!$('[data-sh="showback"]', box));

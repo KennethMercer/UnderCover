@@ -241,7 +241,7 @@ function shBands() {
   const bandsPick = SH.pick ? `<i class="sh-pickbox" style="left:${shPct(d.words[SH.pick[0]][1])};width:${shPct(d.words[SH.pick[1]][2] - d.words[SH.pick[0]][1])}"></i>` : "";
   const bandsTicks = shSnaps().map(t => `<i style="left:${shPct(t)}"></i>`).join("");
   // the rail: each section's name where it starts (the way along a long song), the snap ticks small under them
-  const bandsSecs = d.sections.map(s => `<b style="left:${shPct(s.t0)}">${esc(s.kind)}</b>`).join("");
+  const bandsSecs = d.sections.map(s => `<b style="left:${shPct(s.t0)}">${esc(s.kind.charAt(0).toUpperCase() + s.kind.slice(1))}</b>`).join("");
   const showBack = d.backing && (SH.showBack || !shFollows());
   const bandsLegend = `<span class="sh-legend"><span><i class="sh-dot a"></i>${esc(shName("A"))}</span><span><i class="sh-dot b"></i>${esc(shName("B"))}</span></span>`;
   const bandsBack = !showBack && d.backing ? `<span>Backing follows the lead · <button class="linkbtn" type="button" data-sh="showback">Show</button></span>` : "";
