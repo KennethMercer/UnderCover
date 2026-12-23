@@ -807,7 +807,28 @@
           <input type="text" id="remote-name" maxlength="40" autocomplete="off" aria-label="This PC's name"></div>
         <div class="setting" id="remote-site-row" hidden data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
           <select id="remote-site" class="select" aria-label="Where links lead"></select></div>
+        <!-- Guests (sharing; core/remote.SHARING): Invite someone, the invites still out, each guest with Remove -->
+        <div id="remote-guests" hidden>
+          <div class="setting"><span><b>Guests</b><small>Let a friend use this PC from their own browser. They make covers and speech with every voice on this PC. They can't train, install or delete anything, and you can see and hear everything they make.</small></span>
+            <button class="btn" id="remote-invite" type="button">Invite someone</button></div>
+          <div class="phone-pairing" id="remote-inviting" hidden>
+            <p><label for="remote-guest-name">What do you call them?</label></p>
+            <div class="row"><input type="text" id="remote-guest-name" maxlength="40" autocomplete="off"></div>
+            <p><label><input type="checkbox" id="remote-guest-make" checked disabled> They can make covers and speech with every voice on this PC.</label></p>
+            <div class="row"><button class="btn" id="remote-invite-make" type="button">Make their link</button><button class="linkbtn" id="remote-invite-no" type="button">Never mind</button></div>
+          </div>
+          <div class="phone-pairing" id="remote-invited" hidden>
+            <div class="phone-qr" id="remote-invite-qr"></div>
+            <p id="remote-invite-how"></p>
+            <div class="row"><input type="text" id="remote-invite-url" readonly aria-label="Their invite link"><button class="btn" id="remote-invite-copy" type="button">Copy link</button></div>
+            <p class="meta">Whoever opens it first and logs in with Discord becomes that guest, at once. You'll see here when they come in, with Remove.</p>
+          </div>
+          <div class="rn-list" id="remote-invites"></div>
+          <div class="rn-list" id="remote-guest-list"></div>
+          <p class="meta" id="remote-guest-say" hidden>Remove ends a guest's way in and stops their work at once. What they made stays on this PC, yours to keep or delete.</p>
+        </div>
         <div class="rn-list" id="remote-notices"></div>
+        <p class="meta" id="remote-off-say" hidden>Turning Remote off lets nobody in. Work your guests already asked for still finishes; Remove stops a person's work at once.</p>
         <p class="meta phone-foot"><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
       </div>
       <div class="setting" data-phone data-find="away from home, away, remote, outside, mobile, android, iphone, tailscale, phone link, qr, pair, connect, link"><span><b>Your phone</b><small id="set-phone-me">This phone is connected. Phones are added and removed on the PC.</small></span></div>
