@@ -8,6 +8,7 @@ Doesn't touch config.toml or download models. Works from the dev venv too (for t
 import argparse
 import importlib
 import json
+import os
 import shutil
 import sys
 import time
@@ -38,6 +39,17 @@ def private_python(base_prefix: str, app: Path, version: str) -> list[str]:
     if not rel.parts or not rel.parts[0].lower().startswith(f"cpython-{version}-"):
         return [f"the Python environment is built on {rel.parts[0] if rel.parts else own}, not on the full {version} install"]
     return []
+
+
+def card_hidden(env) -> str | None:
+    """The setting that hides every graphics card (a CPU-only choice: hip_visible_devices = "-1" in config.toml, which
+    the app's config exports, or the variable set by hand), or None. With the card hidden on purpose, PyTorch not seeing
+    it is the user's choice, not a driver problem: without this, every update over such an install failed its selftest
+    and rolled back (the maintainers' notes, P2, 2026-12-23)."""
+    for var in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        if (env.get(var) or "").strip() == "-1":
+            return var
+    return None
 
 
 def check_dtype(torch, dev, dtype) -> bool:
@@ -97,9 +109,15 @@ def main() -> int:
     if want not in torch.__version__:
         rep["problems"].append(f"PyTorch is {torch.__version__}, expected a {want[1:]} build. Something replaced it.")
 
-    if args.backend == "cpu":
+    hidden = card_hidden(os.environ) if args.backend != "cpu" else None
+    if args.backend == "cpu" or (hidden and not torch.cuda.is_available()):
         dev = torch.device("cpu")
         rep["device"] = "cpu"
+        if hidden:
+            rep["cpu_only"] = hidden
+            print(f"The graphics card is hidden by a setting ({hidden} = -1): checking on the CPU.")
+            rep["warnings"].append(f"the graphics card is hidden by your settings ({hidden} = -1), so UnderCover runs on "
+                                   "the CPU; take hip_visible_devices out of config.toml to use the card")
     elif not torch.cuda.is_available():
         rep["problems"].append("PyTorch can't see the GPU. Updating the graphics driver usually fixes this.")
         return finish(rep, args.report)
