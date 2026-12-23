@@ -330,9 +330,14 @@ NO_RETRY = "That can't be started again from here."
 # -- a guest's covers as one zip ----------------------------------------------------------------------------------------
 # Covers of theirs only, each id looked up as theirs (pipeline.cover_for): one that isn't answers as one that never was,
 # and nothing is sent. Made in memory and sent, nothing written on the PC, so it is bounded by how many and how big.
-# Each file is named by the title they see, made safe as a file's name on any computer they open it on.
+# Each file is named by the title they see, made safe as a file's name on any computer they open it on. A zip is
+# held in memory until it is sent, so one at a time for a person and ZIP_AT_ONCE for all guests: what guests can make
+# the PC hold is ZIP_AT_ONCE zips, however slowly their pages take them.
 ZIP_ITEMS = 20
 ZIP_BYTES = 300 * 1024 ** 2
+ZIP_AT_ONCE = 2
+_ZIPPING = threading.BoundedSemaphore(ZIP_AT_ONCE)
+ZIP_BUSY = "Other downloads are being made on this PC. Try again in a minute."
 ZIP_NONE = "Pick the covers to download first."
 ZIP_MANY = f"A guest can download up to {ZIP_ITEMS} covers at once from this PC."
 ZIP_BIG = f"That's over {ZIP_BYTES // 1024 ** 2} MB. Download fewer covers at once."
@@ -358,8 +363,6 @@ def zip_name(title, ext: str, taken: set) -> str:
 
 def _covers_zip(h, mark):
     """GET /api/library/covers/zip?ids= for a guest: their covers as one zip."""
-    from ..core.config import path
-    from ..safehouse import api as safehouse_api
     raw = [x for x in str(_query(h).get("ids") or "").split(",") if x]
     if not raw:
         return h._error(ZIP_NONE)
@@ -369,6 +372,23 @@ def _covers_zip(h, mark):
     if len(ids) > ZIP_ITEMS:
         return h._error(ZIP_MANY, 429)
     items = [pipeline.cover_for(mark, i) for i in ids]   # (each one theirs, or LookupError: nothing is sent)
+    mine = _alone("zip", mark)
+    if not mine.acquire(blocking=False):
+        return h._error(ONE_AT_A_TIME, 429)
+    try:
+        if not _ZIPPING.acquire(blocking=False):
+            return h._error(ZIP_BUSY, 429)
+        try:
+            return _zip_send(h, mark, items)
+        finally:
+            _ZIPPING.release()
+    finally:
+        mine.release()
+
+
+def _zip_send(h, mark, items):
+    from ..core.config import path
+    from ..safehouse import api as safehouse_api
     titles = {r["id"]: r.get("title") for r in library_covers(mark)}
     out_dir, files, taken, total = Path(path("output_dir")).resolve(), [], set(), 0
     for it in items:

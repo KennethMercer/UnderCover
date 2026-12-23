@@ -23735,6 +23735,33 @@ def _guest_make():
         finally:
             guest_api.ZIP_BYTES = real_zip
         assert (big.status, err(big)) == (429, guest_api.ZIP_BIG)
+        # ... one zip at a time for a person, and so many for all guests: what is held in memory until it is sent is bounded
+        import threading
+        from undercover.safehouse import api as S
+        real_send, real_sem, hold, inside = S._zip_response, guest_api._ZIPPING, threading.Event(), threading.Event()
+        def held(h_, name, files):
+            inside.set()
+            hold.wait(10)
+            return real_send(h_, name, files)
+        S._zip_response = held
+        try:
+            guest_api._ZIPPING = threading.BoundedSemaphore(1)
+            first = threading.Thread(target=lambda: zipped(robin, [r_cover["id"]]), daemon=True)
+            first.start()
+            assert inside.wait(10), "the first zip never began"
+            again = zipped(robin, [odd[0]["id"]])
+            assert (again.status, err(again)) == (429, guest_api.ONE_AT_A_TIME), (again.status, err(again))
+            other = zipped(dana, [d_cover["id"]])
+            assert (other.status, err(other)) == (429, guest_api.ZIP_BUSY), (other.status, err(other))
+            hold.set()
+            first.join(10)
+            assert not first.is_alive()
+            S._zip_response = real_send
+            assert zipped(robin, [odd[0]["id"]]).status == 200 and zipped(dana, [d_cover["id"]]).status == 200   # (and each is free again)
+            assert guest_api.ZIP_AT_ONCE == 2
+        finally:
+            hold.set()
+            S._zip_response, guest_api._ZIPPING = real_send, real_sem
         # ... a record whose file is outside the covers folder, or gone: as one that isn't there
         rec = [x for x in pipeline.history() if x["id"] == odd[1]["id"]][0]
         real_out = rec["output"]
