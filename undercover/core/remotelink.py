@@ -1074,9 +1074,12 @@ class Link:
     def _relay_data(self, message: bytes):
         try:
             n, batch = relaywire.split_session(message)
-            msgs = relaywire.unpack(batch)
-        except relaywire.WireError:   # (only the relay could send this: nothing to close but the connection itself)
+        except relaywire.WireError:   # (the relay's own framing: only the relay could send this, so the connection ends)
             raise wsclient.WsError("a relay message that couldn't be read") from None
+        try:
+            msgs = relaywire.unpack(batch)
+        except relaywire.WireError:   # (a page's own bytes, passed through as it sent them: that page's session ends, nothing else)
+            msgs = None
         s = self._sessions.get(n)
         if s is not None and s.vouched:   # (one relay message from a let-in page, whatever is in it: the relay took one for it)
             s.arrived += 1
@@ -1086,6 +1089,11 @@ class Link:
             with self._day_lock:
                 g = self._ended.get(n)
             return self._charge(g)
+        if msgs is None:
+            s = self._sessions.get(n)
+            if s is not None:
+                s.close()   # (and the relay is told to drop it)
+            return
         for m in msgs:
             s = self._sessions.get(n)
             if s is None:

@@ -25225,6 +25225,33 @@ def u_remote_link():
             b2.frame(), b2.frame()
             relay.data(2, [sealed])   # the same sealed message again
             relay.saw("drop", 2)
+            # a page's bytes that aren't a batch (the relay passes a page's bytes on as it sent them, a page not yet let in
+            # too): that page's session ends and nothing else; the connection stays, and so does everyone else's session
+            from undercover.core import relaywire
+            pc_conn = relay.pc
+            b9 = _FakeBrowser(relay, 9, parts["pcid"], parts["public"])
+            relay.note(t="open", s=9)   # (a stranger: the handshake not even begun)
+            time.sleep(0.2)
+            relay._send(2, relaywire.with_session(9, bytes.fromhex("0050616263")))
+            relay.saw("drop", 9)
+            b10 = _FakeBrowser(relay, 10, parts["pcid"], parts["public"], key=b1.key)
+            b10.open()
+            assert b10.get("/who")[0] == 200
+            for junk in (b"\x00", b"\x00\x00", b"\x00\x05ab", b"\xff\xff" + b"x" * 10):   # (a let-in page's too)
+                relay._send(2, relaywire.with_session(10, junk))
+            relay.saw("drop", 10)
+            relay._send(2, relaywire.with_session(77, b"\x00\x50abc"))   # (a number nobody has: nothing to end)
+            assert b41.get("/who")[0] == 200 and relay.pc is pc_conn, "the connection or another session ended for one page's bytes"
+            time.sleep(0.3)
+            assert relay.pc is pc_conn and link.status()["state"] == "connected", link.status()
+            from undercover.core import wsclient
+            for bad in (b"\x00\x00", b"\x00\x00\x00\x00abc", b"\x00\x00\x00\x09"):   # (the relay's own framing that can't be read: that is the relay's, and the connection ends)
+                try:
+                    link._relay_data(bad)
+                except wsclient.WsError:
+                    pass
+                else:
+                    raise AssertionError(f"the relay's unreadable framing {bad!r} was taken")
             # sixteen requests at once, and the seventeenth is told to wait
             b8 = _FakeBrowser(relay, 80, parts["pcid"], parts["public"], key=b1.key)
             b8.open()
