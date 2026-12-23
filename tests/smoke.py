@@ -14959,7 +14959,8 @@ def _tpl_exprs(src: str) -> list:
 _TEXT_OK = {"chips", "head", "st", "h", "cls", "lab", "part", "from", "to", "id", "what", "i", "c", "live.length", "SH.id", "SH.heard",
             "SH.doc.result", "e.t0", "e.t1", "SH.said.k", "land.k", "bl.k", "d.words[a][1]", "d.words[b][2]",
             # the bands (shBands): numbers (n, k, the wave's path), and parts built from templates this lint reads too
-            "bandsN", "bandsK", "bandsPath", "bandsWave", "bandsQuiet", "bandsPick", "bandsEdges", "bandsTicks"}
+            "bandsN", "bandsK", "bandsPath", "bandsWave", "bandsQuiet", "bandsPick", "bandsEdges", "bandsTicks",
+            "bandsSecs", "bandsLegend", "bandsBack"}
 
 
 def _text_ok(x: str) -> bool:
@@ -15161,7 +15162,7 @@ def u_shape_bands():
   await wait(1200);
   try {
     const words = [["la", 1, 1.5], ["la", 1.6, 2], ["line", 2.1, 2.3], ["one", 2.4, 2.9], ["la", 3, 3.5], ["line", 6, 6.2], ["two", 6.3, 6.7], ["la", 6.8, 7.2]];
-    const doc = { cover: "bbbbbbbbbb", duration: 10, words, words_hash: "h", sections: [], plan: [[0, 4.5, "A"], [4.5, 10, "B"]], backing_plan: [[0, 4.5, "A"], [4.5, 10, "B"]],
+    const doc = { cover: "bbbbbbbbbb", duration: 10, words, words_hash: "h", sections: [{ t0: 0, t1: 4.5, kind: "verse" }, { t0: 4.5, t1: 10, kind: "chorus" }], plan: [[0, 4.5, "A"], [4.5, 10, "B"]], backing_plan: [[0, 4.5, "A"], [4.5, 10, "B"]],
       octaves: { A: 0, B: 0 }, points: { lead: [[4.3, 4.7]], backing: [], dips: [2.05] }, duet: true, backing: true, edits: [], cursor: 0,
       compiled: { lead: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]], backing: [[0, 4.5, "A", null, null], [4.5, 10, "B", null, null]] },
       peaks: [0, 40, 80, 99, 10, 0, 50, 60, 0, 0], result: "/wav", keep_as: "T (edited)" };
@@ -15180,11 +15181,19 @@ def u_shape_bands():
     ok("two lead bands, singer A then B", $$('[data-band^="lead:"]', box).map(b => b.className).join(",") === "sh-band a,sh-band b");
     ok("one edge, at the hand-over", $$("[data-edge]", box).length === 1 && parseFloat($('[data-edge="0"]', box).style.left) === 45);
     ok("the waveform is drawn", !!$(".sh-wave path", box));
+    ok("the sections named on the rail where they start", $$(".sh-rail b", box).map(b => b.textContent + "@" + parseFloat(b.style.left)).join(",") === "Verse@0,Chorus@45");
+    ok("the legend and the backing's line share the line under the rail", !!$(".sh-legline .sh-legend", box) && /Backing follows the lead/.test($(".sh-legline", box).textContent));
+    ok("the hint says a tap picks; no cost line", /Tap a band: pick its words\./.test(box.textContent) && !/Each change sings just its stretch/.test(box.textContent));
     ok("the backing follows the lead: no row, a Show", !$(".sh-bands.back", box) && !!$('[data-sh="showback"]', box));
     $('[data-sh="showback"]', box).click(); await wait(20);
     ok("Show brings the backing's row", $$('[data-band^="backing:"]', box).length === 2);
+    const short = document.createElement("style"); short.textContent = ".shape .lyr { max-height: 30px !important; }"; document.head.append(short);
     $('[data-band="lead:1"]', box).click(); await wait(50);
     ok("a band picks its words", JSON.stringify(SH.pick) === "[5,7]" && !!$(".sh-pickbox", box));
+    const lyr = $(".lyr", box), w5 = $('[data-w="5"]', lyr);
+    ok("the words scroll to the band's first word", lyr.scrollTop > 0 && Math.abs(w5.getBoundingClientRect().top - lyr.getBoundingClientRect().top) < 30);
+    ok("the bar (the band's menu) stays on screen", getComputedStyle($(".sh-bar", box)).position === "sticky");
+    short.textContent = "";
     $('[data-sh="unpick"]', box)?.click(); await wait(20);
     await shDropEdge(0, 8.6); await wait(20);
     ok("no pause near: it springs back and says so", sent.length === 0 && /No pause near there/.test($(".sh-bandsbox", box).textContent));
@@ -15192,6 +15201,8 @@ def u_shape_bands():
     await shDropEdge(0, 1.0); await wait(20);
     const s0 = sent[0] || {};
     ok("at a pause: the stretch goes to the singer it grew into", sent.length === 1 && s0.who === "B" && s0.part === "lead" && s0.t0 === 2.05 && s0.t1 === 4.5);
+    const pending = $('[data-edge="0"]', box);
+    ok("while it's sung, the edge waits dashed where it lands", pending.classList.contains("landing") && parseFloat(pending.style.left) === 20.5);
     SH.busy = null; shDraw();
     const edge = $('[data-edge="0"]', box);
     edge.focus(); edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); await wait(20);

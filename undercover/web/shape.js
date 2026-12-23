@@ -30,7 +30,7 @@ const shOctOf = p => p[3] ?? SH.doc.octaves[p[2]] ?? 0;
 function shapeOpen(id) {
   const item = HIST.find(h => h.id === id);
   if (!item) return;
-  Object.assign(SH, { id, item, doc: null, state: "loading", pick: null, probes: null, busy: null, live: null, said: null, error: null, retry: false, confirm: false, keptAs: null, focus: 0, heard: 0, drag: null, showBack: false });
+  Object.assign(SH, { id, item, doc: null, state: "loading", pick: null, probes: null, busy: null, live: null, said: null, error: null, retry: false, confirm: false, keptAs: null, landing: null, focus: 0, heard: 0, drag: null, showBack: false });
   $("#shape").hidden = false;
   shDraw();
   $("#shape").scrollIntoView({ block: "start", behavior: "smooth" });
@@ -68,7 +68,7 @@ function shFollow(job, then) {
     if (SH.id !== id) return;
     if (!ev.final) { if (ev.message && (SH.busy || SH.state === "listening")) { SH.live = ev.message; shDraw(); } return; }   // the job's own words
     stop();
-    SH.busy = SH.live = null;
+    SH.busy = SH.live = SH.landing = null;
     if (ev.state === "done") return then(ev);
     if (SH.state === "listening") { SH.state = "error"; SH.error = ev.message || "The words couldn't be heard."; SH.retry = SH_RETRY.test(SH.error); }
     else if (ev.state !== "cancelled") SH.said = { k: "no", s: ev.message || "That didn't finish." };
@@ -233,21 +233,26 @@ function shBands() {
   const bandsQuiet = d.points.lead.filter(([a, b]) => b - a >= 1).map(([a, b]) => `<i class="sh-quiet" style="left:${shPct(a)};width:${shPct(b - a)}"></i>`).join("");
   const runs = shRuns("lead");
   const bandsEdges = runs.slice(1).map((r, bandsK) => {
-    const k = bandsK, t = SH.drag?.k === k ? SH.drag.t : r.t0;
-    return `<button class="sh-edge${SH.drag?.k === k ? " moving" : ""}" type="button" data-edge="${bandsK}" style="left:${shPct(t)}"${SH.busy ? " disabled" : ""}
+    // (while a dropped edge's change is sung, it's drawn dashed where it will land, not back where it was)
+    const k = bandsK, landing = SH.busy && SH.landing?.k === k, t = SH.drag?.k === k ? SH.drag.t : landing ? SH.landing.t : r.t0;
+    return `<button class="sh-edge${SH.drag?.k === k ? " moving" : ""}${landing ? " landing" : ""}" type="button" data-edge="${bandsK}" style="left:${shPct(t)}"${SH.busy ? " disabled" : ""}
       aria-label="Where ${esc(shName(runs[k].who))} hands over to ${esc(shName(r.who))}, at ${shClock(t)}. Drag it, or use the arrow keys to move it to the next pause, then Enter."></button>`;
   }).join("");
   const bandsPick = SH.pick ? `<i class="sh-pickbox" style="left:${shPct(d.words[SH.pick[0]][1])};width:${shPct(d.words[SH.pick[1]][2] - d.words[SH.pick[0]][1])}"></i>` : "";
   const bandsTicks = shSnaps().map(t => `<i style="left:${shPct(t)}"></i>`).join("");
+  // the rail: each section's name where it starts (the way along a long song), the snap ticks small under them
+  const bandsSecs = d.sections.map(s => `<b style="left:${shPct(s.t0)}">${esc(s.kind.charAt(0).toUpperCase() + s.kind.slice(1))}</b>`).join("");
   const showBack = d.backing && (SH.showBack || !shFollows());
+  const bandsLegend = `<span class="sh-legend"><span><i class="sh-dot a"></i>${esc(shName("A"))}</span><span><i class="sh-dot b"></i>${esc(shName("B"))}</span></span>`;
+  const bandsBack = !showBack && d.backing ? `<span>Backing follows the lead · <button class="linkbtn" type="button" data-sh="showback">Show</button></span>` : "";
   let h = `<div class="sh-bandsbox" data-deep><div class="sh-bands" role="group" aria-label="Who sings what, over the song">${bandsWave}${shBandRow("lead")}${bandsQuiet}${bandsPick}${bandsEdges}</div>
-    <div class="sh-rail" aria-hidden="true">${bandsTicks}</div>`;
+    <div class="sh-rail" aria-hidden="true">${bandsSecs}${bandsTicks}</div>`;
   if (showBack) h += `<div class="sh-bands back" role="group" aria-label="Who sings the backing">${shBandRow("backing")}</div>`;
-  else if (d.backing) h += `<p class="meta">Backing follows the lead · <button class="linkbtn" type="button" data-sh="showback">Show</button></p>`;
-  h += `<p class="meta sh-hint">Tap a band: who sings it. · Drag an edge: it snaps to a pause. · Grey: no singing.</p>`;
+  h += `<div class="meta sh-legline">${bandsLegend}${bandsBack}</div>`;
+  h += `<p class="meta sh-hint">Tap a band: pick its words. · Drag an edge: it snaps to a pause. · Grey: no singing.</p>`;
   if (SH.busy && !SH.pick) h += `<div class="busy"><i></i>${esc(SH.live || SH.busy)}</div>`;
   else if (SH.said && !SH.pick) h += `<p class="land-say ${SH.said.k}">${esc(SH.said.s)}</p>`;
-  return h + `<p class="meta">Each change sings just its stretch again. Undo puts it back.</p></div>`;
+  return h + `</div>`;
 }
 // a band: its words picked (the words scroll to them; the bar under them says who can take it)
 function shPickBand(part, bi) {
@@ -257,7 +262,10 @@ function shPickBand(part, bi) {
   const i = ws[0];
   SH.pick = [i, ws.at(-1)]; SH.focus = i; SH.said = null;
   shDraw();
-  $(`[data-w="${i}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  // the list scrolled to the band's first word, after the draw (the draw replaces the words, so a smooth scroll started
+  // before it never lands), and the list itself brought into view; the bar under it stays on screen while a stretch is picked
+  const lyr = $(".shape .lyr"), w = lyr && $(`[data-w="${i}"]`, lyr);
+  if (w) { lyr.scrollTop += w.getBoundingClientRect().top - lyr.getBoundingClientRect().top - 8; lyr.scrollIntoView({ block: "nearest" }); }
   if (!SH.busy) shProbe();
 }
 // an edge let go at t: the stretch between where it was and where it lands goes to the singer it grew into
@@ -271,7 +279,7 @@ async function shDropEdge(k, t) {
   SH.pick = null; SH.probes = null;
   try {
     const r = await api(`/api/history/${SH.id}/edits`, { json: body });
-    SH.busy = "Singing the change…"; SH.live = null; SH.said = r.fit?.said ? { k: "warn", s: r.fit.said } : null; SH.keptAs = null;
+    SH.busy = "Singing the change…"; SH.live = null; SH.said = r.fit?.said ? { k: "warn", s: r.fit.said } : null; SH.keptAs = null; SH.landing = { k, t: at };
     shDraw();
     shFollow(r.job, () => { shLoad(false); loadHistory(); });
   } catch (e) { SH.said = { k: "no", s: e.message }; shDraw(); }
@@ -346,7 +354,7 @@ function shPaint(box) {
   const live = shLive(), pick = SH.pick;
   let h = `<div class="ed">${head}<p class="meta">Pick a stretch of the words and say what should change there. Each change is sung again, and you hear it here. Nothing touches the cover until you keep it.</p>`;
   if (!d.duet) h += `<p class="meta">One singer here, so the changes are octaves. For two singers, make the cover again with a second singer.</p>`;
-  if (d.duet) h += shBands() + `<div class="sh-legend" data-deep><span><i class="sh-dot a"></i>${esc(shName("A"))}</span><span><i class="sh-dot b"></i>${esc(shName("B"))}</span></div>`;
+  if (d.duet) h += shBands();
   if (!d.words.length) h += `<p class="meta">No words were heard in this cover, so there's nothing to pick here.</p>`;
   else {
     h += `<div class="lyr" role="group" aria-label="The words: pick the first and the last word of a stretch">`;
@@ -382,7 +390,9 @@ function shPaint(box) {
   }
   if (SH.confirm) h += `<div class="sheet" role="dialog" aria-label="Keep this version?"><h3>Keep this version?</h3><p>It becomes a new cover, <b>${esc(d.keep_as || it.title + " (edited)")}</b>, next to the one it came from, with its changes.${shRollsOff() ? ` Recent covers holds 15, so the oldest one there, <b>${esc(shRollsOff().title)}</b>, rolls off to make room. Covers sent to SafeHouse stay.` : ""}</p>
     <div class="row"><button class="btn primary" type="button" data-sh="keep-yes">Keep it</button><button class="btn" type="button" data-sh="keep-no">Not yet</button></div></div>`;
+  const scrolled = $(".lyr", box)?.scrollTop || 0;   // (a redraw keeps the words where they were scrolled: a pick's later answers redraw)
   box.innerHTML = h + `</div>`;
+  if (scrolled && $(".lyr", box)) $(".lyr", box).scrollTop = scrolled;
   shSay([".sh-bar .busy", ".land-say", ".kept"].map(s => $(s, box)?.textContent.trim()).find(Boolean) || "");
   shWire();
 }
