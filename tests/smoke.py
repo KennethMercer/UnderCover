@@ -26734,7 +26734,7 @@ def u_remote_gate():
         "make": [
         ("GET", r"/files/.+"), ("GET", r"/api/voices"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
         ("GET", rf"/api/songs/{_id}(/key)?"), ("POST", r"/api/upload"), ("POST", r"/api/estimate"), ("POST", r"/api/covers"),
-        ("POST", r"/api/preview"), ("POST", r"/api/songs/youtube"), ("POST", rf"/api/history/{_id}/again"), ("POST", rf"/api/history/{_id}/octaves"),
+        ("POST", r"/api/songs/youtube"), ("POST", rf"/api/history/{_id}/again"),   # (not the short preview or two octaves: the owner's)
         ("POST", rf"/api/songs/{_id}/presep"), ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)"), ("POST", r"/api/speak/estimate"),
         ("POST", r"/api/speak/warm"), ("POST", r"/api/speak"), ("POST", rf"/api/speak/{_id}/(rename|keep|unkeep)"),
         ("GET", r"/api/library/(summary|covers|speech|songs|voices)"), ("GET", r"/api/library/covers/zip"),
