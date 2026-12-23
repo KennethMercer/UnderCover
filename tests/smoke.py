@@ -5847,9 +5847,9 @@ def u_layout():
                    "undercover"], top   # (remote/: UnderCover Remote's browser and relay code, 2026-12)
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
-    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
+    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/enrol_cross.json", "tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
                                                                   "tests/remote_e2e.py", "tests/session_frames.json", "tests/smoke.py"]
-    # (installer_e2e: the installer's release check; noise_*, session_frames: Remote's test vectors; remote_e2e: Remote's shell end to end)
+    # (installer_e2e: the installer's release check; noise_*, session_frames, enrol_cross: Remote's test vectors; remote_e2e: Remote's shell end to end)
     assert sorted(f for f in files if f.startswith("scripts/")) == ["scripts/UnderCover.bat", "scripts/check_env.py", "scripts/cover.bat",
                                                                     "scripts/make_demo_voice.py", "scripts/reader_prints.py"]
     for f in ("installer/constraints.txt", "undercover/config.default.toml"):
@@ -24366,6 +24366,50 @@ def _guest_views():
     return "9 status keys; own jobs, covers, speech and held songs only, by id too; the Library's lists and header; shipped defaults; events without the log"
 
 
+@check("Remote, the enrolment proof across the two ends (tests/enrol_cross.json; core/remote.verify_assertion; remote/web/door.js, checked by u_remote_js): "
+       "the cnf the shell sends the relay for its device key is the key's SHA-256 as the PC checks it; the PC takes a proof with that cnf for the key it "
+       "hears in the handshake, and refuses one that names the key itself; the checks' own signer names the key as the shell does")
+def u_remote_cnf():
+    import hashlib
+    from undercover.core import noise, remote
+    v = json.loads((ROOT / "tests" / "enrol_cross.json").read_text(encoding="utf-8"))
+    cross = json.loads((ROOT / "tests" / "noise_cross.json").read_text(encoding="utf-8"))
+    key = bytes.fromhex(v["device_public"])
+    assert set(v) == {"about", "pcid", "device_public", "cnf"} and v["pcid"] == cross["pcid"], sorted(v)
+    assert key == bytes.fromhex(cross["init_static_public"]) == noise.public_bytes(noise.private_key(bytes.fromhex(cross["init_static"]))), \
+        "the vector's key isn't the browser's static key, the one the PC hears in the handshake"
+    assert v["cnf"] == remote.b64u(hashlib.sha256(key).digest()) != remote.b64u(key), "tests/enrol_cross.json's cnf isn't the key's SHA-256"
+    src = (ROOT / "remote" / "web" / "door.js").read_text(encoding="utf-8")
+    assert 'crypto.subtle.digest("SHA-256", devicePub)' in src and "cnf: b64u(devicePub)" not in src, "the shell names its key some other way (u_remote_js runs it)"
+    e2e = (ROOT / "tests" / "remote_e2e.py").read_text(encoding="utf-8")   # (its stand-in PC once took the key itself, as the shell sent it: both were wrong together)
+    assert "cnf = b64u(hashlib.sha256(self.key).digest())" in e2e and "b64u(self.key)" not in e2e and "== [b64u(dev)]" not in e2e, \
+        "the end-to-end check's stand-in PC names the key some other way"
+    SUB = "11111111-2222-3333-4444-555555555555"
+    kid, x, sign = _remote_signer()
+    now = int(time.time())
+    with isolated_data():
+        remote.forget_cache()
+        try:
+            remote.link_code({"name": "a host", "site": "https://remote.example", "relay": "https://remote.example/relay", "keys": {kid: x}})
+            pcid = remote.identity()["pcid"]
+            proof = lambda cnf: sign({"sub": SUB, "name": "Robin", "aud": pcid, "cnf": cnf, "iat": now, "exp": now + 300})
+            assert remote.verify_assertion(proof(v["cnf"]), key) == {"sub": SUB, "name": "Robin"}, "the PC refused the cnf the shell sends"
+            for cnf, what in ((remote.b64u(key), "the key itself (what the shell sent before)"), (key.hex(), "the key in hex"),
+                              (remote.b64u(hashlib.sha256(key).digest()) + "=", "with padding"), (hashlib.sha256(key).hexdigest(), "the hash in hex")):
+                try:
+                    remote.verify_assertion(proof(cnf), key)
+                except remote.RemoteError as e:
+                    assert e.status == 403, (what, e.status)
+                else:
+                    raise AssertionError(f"the PC took a cnf that is {what}")
+            # the checks' own stand-in for the relay names the key as the shell does (it once hid this: it hashed while the shell didn't)
+            assert remote.verify_assertion(_remote_proof(sign, pcid, key, SUB), key)["sub"] == SUB
+            assert json.loads(remote.unb64u(_remote_proof(sign, pcid, key, SUB).split(".")[1]))["cnf"] == v["cnf"]
+        finally:
+            remote.forget_cache()
+    return "the shell's cnf, the relay's word and the PC's check agree; the key itself is refused"
+
+
 @check("Remote on the PC, who may come in (core/remote.py): a Link code makes its first user the owner and nobody else after; an assertion is EdDSA with a pinned kid, for this PC and this device key, five minutes at most, in date; a code works once even when the proof fails; Add a device stays in one account, five devices, three codes an hour, and dies with the device that made it; Remove with everything it added; full rights back on only at the PC; Unlink starts over; the file holds no code in the clear and is never saved over when it can't be read; the vault leaves it out")
 def u_remote_store():
     import hashlib
@@ -26926,7 +26970,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_remote_shares, u_share_remove, u_remote_sites, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
