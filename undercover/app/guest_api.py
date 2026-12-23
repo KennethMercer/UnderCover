@@ -325,6 +325,95 @@ def _cancel(h, mark, job_id):
     return h._json({"ok": True})
 
 
+NO_RETRY = "That can't be started again from here."
+
+# -- a guest's covers as one zip ----------------------------------------------------------------------------------------
+# Covers of theirs only, each id looked up as theirs (pipeline.cover_for): one that isn't answers as one that never was,
+# and nothing is sent. Made in memory and sent, nothing written on the PC, so it is bounded by how many and how big.
+# Each file is named by the title they see, made safe as a file's name on any computer they open it on.
+ZIP_ITEMS = 20
+ZIP_BYTES = 300 * 1024 ** 2
+ZIP_NONE = "Pick the covers to download first."
+ZIP_MANY = f"A guest can download up to {ZIP_ITEMS} covers at once from this PC."
+ZIP_BIG = f"That's over {ZIP_BYTES // 1024 ** 2} MB. Download fewer covers at once."
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def zip_name(title, ext: str, taken: set) -> str:
+    """A title as a file's name in a zip: printable, one line, no path or Windows-forbidden characters, no leading or
+    trailing dots and spaces, not a device's name (CON, NUL, COM1 ...), at most 80 characters before its ending, and
+    not one already taken in this zip (case aside)."""
+    import unicodedata
+    s = "".join(c for c in str(title or "") if c.isprintable() and unicodedata.category(c) not in ("Cf", "Co", "Cs"))
+    s = re.sub(r'[<>:"/\\|?*]', "_", s).strip(" .")[:80].strip(" .") or "Cover"
+    if s.split(".")[0].strip().upper() in _RESERVED:
+        s = "_" + s
+    ext = ext.lower() if re.fullmatch(r"\.[a-z0-9]{1,5}", ext or "", re.I) else ""
+    name, n = s + ext, 1
+    while name.lower() in taken:
+        n += 1
+        name = f"{s} ({n}){ext}"
+    taken.add(name.lower())
+    return name
+
+
+def _covers_zip(h, mark):
+    """GET /api/library/covers/zip?ids= for a guest: their covers as one zip."""
+    from ..core.config import path
+    from ..safehouse import api as safehouse_api
+    raw = [x for x in str(_query(h).get("ids") or "").split(",") if x]
+    if not raw:
+        return h._error(ZIP_NONE)
+    if any(not re.fullmatch(r"[0-9a-f]{10}", x) for x in raw):
+        raise LookupError("That cover isn't there any more.")   # (as one that isn't theirs: pipeline.cover_for's words)
+    ids = list(dict.fromkeys(raw))
+    if len(ids) > ZIP_ITEMS:
+        return h._error(ZIP_MANY, 429)
+    items = [pipeline.cover_for(mark, i) for i in ids]   # (each one theirs, or LookupError: nothing is sent)
+    titles = {r["id"]: r.get("title") for r in library_covers(mark)}
+    out_dir, files, taken, total = Path(path("output_dir")).resolve(), [], set(), 0
+    for it in items:
+        f = Path(str(it.get("output") or "")).resolve()
+        if not f.is_file() or not f.is_relative_to(out_dir):
+            raise LookupError("That cover isn't there any more.")
+        total += f.stat().st_size
+        if total > ZIP_BYTES:
+            return h._error(ZIP_BIG, 429)
+        files.append((f, zip_name(titles.get(it["id"]), f.suffix, taken)))
+    return safehouse_api._zip_response(h, f"UnderCover covers ({len(files)}).zip", files)
+
+
+def _retry(h, mark, job_id):
+    """POST /api/jobs/<id>/retry for a guest: a failed job of theirs asked again as they first asked it, through this
+    table and nothing else, so every check of that route runs again (their song, the voice, their room, their cap). Only
+    a route of theirs is replayed: what the owner's routes recorded is never theirs to start."""
+    from . import server
+    j = job(mark, job_id)
+    req = getattr(j, "retry_req", None)
+    if j.state != "error":
+        return h._error("Only work that failed can be retried.")
+    p, body = req if isinstance(req, tuple) and len(req) == 2 else (None, None)
+    if not isinstance(p, str) or not isinstance(body, dict) or not any(
+            m == "POST" and fn is not _retry and rx.fullmatch(p) for m, rx, fn in _ANSWERS):
+        return h._error(NO_RETRY, 404)
+    r = server._Replay(p, body)
+    r.guest, r.afar = mark, h.afar
+    r.remote, r.device = getattr(h, "remote", True), getattr(h, "device", None)
+    before, was = set(jobs.JOBS), getattr(jobs.ORIGIN, "h", None)
+    jobs.ORIGIN.h = r   # (what it makes is theirs and counts against their cap: the replay asks as they did)
+    try:
+        answer(r, "POST", p)
+    finally:
+        jobs.ORIGIN.h = was
+    new = [jobs.JOBS[i] for i in set(jobs.JOBS) - before if i in jobs.JOBS and jobs.JOBS[i].origin is r]
+    if r.status >= 400 or not new:
+        said = (r.out or {}).get("error") if isinstance(r.out, dict) else None
+        return h._error(said or NO_RETRY, r.status if r.status >= 400 else 409)
+    for n in new:
+        n.retry_req, n.origin, n.pc_only = (p, dict(body)), None, False
+    return h._json({"ok": True, "job": new[0].id, "was": j.id})
+
+
 # what a guest reads about the PC's voices and SpeakEasy's plans: a list of keys each, as everywhere here. Every voice
 # on the PC is open to guests (the owner's decision), by its name and what it is; never where it came from, the
 # owner's thumbs on it, its training, or what waits in the owner's queue for it
@@ -810,12 +899,14 @@ ANSWERS = [
     ("GET", r"/api/jobs", _jobs),
     ("GET", rf"/api/jobs/(\w+)/events", _events),
     ("POST", rf"/api/jobs/(\w+)/cancel", _cancel),
+    ("POST", rf"/api/jobs/(\w+)/retry", _retry),
     ("GET", r"/api/voices", _voices),
     ("GET", r"/api/config", _config),
     ("GET", r"/api/history", _history),
     ("GET", r"/api/songs/([0-9a-f]{16})(/key)?", _song),   # (a song's id as it is written; "search" is another route's)
     ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)", _speak_read),
     ("GET", r"/api/library/(summary|covers|speech|songs|voices)", _library),
+    ("GET", r"/api/library/covers/zip", _covers_zip),
     ("GET", r"(/files/.+)", _files),
     ("POST", r"/api/upload", _bring),
     ("POST", r"/api/estimate", _cover_estimate),

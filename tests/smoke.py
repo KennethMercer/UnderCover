@@ -22369,14 +22369,14 @@ def _guest_gate():
         for mm, rx, _ in guest_api._ANSWERS:
             assert any(m == mm and rx.fullmatch(p) for m, p in samples), f"a line of the guest's table that no sample asks: {mm} {rx.pattern}"
         assert built == {"the page (a token everywhere since 1.2.1)", "home-screen manifest and icons", "the page's scripts, styles, fonts", "status", "jobs",
-                         "a job's live progress", "Cancel", "the theme list", "a theme's css, fonts, preview",
+                         "a job's live progress", "Cancel", "Retry", "the theme list", "a theme's css, fonts, preview",
                          "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
                          "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover",
                          "make a cover again (the ear's fix)", "prepare a song", "song search", "fetch a song from a link",
                          "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
-                         "rename / keep speech", "rename / keep"}, sorted(built)
+                         "rename / keep speech", "rename / keep", "download covers"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
-        assert not_yet == {"Retry", "a short preview of a cover", "two octaves of a cover, for a quick blind pick", "download covers"}, sorted(not_yet)
+        assert not_yet == set(), sorted(not_yet)   # (empty: sharing may be switched on; a new route a guest may have fails here until it is answered)
         for n in ("do_GET", "do_POST", "do_DELETE"):   # the guest's line is the first thing after the gate, before anything of the owner's is asked
             src = inspect.getsource(getattr(server.Handler, n))
             at = src.index("guest_api.answer(self,")
@@ -23632,10 +23632,10 @@ def _guest_make():
         kept = guest_api._Kept(SimpleNamespace(_body=lambda: {"a": 1}))
         assert sorted(n for n in dir(kept) if not n.startswith("__")) == ["_body", "_error", "_h", "_json", "out", "status"] and kept._body() == {"a": 1}
         assert not any(hasattr(kept, n) for n in ("rfile", "wfile", "headers", "path", "_file", "_static", "_sse", "send_response", "guest", "afar"))
-        # -- a short preview and two octaves of a cover aren't a guest's yet (their files have no place in a guest's own): no line, nothing started
+        # -- a short preview and two octaves of a cover aren't a guest's (their files have no place in a guest's own): the owner's, nothing started
         for p_, body in (("/api/preview", {"song": rid, "voice": "zz", "variants": [{"octave": 1}]}), ("/api/history/0123456789/octaves", {"variants": [{"octave": 0}, {"octave": 1}]})):
             ask = run(robin, "POST", p_, body)
-            assert (ask.status, err(ask)) == (404, guest_api.NOT_YET) and len(J) == n_jobs, (p_, ask.status, err(ask))
+            assert (ask.status, err(ask)) == (403, guest_api.NOT_A_GUESTS) and len(J) == n_jobs, (p_, ask.status, err(ask))
         # -- the person's cap on jobs: three waiting or running, whichever of their devices asked
         third = run(robin, "POST", "/api/covers", {"song": rid, "voice": "zz", "options": {"key": 2}})
         assert third.status == 200 and J[third.json()["job"]].by == ROBIN
@@ -23664,6 +23664,87 @@ def _guest_make():
                 ask = run(robin, "POST", f"/api/history/{c_['id']}/{what}", body)
                 assert (ask.status, err(ask)) == (404, guest_api.NO_VOICE), (what, c_["options"], ask.status, err(ask))
         assert len(J) == n_jobs
+        # -- Retry: a failed job of theirs asked again as they asked it, through their own table: every check again
+        failed = J[ag.json()["job"]]
+        ask = run(robin, "POST", f"/api/jobs/{failed.id}/retry")
+        assert (ask.status, err(ask)) == (400, "Only work that failed can be retried.") and len(J) == n_jobs
+        failed.state = "error"
+        asked_room.clear()
+        rt = run(robin, "POST", f"/api/jobs/{failed.id}/retry")
+        new = J[rt.json()["job"]]
+        assert rt.status == 200 and rt.json() == {"ok": True, "job": new.id, "was": failed.id} and len(J) == n_jobs + 1, rt.json()
+        assert (new.by, new.kind, new.title, new.retry_req, new.origin) == (ROBIN, "cover", "My song · zz", failed.retry_req, None) and asked_room == [ROBIN]
+        assert failed.retry_req[0] == f"/api/history/{r_cover['id']}/again", failed.retry_req
+        n_jobs = len(J)
+        # ... not someone else's, and not one that never was (alike); the owner's failed job too
+        jobs.ORIGIN.h = None
+        owners_job = jobs.Job("cover", title="The owner's")
+        owners_job.state, owners_job.retry_req = "error", ("/api/covers", {"song": rid, "voice": "zz"})
+        J[owners_job.id] = owners_job
+        alike = {(a_.status, bytes(a_.out)) for a_ in (run(dana, "POST", f"/api/jobs/{failed.id}/retry"), run(robin, "POST", f"/api/jobs/{owners_job.id}/retry"),
+                                                         run(robin, "POST", "/api/jobs/nope/retry"))}
+        assert len(alike) == 1 and next(iter(alike))[0] == 404 and len(J) == n_jobs + 1, alike
+        # ... only a route of theirs is replayed, whatever was recorded: nothing else is asked
+        for req in (("/api/voices/install", {"name": "zz"}), ("/api/jobs/x/retry", {}), ("/api/covers", ["x"]), None, ("/api/covers",)):
+            made_by(ROBIN, lambda: None)
+            jobs.ORIGIN.h = SimpleNamespace(remote=True, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": ROBIN})
+            try:
+                odd_job = jobs.Job("cover", title="odd")
+            finally:
+                jobs.ORIGIN.h = None
+            odd_job.state, odd_job.retry_req = "error", req
+            J[odd_job.id] = odd_job
+            ask = run(robin, "POST", f"/api/jobs/{odd_job.id}/retry")
+            assert (ask.status, err(ask)) == (404, guest_api.NO_RETRY) and len(J) == n_jobs + 2, (req, ask.status, err(ask))
+            del J[odd_job.id]
+        # ... their room full: refused as a new cover is, and nothing made
+        room[0] = guest.BOUNDS["disk"]
+        ask = run(robin, "POST", f"/api/jobs/{failed.id}/retry")
+        assert (ask.status, err(ask)) == (429, str(guest._over("disk"))) and len(J) == n_jobs + 1
+        room[0] = 0
+        # ... and a voice no list shows now: not made again
+        voices.listed_voices = lambda: []
+        ask = run(robin, "POST", f"/api/jobs/{failed.id}/retry")
+        assert (ask.status, err(ask)) == (404, guest_api.NO_VOICE) and len(J) == n_jobs + 1, (ask.status, err(ask))
+        voices.listed_voices = lambda: [SimpleNamespace(name="zz", extra={})]
+        # -- their covers as one zip: each id theirs, each file named by the title they see, made safe; bounded; nothing written
+        import zipfile
+        zipped = lambda who, ids: run(who, "GET", "/api/library/covers/zip?ids=" + ",".join(ids))
+        assert run(robin, "POST", f"/api/library/covers/{r_cover['id']}/rename", {"name": "CON"}).status == 200
+        assert run(robin, "POST", f"/api/library/covers/{odd[0]['id']}/rename", {"name": "\u202eevil\u200b. "}).status == 200
+        out_before = sorted(p_.name for p_ in path("output_dir").rglob("*"))
+        z = zipped(robin, [r_cover["id"], odd[0]["id"], odd[1]["id"], odd[2]["id"], r_cover["id"]])
+        assert z.status == 200 and z.out_headers.get("Content-Type") == "application/zip", (z.status, bytes(z.out)[:200])
+        names = zipfile.ZipFile(io.BytesIO(bytes(z.out))).namelist()
+        assert names == ["_CON.mp3", "evil.mp3", "Cover 6.mp3", "Cover 7.mp3"], names
+        assert sorted(p_.name for p_ in path("output_dir").rglob("*")) == out_before
+        # ... one id that isn't theirs (the owner's, another guest's, none, a bad one) and nothing is sent: alike
+        alike = {(a_.status, bytes(a_.out)) for a_ in (zipped(robin, [r_cover["id"], o_cover["id"]]), zipped(robin, [r_cover["id"], d_cover["id"]]),
+                                                         zipped(robin, [r_cover["id"], "0123456789"]), zipped(robin, [r_cover["id"], "../../x"]),
+                                                         zipped(dana, [r_cover["id"]]))}
+        assert len(alike) == 1 and next(iter(alike))[0] == 404, alike
+        assert (zipped(robin, []).status, err(zipped(robin, []))) == (400, guest_api.ZIP_NONE)
+        assert zipped(sam, [r_cover["id"]]).status == 403
+        # ... how many, and how big
+        many = zipped(robin, [f"{i:010x}" for i in range(guest_api.ZIP_ITEMS + 1)])
+        assert (many.status, err(many)) == (429, guest_api.ZIP_MANY)
+        real_zip = guest_api.ZIP_BYTES
+        guest_api.ZIP_BYTES = 150   # (each test cover is 100 bytes)
+        try:
+            big = zipped(robin, [r_cover["id"], odd[0]["id"]])
+        finally:
+            guest_api.ZIP_BYTES = real_zip
+        assert (big.status, err(big)) == (429, guest_api.ZIP_BIG)
+        # ... a record whose file is outside the covers folder, or gone: as one that isn't there
+        rec = [x for x in pipeline.history() if x["id"] == odd[1]["id"]][0]
+        real_out = rec["output"]
+        try:
+            for where in (str(path("cache_dir") / "converted" / "m06__v.flac"), str(path("output_dir") / "gone.mp3")):
+                H.update(odd[1]["id"], output=where)
+                gone = zipped(robin, [odd[1]["id"]])
+                assert gone.status == 404 and gone.out_headers.get("Content-Type") != "application/zip", (where, gone.status)
+        finally:
+            H.update(odd[1]["id"], output=real_out)
         # -- a song prepared ahead: theirs, only while the PC has nothing else to do
         J.clear()
         jobs._MADE.clear()
@@ -23728,7 +23809,9 @@ def u_share_page():
         assert page.count(f'id="{i}"') == 1, i
     box = page[page.index('id="remote-box"'):page.index('id="remote-unlink-wrap"')]
     assert 'id="remote-guests" hidden' in box and 'id="remote-off-say" hidden' in box, "the Guests block isn't inside the PC's own card, hidden until the server says"
-    assert "if (s.guest) guestSaid(s);" in app and '$("#remote-guests").hidden = !sharing;' in rooms
+    assert 'document.body.toggleAttribute("data-guest", !!s.guest);' in app and "if (s.guest) guestSaid(s);" in app
+    assert "body[data-guest] [data-noguest] { display: none !important; }" in (ROOT / "undercover" / "web" / "app.css").read_text(encoding="utf-8")
+    assert '$("#remote-guests").hidden = !sharing;' in rooms
     assert re.search(r"^SHARING = False\b", (ROOT / "undercover" / "core" / "remote.py").read_text(encoding="utf-8"), re.M)
     # the server's part: a guest's arrival names who came in (for Remove); nothing else done from afar does; a guest's status names the PC
     was = (list(remote_api.NOTICES), remote_api.SAID[0], remote_api.doctor_log, guest_api.remote.pc_name)
@@ -23858,6 +23941,16 @@ def u_share_page():
     $("#err").hidden = true; GUEST.told = false; guestSaid({ guest: true, pc: { name: "x" } });
     ok("a PC with no name to say is this PC", $("#err-title").textContent === "You're a guest on this PC");
     $("#err").hidden = true;
+    // what isn't open to guests isn't offered: the short preview hides, two octaves are never put up
+    document.body.toggleAttribute("data-guest", true);
+    ok("a guest has no short preview", getComputedStyle($("#preview-btn")).display === "none" && $("#preview-btn").matches("body[data-guest] [data-noguest]"));
+    const plan2 = { settings_fit: { octave: 0, key: 0, alt: { octave: 1, key: 0 } }, voice: null };
+    osOctaves(plan2, { id: "0123456789" });
+    ok("... and no two octaves to pick from", !$("#os-oct"));
+    document.body.toggleAttribute("data-guest", false);
+    osOctaves(plan2, { id: "0123456789" });
+    ok("... which the owner has", !!$("#os-oct"));
+    $("#os-oct")?.remove();
 """
     got = _page_selftest(body)
     return got or "the server's part and the page's markup; no Chrome here: the page walk was skipped"
