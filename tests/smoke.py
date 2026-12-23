@@ -23784,7 +23784,7 @@ def u_share_page():
     ok("the owner's own link out is told apart from an invite", !gone($("#remote-out")) && /A link is out for another [0-9]:[0-9][0-9]\./.test($("#remote-out-left").textContent) && gone($("#remote-add-row")));
     RM.invite = { url: link, qr: "<svg></svg>", until: inv.until, label: "Robin" };
     show({ codes: [inv], on: false, link: off });
-    ok("off: an invite's address isn't shown (nothing would answer it)", gone($("#remote-invited")) && RM.invite !== null);
+    ok("off: an invite's address isn't shown (nothing would answer it), and no new one is offered", gone($("#remote-invited")) && RM.invite !== null && gone($("#remote-invite")));
     show({ codes: [] });
     ok("a used invite leaves the page", RM.invite === null && gone($("#remote-invited")));
     clearInterval(RM.tick);
@@ -24202,7 +24202,7 @@ def _guest_views():
         jobs.STATUS["models"] = "ready"
         st = guest_api.status(ROBIN, who, "b1")
         assert tuple(st) == guest_api.STATUS_KEYS and set(st) == {"build", "client", "guest", "pc", "device", "afar", "models", "paused", "ahead", "job"}, list(st)
-        assert st == {"build": "b1", "client": "remote", "guest": True, "device": "Robin's phone", "models": "ready", "paused": False, "ahead": 0, "job": None,
+        assert st == {"build": "b1", "client": "remote", "guest": True, "pc": guest_api.remote.pc_name(), "device": "Robin's phone", "models": "ready", "paused": False, "ahead": 0, "job": None,
                       "afar": {"person": "Robin", "device": "Robin's phone", "owner": False, "full": False}}, st
         for word, said in (("loading", "loading"), ("starting", "starting"), (None, "starting"), ("error: The graphics card isn't available. Check C:\\Users\\someone", "error"), ("odd", "error")):
             jobs.STATUS["models"] = word

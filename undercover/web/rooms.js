@@ -632,6 +632,8 @@ function renderRemote() {
   if (sharing) {
     const invites = s.codes.filter(c => c.kind === "invite" && c.until > now).sort((a, b) => a.until - b.until);
     if (RM.invite && !invites.some(c => c.until === RM.invite.until)) RM.invite = null;   // used, cancelled or ran out: its address leaves the page
+    $("#remote-invite").hidden = !s.on;   // (off: a link made now would be shown to nobody, and nothing would answer it)
+    if (!s.on) $("#remote-inviting").hidden = true;
     $("#remote-invited").hidden = !RM.invite || !s.on;
     if (RM.invite) {
       phoneDraw("remote-invite-qr", RM.invite.qr);   // an SVG made by the server (core/qr.py)
