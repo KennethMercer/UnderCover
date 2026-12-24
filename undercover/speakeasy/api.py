@@ -47,7 +47,7 @@ def _route(h, method, p):
         if rest == "readers":
             return h._json(speak.readers())
         if rest == "recent":
-            return h._json(speak.list_speech(everything=False))
+            return h._json(speak.list_said(everything=False))
         if rest == "estimate":
             return h._json(_estimate(q))
         if rest == "plan":

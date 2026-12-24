@@ -767,6 +767,13 @@ def list_speech(everything: bool = True) -> list[dict]:
     return out if everything else [x for x in out if x["recent"]]
 
 
+def list_said(everything: bool = True) -> list[dict]:
+    """The same for the owner's page, each with whose it is (core/guest.said)."""
+    from ..core import remote
+    known, by = remote.guests(), {m["id"]: tray.whose(m) for m in _finished()}
+    return [{**x, **guest.said([by.get(x["id"], tray.NOBODY)], known)} for x in list_speech(everything)]
+
+
 def list_speech_for(mark, everything: bool = True) -> list[dict]:
     """The same for a guest (sharing): their own speech only, `recent` their own tray. Nothing for anything but a mark."""
     mine = {m["id"] for m in guest.visible(_finished(), mark)}
