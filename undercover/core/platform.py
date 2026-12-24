@@ -381,8 +381,10 @@ def own_executable() -> str:
     return sys.executable
 
 
-def wait_for_exit(pid: int, timeout: float = 60.0) -> bool:
-    """Wait until process `pid` has exited (True) or the timeout passed (False)."""
+def wait_for_exit(pid: int, timeout: float | None = 60.0) -> bool:
+    """Wait until process `pid` has exited (True) or the timeout passed (False). timeout=None waits for as long as it
+    takes. On Windows the wait holds the process itself (a new process given the same pid can't fool it); elsewhere
+    the pid is asked about, and a child's parent counts as gone once this process has a different one."""
     if WINDOWS:
         import ctypes
         from ctypes import wintypes
@@ -393,20 +395,39 @@ def wait_for_exit(pid: int, timeout: float = 60.0) -> bool:
         k32.WaitForSingleObject.restype = wintypes.DWORD
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
         h = k32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
-        if not h:
-            return True   # already gone
+        if not h:   # (no such process: gone; refused: there, only not ours to watch)
+            return ctypes.get_last_error() != 5   # ERROR_ACCESS_DENIED
         try:
-            return k32.WaitForSingleObject(h, int(timeout * 1000)) == 0   # WAIT_OBJECT_0
+            wait = 0xFFFFFFFF if timeout is None else int(timeout * 1000)   # INFINITE
+            return k32.WaitForSingleObject(h, wait) == 0   # WAIT_OBJECT_0
         finally:
             k32.CloseHandle(h)
-    end = time.time() + timeout
-    while time.time() < end:
+    parent = pid == os.getppid()   # (a parent that died is gone even before it's reaped)
+    end = None if timeout is None else time.time() + timeout
+    while end is None or time.time() < end:
+        if parent and os.getppid() != pid:
+            return True
         try:
             os.kill(pid, 0)
+        except PermissionError:
+            pass   # (someone else's process with that pid: still there)
         except OSError:
             return True
-        time.sleep(0.2)
+        time.sleep(0.2 if end is not None else 1.0)
     return False
+
+
+def when_gone(pid: int, fn):
+    """Call fn() once process `pid` has exited, from a background thread (a helper process that must not outlive the
+    process that started it: the cadence worker, the maintainers' notes, orphanworker)."""
+    import threading
+
+    def watch():
+        if wait_for_exit(pid, None):
+            fn()
+    t = threading.Thread(target=watch, daemon=True, name=f"when-gone-{pid}")
+    t.start()
+    return t
 
 
 def hard_exit(code: int = 0):

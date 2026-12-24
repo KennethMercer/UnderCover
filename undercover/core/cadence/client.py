@@ -26,6 +26,9 @@ class WorkerError(Exception):
         self.kind = kind
 
 
+SERVER_ENV = "UNDERCOVER_SERVER_PID"   # the worker ends itself once this process is gone (worker.py)
+
+
 def _idle_s() -> float:
     return 60.0 * float((CONFIG.get("cadence") or {}).get("idle_minutes", 10))
 
@@ -48,6 +51,7 @@ class Worker:
         env = dict(os.environ, PYTHONUNBUFFERED="1", TQDM_DISABLE="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1",
                    HF_HOME=str(path("models_dir") / "hf"), HF_HUB_DISABLE_TELEMETRY="1",
                    TRANSFORMERS_VERBOSITY="error", PYTHONIOENCODING="utf-8")
+        env[SERVER_ENV] = str(os.getpid())
         from .. import gpu, lowprofile
         env.pop(gpu.LIMIT_ENV, None)   # (never the server's own cap: the worker's share, when Low profile is on)
         share = lowprofile.worker_limit_gb()
