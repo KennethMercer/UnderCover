@@ -1096,6 +1096,7 @@ body[data-doctor="bad"] .room[data-room="system"]::after { content: ""; width: 6
 .os-plan-grid > .k { color: var(--muted); font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; }
 .os-plan-grid > span:not(.k) { overflow-wrap: anywhere; }
 #osg-missing { margin-top: 8px; }
+#remote-guest-cost { margin-bottom: 12px; }
 #os-warn { margin: 8px 0 0; }
 /* an empty state: one line and one button, the same shape everywhere (consult 9) */
 .empty { display: grid; gap: 12px; justify-items: start; padding: 12px 0; }

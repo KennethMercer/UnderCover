@@ -24522,6 +24522,10 @@ def u_share_page():
     $("#remote-invite").click();
     ok("Invite someone asks what to call them, with the one tick on", !gone($("#remote-inviting")) && $("#remote-guest-make").checked && $("#remote-guest-make").disabled
        && /What do you call them\?/.test($("#remote-inviting").textContent) && /They can make covers and speech with every voice on this PC\./.test($("#remote-inviting").textContent));
+    ok("...and says what a guest uses, before there is a link: this PC's connection and its graphics card", !gone($("#remote-guest-cost")) && gone($("#remote-invited"))
+       && !!($("#remote-guest-cost").compareDocumentPosition($("#remote-invite-make")) & Node.DOCUMENT_POSITION_FOLLOWING)
+       && /YouTube come in over this PC's internet connection, so YouTube sees your internet address, not theirs\./.test($("#remote-guest-cost").textContent)
+       && /made on this PC's graphics card\./.test($("#remote-guest-cost").textContent));
     api = async (p, o) => { note(p, o); throw new Error("asked"); };
     $("#remote-guest-name").value = "   "; $("#remote-invite-make").click();   // (said before anything is awaited: read at once)
     ok("no name: nothing is asked, and it says why", !asked.length && /Give them a name first/.test($("#err-msg").textContent));
