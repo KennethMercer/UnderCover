@@ -24252,7 +24252,18 @@ def u_share_page():
     asked.length = 0; $("#err-action").click(); await wait(120);
     ok("... which removes that guest", asked.length === 1 && asked[0][0] === "/api/remote/remove-person" && asked[0][1].sub === "g1");
     await takeOut([{ ...robin, label: "Dana", invited_by: "d2" }, sam]);
-    ok("two of them: both named, Remove is beside each", $("#err-msg").textContent === "Dana and Sam came in with an invite made on Old phone, and are still a guest here. Remove is beside each one, under Guests." && $("#err-action").hidden);
+    ok("two of them: both named, Remove is beside each", $("#err-msg").textContent === "Dana and Sam came in with an invite made on Old phone, and are still a guest here. Remove is beside each one in the list." && $("#err-action").hidden);
+    // and a device of the owner's added from it: the lost phone may be the one that added it
+    const other = (id, by, name) => ({ id, name, added: now - 5, added_by: by, used: now });
+    const mine = two.devices, plus = async (devices, people = []) => { two.devices = [...mine, ...devices]; const was = owner.devices; owner.devices = [...was, ...devices];
+      try { await takeOut(people); } finally { two.devices = mine; owner.devices = was; } };
+    await plus([other("d3", "d2", evil), other("d4", "d1", "Tablet")]);
+    ok("a device added from the removed one is named, as text, with Remove", $("#err-title").textContent === "Still let in" && $("#err-msg").textContent === evil + " was added from Old phone, and can still get in." && !$("#err img") && !$("#err-action").hidden);
+    asked.length = 0; $("#err-action").click(); await wait(120);
+    ok("... which removes that device", asked.length === 1 && asked[0][0] === "/api/remote/remove-device" && asked[0][1].id === "d3");
+    await plus([other("d3", "d2", "Laptop 2"), other("d4", "d2", "Tablet")], [{ ...sam, devices: [other("d5", "d2", "Sam's phone")] }]);
+    ok("a guest and two devices: each said once, Remove is in the list", $("#err-msg").textContent === "Sam came in with an invite made on Old phone, and is still a guest here. Laptop 2 and Tablet were added from Old phone, and can still get in. Remove is beside each one in the list."
+       && $("#err-action").hidden);
     await takeOut([{ ...robin, invited_by: "pc" }, { ...sam, invited_by: "d1" }]);
     ok("guests invited elsewhere: nothing is said", $("#err").hidden && !/Invited from a device/.test($("#remote-guest-list").textContent));
     api = wasApi; clearInterval(RM.tick); clearInterval(RM.poll);

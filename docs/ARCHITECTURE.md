@@ -1252,8 +1252,8 @@ release never reads that key and pins only the live one.
   phone, and so are a phone's own (`[data-phone]`). The owner on a device of theirs has `body[data-owner]`: Remote's
   card then shows its status, Guests and what was done from afar, and nothing else of it. Inviting from there needs full
   rights, Cancel and Remove don't (`phone_api.ROUTES`, the fifth column). The sealed frame has no clipboard on purpose,
-  so an invite's button selects the address. After a device is removed, a guest who came in on its invite is named with
-  Remove (`invited_by`): they stay until the owner says.
+  so an invite's button selects the address. After a device is removed, a guest who came in on its invite (`invited_by`) and
+  a device added from it (`added_by`) are named with Remove: they stay until the owner says.
 
 ### System tray
 

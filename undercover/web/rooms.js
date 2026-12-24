@@ -615,8 +615,7 @@ function renderRemote() {
       `Linked ${dayWord(d.added)}`, d.used > d.added + 60 ? `Last used ${dayWord(d.used)}` : ""].filter(Boolean))}</span>
       <span class="acts"><button class="btn" type="button" data-remove="${esc(d.id)}">Remove</button></span></div>`).join(""));
   if (drew) $$("#remote-people [data-remove]").forEach(b => confirmClick(b, "Remove? Click again", async () => {
-    const id = b.dataset.remove, name = devices.find(d => d.id === id)?.name;
-    try { const st = await api("/api/remote/remove-device", { json: { id } }); loadRemote(st); stillIn(st, id, name); } catch (e) { showError(e.message, "Couldn't remove it"); }
+    await removeDevice(b.dataset.remove, devices.find(d => d.id === b.dataset.remove)?.name);
   }));
   $("#remote-add-row").hidden = !s.linked || !!out;
   $("#remote-rights-row").hidden = !s.linked;
@@ -687,14 +686,22 @@ function afarSaid(fa) {
     guest ? { label: "Remove", run: () => removeGuest(guest, fa.last.who) } : null, true);
   if (R.room === "settings") loadRemote();
 }
-// A device was removed: a guest who came in on an invite made there is still in (the device may have been lost, and the
-// invite somebody else's doing), so they are named, with Remove when there is one.
+// A device was removed: what came in through it is still in. It may have been lost, and the invite or the new device
+// somebody else's doing, so each guest and each device is named, with Remove when there is just one.
 function stillIn(st, id, name) {
-  const left = (st.people || []).filter(p => !p.owner && p.invited_by === id);
-  if (!left.length) return;
-  const one = left.length === 1 ? left[0] : null, who = one ? one.label : `${left.slice(0, -1).map(p => p.label).join(", ")} and ${left.at(-1).label}`;
-  showError(`${who} came in with an invite made on ${name || "that device"}, and ${one ? "is" : "are"} still a guest here.${one ? "" : " Remove is beside each one, under Guests."}`,
-    "Still a guest", one ? { label: "Remove", run: () => removeGuest(one.sub, one.label) } : null, true);
+  const people = st.people || [], guests = people.filter(p => !p.owner && p.invited_by === id);
+  const added = people.filter(p => !guests.includes(p)).flatMap(p => p.devices.filter(d => d.added_by === id));
+  const all = [...guests.map(p => p.label), ...added.map(d => d.name)];
+  if (!all.length) return;
+  const and = l => l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l.at(-1)}`, from = name || "that device";
+  const said = [guests.length ? `${and(guests.map(p => p.label))} came in with an invite made on ${from}, and ${guests.length > 1 ? "are" : "is"} still a guest here.` : "",
+    added.length ? `${and(added.map(d => d.name))} ${added.length > 1 ? "were" : "was"} added from ${from}, and can still get in.` : ""].filter(Boolean).join(" ");
+  const one = all.length === 1;
+  showError(said + (one ? "" : " Remove is beside each one in the list."), added.length ? "Still let in" : "Still a guest",
+    one ? { label: "Remove", run: () => guests[0] ? removeGuest(guests[0].sub, guests[0].label) : removeDevice(added[0].id, added[0].name) } : null, true);
+}
+async function removeDevice(id, name) {
+  try { const st = await api("/api/remote/remove-device", { json: { id } }); loadRemote(st); stillIn(st, id, name); } catch (e) { showError(e.message, "Couldn't remove it"); }
 }
 // Remove a guest: their way in ends and their work stops at once; what they made stays on the PC.
 async function removeGuest(sub, label) {
