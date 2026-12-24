@@ -27,6 +27,11 @@ function facts(list) {
     .map(f => `<span class="fact${f.muted ? " muted" : ""}${f.cls ? " " + f.cls : ""}"${f.deep ? " data-deep" : ""}${f.title ? ` title="${esc(f.title)}"` : ""}>${f.html ?? esc(f.t)}</span>`);
   return out.length ? `<span class="facts">${out.join("")}</span>` : "";
 }
+// whose a thing is (UnderCover Remote, sharing): the server names every guest it was made for, the owner's own has none. As facts
+// for facts(): "Guest: Robin". One removed before their name was kept is only that.
+const whoWord = w => w.label ? `Guest: ${w.label}` : w.id === "unknown" ? "Whose isn't known" : "A removed guest";
+const whoFacts = x => (Array.isArray(x?.who) ? x.who : []).map(w => ({ t: whoWord(w), cls: "who", title: w.here || w.id === "unknown" ? "" : "They were removed from this PC. What they made stays, yours to keep or delete." }));
+const isGuests = x => Array.isArray(x?.who) && x.who.length > 0 && !x.mine;   // a guest's alone, not the owner's
 const dateOf = s => { if (!s) return null; const d = new Date(typeof s === "number" ? s * 1000 : String(s).replace(" ", "T")); return isNaN(d) ? null : d; };
 // "today", "yesterday" or a date ("12 Oct", with the year when it isn't this one): no clock time, which is Deep Cover's (dayTime)
 function dayWord(s) {
@@ -1253,12 +1258,12 @@ function renderHistory() {
   const box = $("#hist");
   if (!HIST.length) { if (HIST_READ) box.innerHTML = `<p class="meta">Your covers will appear here.</p>`; return; }   // (empty only once it's read)
   const nowPlaying = !active().paused ? playingHist : null;
-  box.innerHTML = HIST.slice(0, S.histAll ? RECENT_TRAY : RECENT_SHOW).map(h => {
+  box.innerHTML = HIST.slice(0, S.histAll ? HIST.length : RECENT_SHOW).map(h => {
     const o = h.options || {};
     const bits = [o.key != null || o.octave != null ? pitchText(o) : (o.pitch ? `vocal ${fmtPitch(o.pitch)} st (out of key)` : null), o.quality, o.karaoke ? "lead only" : null, o.dereverb ? "de-reverb" : null,
                   h.seconds?.total ? `made in ${h.seconds.total.toFixed(1)} s` : null].filter(Boolean).join(" · ");
     return `<div class="hrow${h.id === nowPlaying ? " playing" : ""}" data-kept="${h.kept ? "true" : "false"}"><div><strong>${esc(coverTitle(h))}${typeof earMark === "function" ? earMark("cover", h.id) : ""}</strong>${facts([
-        { html: `${vname(h.voice)}${h.duet_voice ? " &amp; " + vname(h.duet_voice) : ""}${h.backing_voice ? " + " + vname(h.backing_voice) : ""}` }, { t: upFirst(dayWord(h.created)), muted: true }, { t: dayTime(h.created), deep: true }, h.edits ? { t: `Shaped · ${h.edits}`, cls: "shaped" } : "", ...[HIST.find(x => x.id === h.edited_from)].filter(Boolean).map(x => ({ t: `from ${coverTitle(x)}` })), ...(bits ? bits.split(" · ").map(t => ({ t, deep: true })) : [])])}</div>
+        { html: `${vname(h.voice)}${h.duet_voice ? " &amp; " + vname(h.duet_voice) : ""}${h.backing_voice ? " + " + vname(h.backing_voice) : ""}` }, ...whoFacts(h), { t: upFirst(dayWord(h.created)), muted: true }, { t: dayTime(h.created), deep: true }, h.edits ? { t: `Shaped · ${h.edits}`, cls: "shaped" } : "", ...[HIST.find(x => x.id === h.edited_from)].filter(Boolean).map(x => ({ t: `from ${coverTitle(x)}` })), ...(bits ? bits.split(" · ").map(t => ({ t, deep: true })) : [])])}</div>
       <div class="hbtns"><button class="icon-btn" data-play="${h.id}" aria-label="Play ${esc(h.title)}">${h.id === nowPlaying ? "❚❚" : "▶"}</button><button class="icon-btn" type="button" data-shape="${h.id}" data-pc>Shape it</button><span class="meta" data-phone>Shape it on the PC</span><button class="icon-btn" data-keep="${h.id}" aria-pressed="${h.kept}" title="${h.kept ? "Kept in SafeHouse. Click to take it back." : "Keep this cover for good"}">${h.kept ? "Kept ✓" : "Send to SafeHouse"}</button><a class="icon-btn" href="${esc(h.output)}?download">Download</a></div></div>`;
   }).join("") + recentMore("hist-more", !!S.histAll, HIST.length);
   $("#hist-more")?.addEventListener("click", () => { S.histAll = !S.histAll; renderHistory(); $("#hist-more")?.focus({ preventScroll: true }); });   // the redraw keeps the keyboard on the button
@@ -1316,7 +1321,7 @@ addEventListener("resize", redrawAll);
     // a cover started before a reload is still running: show its progress again instead of inviting a duplicate
     // and later: a cover started somewhere else (another tab, a one-shot's "Make it with this version")
     const follow = (list, elsewhere) => {
-      const run = list.find(j => j.kind === "cover" && isRunning(j) && !/^Preview/.test(j.title || "")
+      const run = list.find(j => j.kind === "cover" && isRunning(j) && !isGuests(j) && !/^Preview/.test(j.title || "")
         && !(typeof SH === "object" && SH.jobs.has(j.id)) && !/^Editing /.test(j.title || ""));   // (an edit list's step follows on its own page, shape.js)
       if (run && !S.job) { S.job = run.id; summary(); startProgress(run.id, elsewhere); }
     };

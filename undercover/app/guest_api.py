@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from ..core import config, guest, jobs, remote, remotelink, trash, worklist
+from ..core.files import file_url
 from ..frontman import history, pipeline, songs
 from ..frontman.api import _ui_defaults
 from ..safehouse import library
@@ -20,7 +21,17 @@ from ..speakeasy import speak
 
 def files(mark) -> frozenset:
     """The files of the guest with this mark, as they are now: their covers' audio, their speech, the songs they hold."""
-    return guest.index([*history.files_for(mark), *speak.files_for(mark), *songs.files_for(mark)])
+    return guest.index([*history.files_for(mark), *speak.files_for(mark), *songs.files_for(mark), *sentences(mark)])
+
+
+def sentences(mark) -> list:
+    """The sentences of the speech this guest has made since UnderCover started, as they are made: the page plays each
+    from there while the rest is read. Only of a job that is theirs, and only the files a reading writes."""
+    return [f for j in list(jobs.JOBS.values()) if j.kind == "speech" and guest.may(j, mark) and re.fullmatch(r"\w+", j.id)
+            for f in speak.parts_dir(j.id).glob("s*.wav") if _SENTENCE.fullmatch(f.name)]
+
+
+_SENTENCE = re.compile(r"s\d{4,6}\.wav")
 
 
 def may_file(mark, resolved) -> bool:
@@ -221,6 +232,30 @@ def event(ev: dict) -> dict:
     return _said({k: ev[k] for k in EVENT_KEYS if k in ev})
 
 
+def told(mark, j, ev: dict) -> dict:
+    """One event of the guest's own job j, with what their page shows it by: a speech's sentences (their own text) and
+    where each is once it's made, and at the end the cover or the speech as their own lists give it. Nothing of that
+    is passed on as the engine wrote it: a sentence's address is made here from its number, and the finished thing is
+    looked up as theirs by its id (none when it isn't there: the page says it's done and reads its list)."""
+    out, num = event(ev), lambda v: type(v) in (int, float)
+    if j.kind == "speech" and not ev.get("final"):
+        said = ev.get("sentences")
+        if isinstance(said, list) and all(isinstance(s, str) for s in said):
+            out["sentences"] = list(said)
+            if type(ev.get("start_after")) is int:
+                out["start_after"] = ev["start_after"]
+        if ev.get("stage") == "speaking" and type(ev.get("index")) is int and ev["index"] >= 0 and ev.get("url"):
+            out["url"] = file_url(speak.parts_dir(j.id) / f"s{ev['index']:04d}.wav")
+            if num(ev.get("seconds")):
+                out["seconds"] = ev["seconds"]
+    if ev.get("final") and ev.get("state") == "done" and isinstance(ev.get("result"), dict) and j.kind in ("speech", "cover"):
+        rows = library_speech(mark) if j.kind == "speech" else recent_covers(mark)
+        row = next((r for r in rows if r["id"] == ev["result"].get("id")), None)
+        if row is not None:
+            out["result"] = row
+    return out
+
+
 # the rows of a guest's lists, key by key: the owner's rows are made by the same functions, and a key added to one of
 # those is not a guest's until it is added here
 RECENT_KEYS = ("id", "title", "voice", "kept", "kept_at", "recent", "created", "seconds", "options", "output", "output_name",
@@ -317,7 +352,7 @@ def _jobs(h, mark):
 
 def _events(h, mark, job_id):
     j = job(mark, job_id)
-    return h._sse(j.id, job=j, through=event)
+    return h._sse(j.id, job=j, through=lambda ev: told(mark, j, ev))
 
 
 def _cancel(h, mark, job_id):

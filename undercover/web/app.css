@@ -1106,6 +1106,7 @@ body.deep .nodeep { display: none !important; }
 @media (min-width: 861px) { #room-settings, #room-system, #room-addons { max-width: 820px; } }
 /* a song's stems, Deep Cover's: one closed disclosure */
 .facts .fact.ready { color: var(--ok); }
+.facts .fact.who { color: var(--accent); }   /* a guest's thing in the owner's lists (whoFacts, app.js) */
 .stems-box { border-top: 1px solid var(--line); padding-top: 8px; }
 .stems-box > summary { cursor: pointer; font-size: 13.5px; color: var(--muted); padding: 6px 0; min-height: 32px; display: flex; align-items: center; gap: 8px; }
 .stems-box[open] > summary { color: var(--fg); }

@@ -14,8 +14,8 @@ const SH_FADE_S = 0.04;   // duets.FADE_S: a pause shorter than the crossfade is
 const SH_OCT = 2;   // edits.OCTAVE_BOUND
 // the cover a Keep would roll off Recent covers (core/tray.leaver: the oldest, when the tray of RECENT_TRAY is full, unless it's
 // kept; the one being edited is spared), else null: the Keep sheet says it only when it will happen (Internal Affairs D8). HIST is
-// read again when the sheet opens, so a cover finished meanwhile is counted.
-const shRollsOff = () => { const o = HIST.length >= RECENT_TRAY ? HIST.at(-1) : null; return o && !o.kept && o.id !== SH.id ? o : null; };
+// read again when the sheet opens, so a cover finished meanwhile is counted. Guests have trays of their own: only the owner's count.
+const shRollsOff = () => { const mine = HIST.filter(x => !isGuests(x)), o = mine.length >= RECENT_TRAY ? mine[RECENT_TRAY - 1] : null; return o && !o.kept && o.id !== SH.id ? o : null; };
 
 SH.audio.addEventListener("timeupdate", () => { if (SH.stopAt != null && SH.audio.currentTime >= SH.stopAt) { SH.audio.pause(); SH.stopAt = null; } });
 const shName = who => voiceDisplay(who === "B" ? SH.item?.duet_voice : SH.item?.voice);

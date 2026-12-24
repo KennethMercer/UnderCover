@@ -35,7 +35,7 @@ from ..core.config import CONFIG, path
 from ..core.files import AUDIO_EXT, file_url
 from ..core.voices import label_of
 from ..core.jobs import GPU_QUEUE, JOBS, Cancelled, Job
-from .pipeline import ENGINE, cancel_presep as _cancel_presep, history_items
+from .pipeline import ENGINE, cancel_presep as _cancel_presep, history_items, history_said
 from .songs import register_song, song_meta
 
 UCFG = CONFIG["ui"]
@@ -50,7 +50,7 @@ def handle(h, method: str, p: str) -> bool:
         if p == "/api/config":
             h._json(_ui_defaults())
         elif p == "/api/history":
-            h._json(history_items())
+            h._json(history_said())
         elif p == "/api/songs/search":
             from ..core.voices import ModelError
             from . import songs

@@ -313,6 +313,13 @@ anything moves, under the list's lock, `tray.refusal` asks that the new thing's 
 for and is the owner's or a current person's (`core.remote.current_marks`); a refusal removes nothing and logs ids
 only. A removed guest's things keep their mark and are never rolled off again.
 
+Whose a thing is, in the owner's lists (`core.guest.said`): the covers, speech and songs of the Library, both recent
+trays and `/api/jobs` carry `who` (`[{id, label, here}]`, one line per guest, none for the owner's own) and `mine`. The
+label is the owner's name for that guest (`core.remote.guests()`); a removed guest's is kept with their retired mark
+(`names` in `remote.json`), and `here` is false. A label is null for a guest removed before names were kept, and for a
+mark that can't be read (its id is `unknown`). The page says it as a fact, "Guest: Robin", and the Library filters by
+person. The two keys are added only where the owner's routes answer; a guest's answers are lists of keys without them.
+
 What a guest may reach (`core/guest.py`; nothing asks yet, the gate does in its own part): a cover, a speech or a
 job whose mark is theirs to the letter (`may`, `visible`), a song they hold (`holds`), and nothing else, the owner's
 and another guest's alike. A guest never names a path: `/files/` resolves the path it would open and asks whether
@@ -342,6 +349,12 @@ with a song (a job's title, a cover's title and file names) the gate takes `song
 the guest's own name. By id a thing is found only among a guest's own (`guest_api.job`, `pipeline.cover_for`,
 `speak.speech_for`, `songs.song_for`); the owner's, another guest's and one that never was answer alike. What
 `job`, `cover_for` and `song_to_use` return is for acting on and is never sent.
+
+A guest's page shows their work as it is made from the job's own stream, so `guest_api.told` adds to those events what is
+theirs: a speech's sentences, where each one's audio is once it is made (the address made here from the sentence's number,
+never the engine's; the file is in the guest's index while the job is known, `guest_api.sentences`), and at the end the
+cover or the speech as their own list gives it, looked up as theirs by its id. A new field a page reads from a live event
+has to be added there too, or a guest's page waits for it for ever; `u_guest_live` runs a real reading through the page.
 
 The sentence a guest's job carries is decided the same way (`guest_api._said`). Ended: ours for how it ended (`ENDS`),
 and the end wins over a wait it ended in; of the engine's own sentences only those in `SAID` go out, word for word,

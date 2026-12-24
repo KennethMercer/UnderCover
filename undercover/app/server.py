@@ -646,10 +646,12 @@ class Handler(BaseHTTPRequestHandler):
                 # lines are where people look), never for every finished job: phones and Remote poll this list
                 ended = [j for j in list(JOBS.values()) if j.finished and j.ended and now - j.ended < LAST_LOG_S]
                 last = max(ended, key=lambda j: j.ended).id if ended else None
+                from ..core import guest, remote
+                known = remote.guests()   # (whose each job is, by the name the owner gave them: Running's labels)
                 for j in sorted(list(JOBS.values()), key=lambda j: -j.created):
                     if not j.finished or (j.ended and now - j.ended < 3600):
                         try:
-                            out.append(j.snapshot(log=not j.finished or j.id == last))
+                            out.append({**j.snapshot(log=not j.finished or j.id == last), **guest.said([j.by], known)})
                         except Exception:   # noqa: BLE001 - one odd job mustn't hide the others
                             out.append({"id": j.id, "kind": j.kind, "state": j.state, "title": j.title})
                 return self._json(out)

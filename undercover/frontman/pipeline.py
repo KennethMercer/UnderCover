@@ -613,6 +613,13 @@ def history_items() -> list[dict]:
     return [_page_item(h) for h in history() if h["recent"]]
 
 
+def history_said() -> list[dict]:
+    """The same for the owner's page, each with whose it is (core/guest.said)."""
+    from ..core import remote
+    known = remote.guests()
+    return [{**_page_item(h), **guest.said([tray.whose(h)], known)} for h in history() if h["recent"]]
+
+
 def history_items_for(mark) -> list[dict]:
     """The same for a guest (sharing): their own recent tray, their own covers only. Nothing for anything but a mark."""
     return [_page_item(h) for h in guest.visible(history(), mark) if h["recent"]]

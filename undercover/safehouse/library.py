@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from ..core import addons, jobs, storage
+from ..core import addons, guest, jobs, remote, storage, tray
 from ..core.files import file_url
 from ..core.config import CONFIG, ROOT, path
 from ..core.voices import ModelError
@@ -291,8 +291,8 @@ def _summary() -> dict:
 
 def covers() -> list[dict]:
     from ..frontman.pipeline import history
-    metas = _song_metas()
-    return [cover_row(h, metas) for h in history()]
+    metas, known = _song_metas(), remote.guests()
+    return [{**cover_row(h, metas), **guest.said([tray.whose(h)], known)} for h in history()]
 
 
 def cover_row(h: dict, metas: dict) -> dict:
@@ -316,8 +316,8 @@ def cover_row(h: dict, metas: dict) -> dict:
 
 
 def speech() -> list[dict]:
-    """SpeakEasy's saved speech (output/speech/)."""
-    return speak.list_speech()
+    """SpeakEasy's saved speech (output/speech/), each with whose it is."""
+    return speak.list_said()
 
 
 STEM_LABELS = {"vocals": "Vocals", "instrumental": "Instrumental", "other": "Instrumental", "noreverb": "Vocals (dry)", "reverb": "Reverb (removed)"}
@@ -368,12 +368,15 @@ def _stems_for(song_id: str, stems_root: Path | None = None) -> list[dict]:
 
 def songs() -> list[dict]:
     from ..frontman.pipeline import history
+    from ..frontman.songs import OWNER, holders
+    known = remote.guests()
     current = Path(CONFIG["separation"]["vocal_model"]).stem
     by_song: dict = {}   # song id -> its covers, once (a pass over the history per song cost seconds at 300 x 2,000)
     for h in history():
         by_song.setdefault(Path(h["song"]).stem, []).append(h)
     cache = path("cache_dir")
-    out = [song_row(sid, m, by_song.get(sid, []), _stems_for(sid, cache / "stems"), current) for sid, m in _song_metas().items()]
+    out = [{**song_row(sid, m, by_song.get(sid, []), _stems_for(sid, cache / "stems"), current),
+            **guest.said([None if x == OWNER else x for x in holders(m)] or [tray.NOBODY], known)} for sid, m in _song_metas().items()]
     out.sort(key=lambda x: -x["last_used"])
     return out
 
