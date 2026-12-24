@@ -304,7 +304,7 @@ logged in `logs/server.log`. At most one track leaves per finish, never a kept o
 a failing roll-off removes nothing and never fails the cover or speech. `/api/history` and `/api/speak/recent` return
 the tray only; the library lists everything. Each property is proved in `tests/smoke.py`.
 
-A tray per person (sharing, off until its last part): a cover's line and a speech's description carry the mark of the
+A tray per person (sharing): a cover's line and a speech's description carry the mark of the
 guest they were made for (`by`, written once with the thing by `core.jobs.mark()`; the owner's have none), and a
 person's tray is the things with that mark. `core/tray.py` reads a mark one way (`whose`: no mark is the owner's,
 sixteen hex is that person's, anything else is nobody's and is in no tray), so a guest's sixteenth pushes out that
@@ -359,7 +359,7 @@ theirs is in the trash, which is why moving a thing there frees nothing. `guest_
 the bound and deletes nothing. A guest's jobs are counted per person (`jobs._phone_cap`), not per device. A refusal
 is `guest.OverBound` with a plain sentence. The gate asks these; nothing does yet.
 
-The gate for a guest (`app/server.RemoteHandler._gate_guest`, sharing, switched off). A person who is not the
+The gate for a guest (`app/server.RemoteHandler._gate_guest`, sharing). A person who is not the
 owner is let in only with sharing on and a mark of their own (`core/remote.comes_in`), asked where the session is
 let in (`Session._open`, before the relay is asked to vouch) and again at the gate. A route is a guest's when
 `ROUTES`' sixth column gives it to every guest or to a group they have. A guest's request is answered under a
@@ -1029,11 +1029,11 @@ first `files.MAX_AUDIO_S`, read in blocks, never the whole file in memory; a ste
 (`pipeline.backing_quiet`), not read again on every estimate. A configured proxy is reached at its own address, and links behind it are checked by name. A voice zip unpacks under a running size
 cap (`max_download_gb`) with a member limit, links in it skipped. Windows PowerShell is started by its full path.
 
-### Remote (being built; hidden until a release offers it, off until a person links their PC)
+### Remote (off until a person links their PC)
 
 UnderCover Remote will let a person reach their own PC, or a friend's shared one, from a web page, signed in with
-Discord, through a relay that can't read what passes. What exists so far is the tunnel's parts, the PC's side and
-the browser's shell; sharing with friends comes next.
+Discord, through a relay that can't read what passes: the tunnel's parts, the PC's side, the browser's shell, and
+sharing with friends.
 
 - **The sealed channel** is Noise_IK_25519_AESGCM_SHA256, written from the specification on both ends:
   `core/noise.py` (the PC, on `cryptography`'s X25519, AES-GCM and HMAC) and `remote/web/noise.js` (the browser, on
@@ -1138,7 +1138,7 @@ release never reads that key and pins only the live one.
   Add a device code adds a device to the account that made it (five devices, three codes an hour) and dies with the
   device that made it. Removing a device can take everything it added with it. Unlink throws the PC's identity away,
   and so does choosing another host before anyone has linked.
-- **Guests and invites** (being built, behind `remote.SHARING`, which is off: no invite is made or taken). An
+- **Guests and invites** (behind `remote.SHARING`, on; off, no invite is made or taken). An
   invite is a third kind of code, the owner's alone: one use, a day, three an hour, eight people on a PC counting the
   invites still out. Whoever redeems it becomes a new person under the owner's name for them, with the account's own
   name kept beside it, the groups the invite gave (only `make` can be given today, and that is asked again when the
@@ -1180,9 +1180,8 @@ release never reads that key and pins only the live one.
   Remote's own routes the owner may use from afar. `never`: the PC's, for the owner too: a
   folder or file from outside UnderCover (storage moves, the vault's folder and restore, importing a theme file),
   opening a window on the PC, Doctor fixes, the phone link and pairing, the yt-dlp update, and Link, Unlink, Remote
-  on or off, or switching full rights back on. A route that isn't in the table is `never`. Until sharing is built,
-  only the owner's devices come in. The table's sixth column is ready for it: per route, what a person the owner
-  invited would need (`all`: every guest; `make`: one who may make covers and speech; nothing: never a guest's,
+  on or off, or switching full rights back on. A route that isn't in the table is `never`. The table's
+  sixth column is for sharing: per route, what a person the owner invited needs (`all`: every guest; `make`: one who may make covers and speech; nothing: never a guest's,
   which is every route that isn't `yes` and every new row until someone decides otherwise). A row holds one route,
   or routes with the same answer for a guest; the gate doesn't read the column yet. A device is looked up again on every request and between a stream's events, so
   Remove ends what it was doing. Host, Origin, cookies and addresses are not read at all, and the checks for the PC's
@@ -1225,7 +1224,7 @@ release never reads that key and pins only the live one.
   links lead to (only when the relay lists several), the last things done from afar,
   Turn Remote off and Unlink this PC. `core/remote.OFFERED` is on; a release that hides Remote flips it, and the card
   is hidden and Link refused then (a PC that is linked keeps its card; a test copy always has it). Inviting people
-  has its own switch (`core/remote.SHARING`, off).
+  has its own switch (`core/remote.SHARING`, on).
 - **What the PC calls itself to a relay.** Every request (the site list, a ticket, unregister, the WebSocket) carries
   `User-Agent: UnderCover` (`remotelink.AGENT`, no version): a relay's host may turn away a client that gives a
   library's name or none, before the relay hears of it. A 403 on a ticket is the relay's word only when it is the
