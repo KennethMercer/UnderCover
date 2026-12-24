@@ -3,6 +3,36 @@
 What changed in UnderCover, by release. The headings summarise; the detail is in the git history, under the names
 in brackets.
 
+## 1.3.0 (2026-12-26)
+
+**UnderCover Remote** (remote1 to remote3, relayhome, relaylive, relayopen, remotelive, keypin, remotewatch, pushshell,
+remotetrash, cnffix, staging)
+- Use your PC's UnderCover from any browser, anywhere: link to Discord in Settings, under Remote. Each browser gets its
+  own key, and the PC lets in only the browsers you added. The relay at goundercover.app carries the connection sealed
+  end to end and can't read it.
+- Deleting from afar moves things to a trash that puts them back as they were; only the PC empties it.
+
+**Sharing with friends** (shareinvite to sharegate7, sharepage, guestretry, whose, guestlive, ownerinvite, guestoneshot)
+- Invite someone makes a one-time link, from the PC or your own phone. A guest logs in with Discord and makes covers and
+  speech with the voices on your PC, including a one-shot cover. Guests can't train, install or delete.
+- The guest's name shows on everything they make, and the Library filters by person. Remove shuts a guest out at once
+  and stops their waiting work.
+- Each guest has limits on disk, sessions and YouTube searches, and the relay keeps the owner's way in separate.
+
+**Updates** (updater, releasekeys, cpuselftest)
+- UnderCover checks once a day for a signed release and installs it when you press Update. Only releases signed with
+  one of the two pinned keys are installed. A failed self-test puts the old version back.
+- A PC set to run without its graphics card can update too.
+
+**Running and Shape it** (drillin, bandsfix)
+- Open a running job to see its parts and steps, done, now and next, with their times.
+- Shape it names each duet section on its bands, and a tapped band shows its words.
+
+**Steadier** (voicesfast, lostback, orphanworker, namehide, ci124)
+- SpeakEasy's voice list opens faster. A cover whose folder was away is listed again when the folder returns.
+- A background worker ends with the server that started it. Diagnostics leave out names more carefully, and the server
+  checks requested file paths more strictly.
+
 ## 1.2.2 (2026-12-20)
 
 **The look** (headfont)

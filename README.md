@@ -32,7 +32,7 @@ which you switch on from the top bar.
 
 ## Installing
 
-1. Run `UnderCover-Setup-1.2.2.exe`. It installs for your Windows user only, in `%LOCALAPPDATA%\UnderCover`, and does
+1. Run `UnderCover-Setup-1.3.0.exe`. It installs for your Windows user only, in `%LOCALAPPDATA%\UnderCover`, and does
    not need administrator rights. The installer is not signed, so Windows may show a warning; choose More info and
    then Run anyway.
    To check the download first, run `Get-FileHash` on it in PowerShell and compare the SHA-256 with the one on the
@@ -48,7 +48,9 @@ which you switch on from the top bar.
 Step-by-step instructions are in [installer/GUIDE.md](installer/GUIDE.md). To run from a source checkout, use
 `powershell -ExecutionPolicy Bypass -File installer\setup.ps1` and then `scripts\UnderCover.bat`.
 
-To update, run a newer installer. It installs over the old one in the same folder and keeps your files and settings.
+From 1.3 on, UnderCover updates itself: the System room says when a release is ready, and Update installs it in the
+same folder and keeps your files and settings. If the new version fails its self-test, the old one is put back. You can
+also run a newer installer over the old one.
 
 To uninstall, use Uninstall UnderCover in the Start menu, or Windows Settings, Apps. The folders that hold your songs,
 covers, speech, voices and models stay, and the uninstaller lists them at the end so you can delete them yourself.
@@ -65,12 +67,24 @@ Type a song and a voice into FrontMan, such as "Pink Pony Club as Plankton", and
 comes with a short excerpt of the song *Hold On*, which is public domain, and a demo voice, Agent Smoke, made for
 UnderCover and not based on a real person.
 
-You can use UnderCover from your phone on your home Wi-Fi. Turn it on in SafeHouse's Settings room and pair the phone
-with the QR code it shows.
+You can use UnderCover from your phone. Set up the link in SafeHouse's Settings room and pair the phone with the QR
+code it shows.
+
+## UnderCover Remote
+
+Remote lets you use your PC's UnderCover from any browser, anywhere. In SafeHouse's Settings room, under Remote, choose
+Link to Discord and open the link on your phone or laptop. Each browser you add gets its own key, and your PC lets in
+only the browsers you added. The connection runs through the relay at goundercover.app and is sealed end to end, so the
+relay carries it without being able to read it.
+
+You can also invite friends. Invite someone makes a one-time link. A friend who opens it and logs in with Discord can
+make covers and speech with the voices on your PC. Guests can't train, install or delete anything. Their name shows on
+everything they make, and Remove shuts them out at once.
 
 ## Privacy
 
-UnderCover only accepts connections from your own PC and sends no usage data. Setup downloads its models from their
+UnderCover only accepts connections from your own PC, plus the browsers you link through Remote, and sends no usage
+data. Setup downloads its models from their
 publishers, pinned to fixed versions and verified by checksum. Anything you ask UnderCover to find, such as a song or
 clips of a person, comes through yt-dlp. When YouTube stops working, UnderCover fetches a newer YouTube downloader
 from PyPI, tests it and keeps it only if it works. Deep Cover's System room can switch that off. Your phone's link is off until you set it up,
