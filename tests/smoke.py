@@ -24207,10 +24207,12 @@ def u_guest_oneshot():
         slow = 0.0   # the worst short sentences (the reader's patterns have open ends): each read at once
         for u in ("a ", "by ", "as ", "a by ", "cover of ", "in an ", "but a ", "(by ", "a metal cover of ", "and "):
             for w in ("a ", "by ", "as ", "but ", "and ", " "):
-                t = ((u * 200)[:100] + w * 200)[:guest_api.PLAN_TEXT_CHARS]
-                t0 = time.perf_counter()
-                assert plan(t).status in (200, 400), t
-                slow = max(slow, time.perf_counter() - t0)
+                for end in ("", ";", "a,"):   # (an end that fits no pattern: every split is tried before it gives up)
+                    t = ((u * 200)[:100] + w * 200)[:guest_api.PLAN_TEXT_CHARS - len(end)] + end
+                    t0 = time.perf_counter()
+                    assert plan(t).status in (200, 400), t
+                    slow = max(slow, time.perf_counter() - t0)
+        assert plan(("a by " * 20 + "a as " * 19 + "a;")[:guest_api.PLAN_TEXT_CHARS]).status == 400, "no sentence here reaches the reader's last pattern"
         assert slow < 0.5, f"a guest's sentence took {slow:.2f} s to read"
         # who may ask, and what stays closed
         assert plan("Hello as Zed Singer", sam).status == 403
