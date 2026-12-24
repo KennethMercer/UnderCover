@@ -4,7 +4,10 @@
 
 Ops: ping | load {engine} | tts {engine, text, ref, ref_text, out, seed, opts} | transcribe {files, words, model}
 | free {what} | quit. Replies on the original stdout; everything libraries print goes to stderr (the log).
-Exits when stdin closes (the server quit or crashed), so it never outlives UnderCover.
+Exits when stdin closes (the server quit or crashed), and also once the server's process is gone while a request is
+still running (client.SERVER_ENV names it), so it never outlives UnderCover. It ends with platform.hard_exit: a normal
+exit can hang for good in the GPU runtime's shutdown, one thread spinning in the driver with the RAM still held (the
+maintainers' notes, orphanworker).
 
 The import stand-ins phase 3 needed on AMD's Windows torch live here only (the maintainers' notes, cadence, "Facts"):
 no torch.distributed (encodec names ReduceOp), torchaudio.load needs torchcodec (read with soundfile instead),
@@ -307,8 +310,25 @@ OPS = {"tts": op_tts, "transcribe": op_transcribe, "free": op_free, "ping": op_p
        "load": lambda rid, req: (engine(req["engine"], rid), {})[1]}
 
 
+def _watch_server():
+    """End this worker once the server that started it is gone, even in the middle of a request."""
+    from .. import platform
+    from .client import SERVER_ENV
+    pid = os.environ.get(SERVER_ENV, "")
+    if not pid.isdigit():
+        return None
+
+    def gone():
+        try:
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] the server ({pid}) is gone: ending", file=sys.stderr, flush=True)
+        finally:
+            platform.hard_exit(0)
+    return platform.when_gone(int(pid), gone)
+
+
 def main():
     global _OUT, DEVICE
+    _watch_server()
     # replies go to the real stdout; anything else printed (libraries, progress bars) goes to the log
     _OUT = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
     os.dup2(2, 1)
@@ -343,7 +363,8 @@ def main():
                 msg = "The GPU ran out of memory while making speech. " + msg[:200]
             reply(id=rid, ok=False, error=msg[:600], type=e.__class__.__name__)
     sys.stderr.flush()
-    os._exit(0)   # some libraries leave threads running that would keep the process alive
+    from .. import platform
+    platform.hard_exit(0)   # (not os._exit: library threads, and a GPU runtime that can hang the exit for good)
 
 
 if __name__ == "__main__":

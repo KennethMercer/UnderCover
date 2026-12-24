@@ -1316,6 +1316,86 @@ def u_gamedetect():
     return f"library (6 not-games refused), 3D engine past {gp.GPU_PCT:.0f} % for {gp.GPU_FOR_S:.0f} s, the look in order{live}"
 
 
+@check("a helper ends with the server that started it: the cadence worker watches the server's process (a real parent killed, its helper gone in seconds) and ends with hard_exit, never a plain exit that can hang in the GPU runtime")
+def u_worker_orphan():
+    """2026-12-23: a test server was killed and its cadence worker lived on for a day, one thread spinning in the GPU
+    runtime's shutdown with 1.4 GB held (its os._exit hung; nothing was left to kill it)."""
+    import ast
+    import os
+    import signal
+    import subprocess as sp
+    import threading
+    from undercover.core import platform
+    from undercover.core.cadence import client
+    # the real chain: a parent starts a helper that watches it, the parent is killed, the helper must end
+    helper = ("import sys, time\n"
+              f"sys.path.insert(0, {str(ROOT)!r})\n"
+              "from undercover.core import platform\n"
+              "platform.when_gone(int(sys.argv[1]), lambda: platform.hard_exit(0))\n"
+              "print('watching', flush=True)\n"
+              "time.sleep(120)\n")
+    parent = ("import os, subprocess, sys, time\n"
+              "b = subprocess.Popen([sys.executable, '-c', sys.argv[1], str(os.getpid())])\n"
+              "print(b.pid, flush=True)\n"
+              "time.sleep(120)\n")
+    a = sp.Popen([sys.executable, "-c", parent, helper], cwd=str(ROOT), stdout=sp.PIPE, stdin=sp.DEVNULL, text=True,
+                 creationflags=platform.NO_WINDOW)
+    bpid = None
+    try:
+        bpid = int(a.stdout.readline())
+        assert a.stdout.readline().strip() == "watching", "the helper didn't start watching"
+        a.kill()
+        a.wait(15)
+        assert platform.wait_for_exit(bpid, 15), "the helper outlived the process that started it"
+    finally:
+        if a.poll() is None:
+            a.kill()
+        if bpid and not platform.wait_for_exit(bpid, 0.1):
+            try:
+                os.kill(bpid, signal.SIGTERM)
+            except OSError:
+                pass
+        a.stdout.close()
+    # a live process is waited on, not reported gone; one this user may not open is never "gone" (Windows: System)
+    fired = threading.Event()
+    platform.when_gone(os.getpid(), fired.set)
+    assert not fired.wait(1.0), "a live process was reported gone"
+    assert not platform.wait_for_exit(os.getpid(), 0.3)
+    if platform.WINDOWS:
+        assert platform.wait_for_exit(4, 0.1) is False, "a process this user may not open counted as gone"
+    # the server tells the worker who it is
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake_popen(cmd, **kw):
+        seen.update(kw.get("env") or {})
+        raise Stop()
+    w = client.Worker()
+    old = client.subprocess.Popen
+    with isolated_data():
+        client.subprocess.Popen = fake_popen
+        try:
+            w._start()
+        except Stop:
+            pass
+        finally:
+            client.subprocess.Popen = old
+            if w.log:
+                w.log.close()
+    assert seen.get(client.SERVER_ENV) == str(os.getpid()), "the worker isn't told the server's pid"
+    # the worker watches it before anything else, and never ends with a plain exit
+    src = (ROOT / "undercover" / "core" / "cadence" / "worker.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    first = [n for n in main.body if not isinstance(n, ast.Global)][0]
+    assert isinstance(first, ast.Expr) and getattr(first.value.func, "id", "") == "_watch_server", "main() doesn't watch the server first"
+    calls = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert "os._exit" not in calls and "platform.hard_exit" in calls, sorted(c for c in calls if "exit" in c)
+    return "helper ended with its parent; live and unopenable processes not gone; pid passed; worker ends hard"
+
+
 @check("cadence reading: very short sentences are read with a neighbour (never across a paragraph), the voice conversion gets a lead-in; Agent Smoke ships a shrunk index")
 def u_cadence_starts():
     """2026-10-13: "Good evening." came out as "Grieving." (the conversion, no context before the onset) and short
@@ -27975,7 +28055,7 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_jobs_stay_in, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
+    for fn in (u_imports, u_checks_decorated, u_jobs_stay_in, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_worker_orphan, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
