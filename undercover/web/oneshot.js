@@ -603,6 +603,7 @@ async function osgGo(text, p, found, video) {
         $("#os-plan").insertAdjacentHTML("beforeend", osgVideos(found, `Which “${p.song}”?`, "This one"));
         return osgBind(found, r => osgGo(text, p, found, r));
       }
+      if (!found.length) throw new Error(`Couldn't find “${plan.song_query}” on YouTube. Check the spelling, or add the artist's name.`);
       video = found[0];
     }
     plan.song = osgSong(video);

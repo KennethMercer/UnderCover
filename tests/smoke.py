@@ -7731,7 +7731,7 @@ def u_v101():
     assert "_remember_person(v, person)" in (ROOT / "undercover" / "doubleagent" / "service.py").read_text(encoding="utf-8")
     # a / an by sound, in a real browser when there is one
     one = (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
-    assert "/^[aeiou]/i.test" not in one and one.count("aOrAn(") == 2, "the one-shot still picks a / an by the letter"
+    assert "/^[aeiou]/i.test" not in one and one.count("aOrAn(") == 3, "the one-shot still picks a / an by the letter"
     fn = re.search(r"function aOrAn[\s\S]*?\n}\r?\n", app).group(0)
     words = {"oboe": "an", "unique": "a", "unicorn": "a", "umbrella": "an", "unimportant": "an", "honest": "an", "hour": "an",
              "Hulk": "a", "echo": "an", "European": "a", "one-man": "a", "R&B": "an", "UK": "a", "80s": "an", "1980s": "a",
@@ -24326,6 +24326,8 @@ def u_guest_oneshot_page():
     await go(); $("#os-cancel").click(); open(); gate = null; await wait(120);
     ok("Cancel while the cover is asked for: that job is cancelled", paths()[3] === "/api/jobs/job1/cancel" && paths().length === 4);
     follow({ state: "cancelled", stage: "separating", final: true });
+    found = []; $("#err").hidden = true; await go(); found = null;
+    ok("nothing found is said, nothing fetched", paths().length === 1 && idle() && /Couldn't find “Hello by Adele” on YouTube/.test(err()));
     // a refusal at each step
     for (const at of ["/api/songs/search", "/api/songs/youtube", "/api/covers"]) {
       refuse = { [at]: "Refused " + at + evil }; $("#err").hidden = true; await go();
