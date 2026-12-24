@@ -183,7 +183,7 @@ def _file_key(f: Path):
 def _blank() -> dict:
     return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(HOME)), "pcid": None,
             "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None, "sites": None, "site": None,
-            "name": None, "retired": []}
+            "name": None, "retired": [], "names": {}}
 
 
 def _address(v, site: bool) -> str | None:
@@ -289,6 +289,8 @@ def _clean_state(data: dict) -> dict:
             pass
     st["retired"] = [x for x in data.get("retired") or [] if isinstance(x, str) and _PID.fullmatch(x)][-MAX_RETIRED:]   # (kept
     #   through Unlink, when there is no identity: what those people made is still on the disk under these marks)
+    names = data.get("names") if isinstance(data.get("names"), dict) else {}   # what the owner called each of them (guests())
+    st["names"] = {m: clean_name(names[m]) for m in st["retired"] if isinstance(names.get(m), str) and clean_name(names[m])}
     if st["pcid"] is None:   # no identity, so nobody is enrolled against it
         return st
     for p in data.get("people") or []:
@@ -539,8 +541,21 @@ def current_marks() -> set:
         return {p["pid"] for p in _load()["people"] if p.get("pid")}
 
 
-def _retire(st: dict, pids):
-    st["retired"] = (st["retired"] + [x for x in pids if x and x not in st["retired"]])[-MAX_RETIRED:]
+def _retire(st: dict, people):
+    """These people's marks are nobody's again, ever. The owner's name for each is kept with its mark: what they made
+    stays on this PC, and is still said to be theirs."""
+    gone = {p["pid"]: p["label"] for p in people if p.get("pid")}
+    st["retired"] = (st["retired"] + [x for x in gone if x not in st["retired"]])[-MAX_RETIRED:]
+    st["names"] = {m: n for m, n in {**st["names"], **gone}.items() if m in st["retired"]}
+
+
+def guests() -> dict:
+    """Every guest this PC knows by their mark, for the owner's own lists: {mark: {label, here}}. here: they are a person
+    on this PC now; one who was removed keeps the name the owner gave them."""
+    with _LOCK:
+        st = _load()
+        return {**{m: {"label": n, "here": False} for m, n in st["names"].items()},
+                **{p["pid"]: {"label": p["label"], "here": True} for p in st["people"] if p.get("pid")}}
 
 
 def invite_code(label, groups=("make",), by: str = "pc") -> dict:
@@ -597,8 +612,8 @@ def unlink() -> dict | None:
     with _LOCK:
         st = _edit()
         old = {"pcid": st["pcid"], "secret": st["secret"], "profile": st["profile"]} if st["pcid"] else None
-        _retire(st, [p.get("pid") for p in st["people"]])   # (what they made is still on the disk, under those marks)
-        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "name": st["name"], "retired": st["retired"]}   # (not
+        _retire(st, st["people"])   # (what they made is still on the disk, under those marks)
+        keep = {"on": st["on"], "full_rights": True, "profile": st["profile"], "name": st["name"], "retired": st["retired"], "names": st["names"]}   # (not
         #         the relay's site list or the pick from it: the next Link starts from the site the profile pins, and asks again)
         st.clear()
         st.update(_blank())
@@ -726,7 +741,7 @@ def remove_device(dev_id: str, cascade: bool = False) -> list[str]:
                 if p["invited_by"] in gone and not p["owner"]:
                     gone.update(d["id"] for d in p["devices"])
                     st["people"].remove(p)
-                    _retire(st, [p.get("pid")])
+                    _retire(st, [p])
         for p in st["people"]:
             p["devices"] = [d for d in p["devices"] if d["id"] not in gone]
         st["codes"] = [c for c in st["codes"] if c["by"] not in gone]
@@ -745,7 +760,7 @@ def remove_person(sub: str) -> list[str]:
             raise RemoteError("The owner can't be removed. Remove their devices, or Unlink.", 409)
         gone = [d["id"] for d in p["devices"]]
         st["people"].remove(p)
-        _retire(st, [p.get("pid")])
+        _retire(st, [p])
         st["codes"] = [c for c in st["codes"] if c["by"] not in gone and c["sub"] != sub]
         _save()
         return gone
@@ -959,7 +974,7 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
         if new is not None:
             st["people"].append(new)
         if hit["kind"] == "link":
-            _retire(st, [p.get("pid")])   # (a person who becomes the owner has no mark from here on)
+            _retire(st, [p])   # (a person who becomes the owner has no mark from here on)
             st["owner"], p["owner"], p["pid"] = who["sub"], True, None
         d = {"id": device_id(device_key), "key": key, "name": clean_name(name, "a device"), "added": t, "added_by": hit["by"], "used": t}
         p["devices"].append(d)

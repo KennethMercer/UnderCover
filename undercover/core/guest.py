@@ -7,6 +7,7 @@ is nobody's here too, and a guest with no mark reaches nothing.
 - `may(thing, mark)`: a cover's line, a speech's description or a job.
 - `visible(things, mark)`: a list, narrowed.
 - `holds(song, mark)`: a song is held, not made (frontman/songs.py): the guest is among its holders.
+- `said(marks, known)`: whose a thing is, in the owner's own lists: each guest by the name the owner gave them.
 - files: a guest never names a path. `/files/` resolves the path it would open, as it always has, and then asks
   whether that very path is in the index of this guest's files (`index`, `names`): the paths their own things name
   in the stores, each inside UnderCover's own folders and outside every trash (core/trash.place). A short name, a
@@ -45,6 +46,23 @@ def holds(song, mark) -> bool:
     """Whether this guest is among a song's holders, as its description lists them."""
     got = song.get("holders") if isinstance(song, dict) else None
     return jobs.is_mark(mark) and isinstance(got, list) and any(h == mark for h in got if isinstance(h, str))
+
+
+UNKNOWN = "unknown"   # the id a thing's mark has in the owner's lists when it can't be read
+
+
+def said(marks, known: dict) -> dict:
+    """Whose a thing is, for the owner's lists and nobody else's (a guest's answers are made from lists of keys this is
+    not in): {who: [{id, label, here}], mine}. marks: the guests' marks, None for the owner, tray.NOBODY for a mark
+    that can't be read. known: core/remote.guests(), read once for a list. label None: a guest removed before names
+    were kept, or a mark that can't be read."""
+    who = []
+    for m in marks:
+        if m is None:
+            continue
+        hit = known.get(m) if jobs.is_mark(m) else None
+        who.append({"id": m if jobs.is_mark(m) else UNKNOWN, "label": hit["label"] if hit else None, "here": bool(hit and hit["here"])})
+    return {"who": sorted(who, key=lambda w: (not w["here"], (w["label"] or "~").lower(), w["id"])), "mine": None in marks}
 
 
 def file_key(p) -> str | None:

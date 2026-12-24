@@ -11935,7 +11935,8 @@ def u_duet_copy():
     # Keep's sheet says a cover rolls off only when one will (D8; the edit list's page check runs it in Chrome)
     sh = (ROOT / "undercover" / "web" / "shape.js").read_text(encoding="utf-8")
     assert "with its changes.${shRollsOff() ? ` Recent covers holds 15, so the oldest one there, <b>${esc(shRollsOff().title)}</b>, rolls off" in sh
-    assert 'HIST.length >= RECENT_TRAY ? HIST.at(-1) : null; return o && !o.kept && o.id !== SH.id ? o : null;' in sh
+    # (the owner's own tray: with sharing, guests' covers are in the list too, and theirs is not the owner's to fill; u_whose runs it)
+    assert 'const mine = HIST.filter(x => !isGuests(x)), o = mine.length >= RECENT_TRAY ? mine[RECENT_TRAY - 1] : null; return o && !o.kept && o.id !== SH.id ? o : null;' in sh
     assert "return loadHistory().then(() => { if (SH.confirm && SH.id === id)" in sh   # (Recent as it is when the sheet opens)
     from undercover.core import tray
     assert tray.TRAY_SIZE == 15 and "RECENT_TRAY = 15;" in js, "Keep's sheet counts Recent covers differently from the tray"
@@ -15942,7 +15943,7 @@ def u_page_rules():
     # pagepolish2 (the user, 2026-10-26): Recent shows five with Show more to the tray's 15; Train my own on every downloaded voice, its kind
     # asked when the voice doesn't say; the filters have All and are remembered per browser
     se = (web / "speakeasy.js").read_text(encoding="utf-8")
-    assert "RECENT_SHOW = 5, RECENT_TRAY = 15" in app and "S.histAll ? RECENT_TRAY : RECENT_SHOW" in app and "SE.recAll ? RECENT_TRAY : RECENT_SHOW" in se and 'recentMore("se-recent-more"' in se, "a module's Recent lost its five and Show more"
+    assert "RECENT_SHOW = 5, RECENT_TRAY = 15" in app and "S.histAll ? HIST.length : RECENT_SHOW" in app and "SE.recAll ? SE.recent.length : RECENT_SHOW" in se and 'recentMore("se-recent-more"' in se, "a module's Recent lost its five and Show more"
     assert "!c.trained ? `<button class=\"mini\" type=\"button\" data-own=" in da and 'c.singing === false ? "speaking" : ""' in da and "Speaking or singing?" in da, "Train my own lost a downloaded voice, or stopped asking speaking or singing"
     # look6 (the outside designer's second pass): the Library's tabs count the chosen kind and an empty list has no second empty beside it; every room shows on a
     # phone; Tonight's clock comes with the first job and the app's warm-up stays out of Recent; a phone's voice rows and top bar stay short
@@ -21337,9 +21338,12 @@ def u_remote_invite():
             retired = on_disk()["retired"]
             assert {pid, dana["pid"], back["pid"]} <= set(retired) and not remote.public()["people"] and refused(remote.invite_code, "Robin", status=409)
             assert remote.current_marks() == set()
+            named = {pid: "Robin", dana["pid"]: "Dana", back["pid"]: "Robin"}   # (and the owner's name for each, for what they made)
+            assert {m: remote.guests().get(m) for m in named} == {m: {"label": n, "here": False} for m, n in named.items()}, remote.guests()
             remote.forget_cache()   # (read again from the file, as after a restart, and linked anew: the marks are still retired)
             link = _link_parts(remote.link_code(host)["url"])
             assert on_disk()["retired"] == retired, "Unlink and a restart forgot the retired marks"
+            assert {m: x["label"] for m, x in remote.guests().items() if m in named} == named, "Unlink and a restart forgot their names"
             again = remote.enrol(link["code"], _remote_proof(sign, remote.identity()["pcid"], dev[0], SUB), dev[0], "My phone")
             assert again["new_owner"] and again["pid"] is None and on_disk()["retired"] == retired
             nameless = {**again, "new_owner": False, "new_guest": True, "label": "Robin", "account": None}
@@ -23836,6 +23840,275 @@ def _guest_make():
         voices.listed_voices = real_listed
     assert remote.SHARING is True and jobs.JOBS is real[5]
     return f"a guest's song is checked before it is read, read once and kept as this PC's own FLAC ({live}); their covers and preparations are their own jobs, from their own songs"
+
+
+@check("sharing, a guest's work as it is made (app/guest_api.told, sentences): a real reading's live events carry their text, each sentence's own file and the finished speech, and a cover's end the cover; nothing of anyone else's; SpeakEasy's page shows it from those very events")
+def u_guest_live():
+    with isolated_data():
+        return _guest_live()
+
+
+def _guest_live():
+    import numpy as np
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import gpu, jobs, remote
+    from undercover.core.files import file_url
+    from undercover.frontman import history as H, pipeline
+    from undercover.speakeasy import speak, tts
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False, "groups": ["make"]}
+    robin, dana = {**base, "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "pid": DANA}
+    real = (remote.SHARING, remote.current_marks, remote.touch, jobs.JOBS, server.JOBS, speak.plan, speak.eta_seconds, speak._mp3, tts.ready, tts.synth, gpu.MODELS)
+    J = jobs._Jobs()
+    TEXT = "The first line is short. The second one follows it. And this is the last."
+
+    def run(who, p):
+        ask = _RemoteAsk(who, "GET", p)
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def told(who, j):
+        ask = run(who, f"/api/jobs/{j.id}/events")
+        assert ask.status == 200, ask.status
+        return [json.loads(x[6:]) for x in bytes(ask.out).decode("utf-8").split("\n") if x.startswith("data: ")]
+
+    def work(pid, kind, do):
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": pid}) if pid else None
+        try:
+            j = jobs.Job(kind, title="A job")
+        finally:
+            jobs.ORIGIN.h = None
+        J[j.id] = j
+        jobs.RUNNING.job = j
+        try:
+            do(j)
+        finally:
+            jobs.RUNNING.job = None
+        return j
+    remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
+    jobs.JOBS = server.JOBS = J
+    # the real reading, start to end (its voice and its engine stood in for)
+    speak.plan = lambda *a, **kw: {"voice": "zz", "reader": "am_michael", "auto": True, "speed": 1.0, "pitch": 0.0, "mode": "reader", "note": "OWNER-SECRET"}
+    speak.eta_seconds, speak._mp3, tts.ready = (lambda text, p: 6.0), (lambda wav: None), (lambda: True)
+    tts.synth = lambda text, reader, speed: (np.random.default_rng(1).normal(0, 0.1, tts.SR // 2)).astype(np.float32)
+    gpu.MODELS = SimpleNamespace(converter=SimpleNamespace(voice=lambda n: SimpleNamespace(tgt_sr=16000), convert=lambda a, lv, s: (a, None)))
+    try:
+        halfway = []
+
+        def read(j):
+            push = j.push
+
+            def pushed(**ev):   # (as it is made: the first sentence plays while the rest is read)
+                push(**ev)
+                if ev.get("stage") == "speaking" and ev["index"] == 0:
+                    halfway.append((run(robin, ev["url"]).status, run(dana, ev["url"]).status, run(robin, ev["url"].replace("s0000", "s0009")).status))
+            j.push = pushed
+            item = speak.make_speech(j, TEXT, "zz")
+            j.push = push
+            j.finish("done", message="Finished", result={**item, "file_path": "D:\\OWNER-SECRET"})
+        mine = work(ROBIN, "speech", read)
+        assert halfway == [(200, 404, 404)], f"a sentence as it is made: {halfway}"
+        events = told(robin, mine)
+        first = next(e for e in events if "sentences" in e)
+        made = [e for e in events if e.get("stage") == "speaking"]
+        assert " ".join(first["sentences"]) == TEXT and first["start_after"] == 1 and "plan" not in first, first
+        assert [e["index"] for e in made] == [0, 1, 2] and all(e["url"] == file_url(speak.parts_dir(mine.id) / f"s{e['index']:04d}.wav") and e["seconds"] > 0.4 for e in made), made
+        last = events[-1]
+        assert last["final"] is True and last["message"] == guest_api.ENDS["done"] and set(last["result"]) == set(guest_api.SPEECH_KEYS), last
+        assert last["result"] == run(robin, "/api/speak/recent").json()[0] and run(robin, last["result"]["url"]).status == 200
+        assert "OWNER-SECRET" not in json.dumps(events) and not set().union(*events) - set(guest_api.EVENT_KEYS) - {"sentences", "start_after", "url", "seconds", "result"}
+        assert run(dana, f"/api/jobs/{mine.id}/events").status == 404 and run(dana, last["result"]["url"]).status == 404 and guest_api.sentences(DANA) == [] == guest_api.sentences(None)
+        # a cover's end carries the cover, as their own list has it
+        kept = []
+        cover = work(ROBIN, "cover", lambda j: (kept.append(H.record(_fake_cover(1, "r"))), j.finish("done", message="Finished", result={"id": kept[0]["id"], "output": "D:\\OWNER-SECRET"}, notes=["OWNER-SECRET"])))
+        end = told(robin, cover)[-1]
+        assert end["result"] == next(x for x in run(robin, "/api/history").json() if x["id"] == kept[0]["id"]) and set(end["result"]) == set(guest_api.RECENT_KEYS) and "OWNER-SECRET" not in json.dumps(end), end
+        # a result that isn't theirs, that names nothing, or of other work: only that it's done
+        owners = work(None, "cover", lambda j: kept.append(H.record(_fake_cover(2, "o"))))
+        for kind, state, result in (("cover", "done", {"id": kept[1]["id"]}), ("cover", "done", {"id": "0" * 10}), ("cover", "done", {}), ("cover", "done", ["x"]), ("cover", "done", None),
+                                    ("speech", "done", {"id": kept[0]["id"]}), ("install", "done", {"id": kept[0]["id"]}), ("cover", "error", {"id": kept[0]["id"]})):
+            odd = work(ROBIN, kind, lambda j: j.finish(state, message="x", result=result))
+            assert set(told(robin, odd)[-1]) <= set(guest_api.EVENT_KEYS), (kind, state, result)
+        # what an event carries is held to its shape, and its address is made here whatever it says
+        odd = lambda **ev: guest_api.told(ROBIN, mine, ev)
+        assert "sentences" not in odd(stage="reading", sentences=["a", 5]) and "sentences" not in odd(stage="reading", sentences="abc") and "start_after" not in odd(stage="reading", sentences=["a"], start_after="x")
+        assert odd(stage="speaking", index=3, of=4, url="/files/OWNER-SECRET.wav", seconds="x") == {"stage": "speaking", "index": 3, "of": 4, "url": file_url(speak.parts_dir(mine.id) / "s0003.wav")}
+        for i in (-1, True, "0", None, 1.0):
+            assert "url" not in odd(stage="speaking", index=i, url="/files/x"), i
+        assert not {"url", "sentences"} & set(guest_api.told(ROBIN, cover, {"stage": "speaking", "index": 0, "url": "/files/x", "sentences": ["x"]}))
+        # only what a reading writes there, and never through a link's name
+        (speak.parts_dir(mine.id) / "s0000.wav.txt").write_text("x")
+        (speak.parts_dir(mine.id) / "secret.wav").write_bytes(b"x")
+        assert [f.name for f in guest_api.sentences(ROBIN)] == ["s0000.wav", "s0001.wav", "s0002.wav"] and run(robin, file_url(speak.parts_dir(mine.id) / "secret.wav")).status == 404
+    finally:
+        (remote.SHARING, remote.current_marks, remote.touch, jobs.JOBS, server.JOBS, speak.plan, speak.eta_seconds, speak._mp3, tts.ready, tts.synth, gpu.MODELS) = real
+    # the page, given those very events
+    body = "const EVENTS = " + json.dumps(events) + ", JOB = " + json.dumps(mine.id) + r""";
+    const wasApi = api, wasES = EventSource; api = async p => p === "/api/speak/recent" ? [EVENTS.at(-1).result] : p === "/api/jobs" ? [] : (() => { throw new Error("off"); })();
+    let feed = null;
+    window.EventSource = class { constructor(u) { this.readyState = 1; feed = this; setTimeout(() => this.onopen?.(), 0); } close() { this.readyState = 2; } };
+    const send = ev => feed.onmessage({ data: JSON.stringify(ev) });
+    document.body.dataset.client = "remote"; showTab("speakeasy");
+    seStart(JOB, null, 5); await wait(50); $("#err").hidden = true;   // (the page's first reads fail here, with no server)
+    const made = EVENTS.findIndex(e => e.stage === "speaking");
+    for (const e of EVENTS.slice(0, made + 1)) send(e);
+    await wait(50);
+    ok("a guest's reading shows its text, the first sentence ready", $$("#se-reading [data-i]").length === 3 && $$("#se-reading .ready").length === 1 && /^sentence 1 of 3 ready/.test($("#se-progress").textContent));
+    ok("and it can be played from there", SE.started && SE.parts[0].url === EVENTS[made].url && SE.parts[0].seconds > 0);
+    for (const e of EVENTS.slice(made + 1)) send(e);
+    await wait(100);
+    ok("at the end it's made, not failed", /^3 sentences/.test($("#se-progress").textContent) && $("#err").hidden && $("#se-stop").hidden);
+    ok("its download is there", $("#se-wav").getAttribute("href") === EVENTS.at(-1).result.url + "?download" && !$("#se-wav").hasAttribute("aria-disabled") && SE.result.id === EVENTS.at(-1).result.id);
+    seStart(JOB + "b", null, 5); await wait(50);
+    jfDeliver(JF.ch[JOB + "b"], { synthetic: true, final: true, state: "done", message: "Done." }, false); await wait(100);
+    ok("made, with only that getting through: it says where it is, never failed", $("#se-progress").textContent === "done: it's under Recent" && SE.es === null && $$("#se-recent .se-rrow").length === 1);
+    window.EventSource = wasES; api = wasApi;
+"""
+
+
+@check("sharing, whose work is whose (core/guest.py said, core/remote.py guests): the owner's covers, speech, songs, trays and running jobs name the guest, a removed guest's name stays with what they made, a guest is given none of it; the page says it and filters by person")
+def u_whose():
+    """Whose work is whose, on the owner's side (sharing): every list names the guest a thing was made for, a removed
+    guest's name stays with what they made, and none of it is in what a guest or a finished job is given."""
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import guest, jobs, remote, tray
+    from undercover.frontman import history as H, pipeline, songs
+    from undercover.safehouse import library
+    from undercover.speakeasy import speak
+    ROBIN, DANA, OLD, LOST = "ab" * 8, "cd" * 8, "ef" * 8, "12" * 8
+    robin, dana = {"id": ROBIN, "label": "Robin", "here": True}, {"id": DANA, "label": "Dana <b>", "here": True}
+    # the record: the people who are here, and the name of each who was removed, kept with their retired mark and no other
+    st = remote._blank()
+    st["people"] = [{"sub": "s", "label": "Me", "owner": True, "pid": None}, {"sub": "r", "label": "Robin", "owner": False, "pid": ROBIN},
+                    {"sub": "o", "label": "Lee", "owner": False, "pid": OLD}]
+    remote._retire(st, [st["people"].pop()])
+    remote._retire(st, [st["people"][0]])
+    assert st["retired"] == [OLD] and st["names"] == {OLD: "Lee"}, st
+    was_load, was_max = remote._load, remote.MAX_RETIRED
+    try:
+        remote._load = lambda: st
+        assert remote.guests() == {ROBIN: {"label": "Robin", "here": True}, OLD: {"label": "Lee", "here": False}}, remote.guests()
+        remote.MAX_RETIRED = 1
+        remote._retire(st, [{"pid": LOST, "label": "Sam"}])
+        assert st["retired"] == [LOST] and st["names"] == {LOST: "Sam"}, "a name outlived its mark"
+    finally:
+        remote._load, remote.MAX_RETIRED = was_load, was_max
+    got = remote._clean_state({"retired": [OLD, LOST, DANA], "names": {OLD: "Lee", LOST: 5, DANA: " ", ROBIN: "Robin", "x": "y"}})
+    assert got["names"] == {OLD: "Lee"}, got["names"]
+    assert remote._clean_state({"retired": [OLD], "names": ["x"]})["names"] == {} == remote._clean_state({"retired": [OLD]})["names"]
+    # one thing's line
+    known = {ROBIN: {"label": "Robin", "here": True}, DANA: {"label": "Dana <b>", "here": True}, OLD: {"label": "Lee", "here": False}}
+    said = lambda *m: guest.said(m, known)
+    assert said(None) == {"who": [], "mine": True} and said(ROBIN) == {"who": [robin], "mine": False}
+    assert said(OLD, None, ROBIN, DANA) == {"who": [dana, robin, {"id": OLD, "label": "Lee", "here": False}], "mine": True}
+    assert said(LOST) == {"who": [{"id": LOST, "label": None, "here": False}], "mine": False}
+    assert said(tray.NOBODY) == {"who": [{"id": "unknown", "label": None, "here": False}], "mine": False}, "a mark that can't be read was the owner's"
+    me = {"id": "aaaaaaaaaaaa", "name": "Laptop", "sub": "s", "label": "Me", "owner": True, "full": True, "groups": [], "pid": None}
+    was, had = (remote.current_marks, speak._mp3, remote.guests, remote.touch), dict(server.JOBS)
+    remote.current_marks, speak._mp3, remote.guests, remote.touch = (lambda: {ROBIN, DANA}), (lambda wav: None), (lambda: known), (lambda dev_id: None)
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "x", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+
+    def ask(p):
+        a = _RemoteAsk(me, "GET", p, b"", {})   # (the owner, from afar with full rights: answered as at the PC)
+        server.RemoteHandler(a).run()
+        return a.json()
+    try:
+        with isolated_data():
+            import numpy as np
+            import soundfile as sf
+            from undercover.core.config import path
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+            mine, theirs = made_by(None, lambda: H.record(_fake_cover(1, "o"))), made_by(ROBIN, lambda: H.record(_fake_cover(2, "r")))
+            o_clip, d_clip = made_by(None, lambda: _fake_speech(1, speak, "o")), made_by(DANA, lambda: _fake_speech(2, speak, "d"))
+            for rows in (library.covers(), pipeline.history_said(), ask("/api/history"), ask("/api/library/covers")):
+                by = {x["id"]: (x["who"], x["mine"]) for x in rows}
+                assert by == {mine["id"]: ([], True), theirs["id"]: ([robin], False)}, by
+            for rows in (library.speech(), ask("/api/speak/recent"), ask("/api/library/speech")):
+                by = {x["id"]: (x["who"], x["mine"]) for x in rows}
+                assert by == {o_clip["id"]: ([], True), d_clip["id"]: ([dana], False)}, by
+            # songs: who holds each, the owner among them or not
+            for n, holders in enumerate((None, [ROBIN], ["pc", ROBIN, DANA], ["nonsense"])):
+                sid = f"{n:016x}"
+                sf.write(str(path("uploads_dir") / f"{sid}.flac"), np.zeros(4410, dtype="float32"), 44100)
+                (path("uploads_dir") / f"{sid}.json").write_text(json.dumps({"id": sid, "name": "x.flac", "title": f"Song {n}", "file": f"{sid}.flac",
+                                                                              "duration": 0.1, **({"holders": holders} if holders else {})}), encoding="utf-8")
+            by = {x["title"]: ([w["id"] for w in x["who"]], x["mine"]) for x in library.songs()}
+            assert by == {"Song 0": ([], True), "Song 1": ([ROBIN], False), "Song 2": ([DANA, ROBIN], True), "Song 3": (["unknown"], False)}, by
+            # the running list: each job, whoever asked for it
+            server.JOBS.clear()
+            o_job, r_job = made_by(None, lambda: jobs.Job("cover", "Song · voice")), made_by(ROBIN, lambda: jobs.Job("speech", "Hello"))
+            server.JOBS.update({j.id: j for j in (o_job, r_job)})
+            by = {x["id"]: (x["who"], x["mine"]) for x in ask("/api/jobs")}
+            assert by == {o_job.id: ([], True), r_job.id: ([robin], False)}, by
+            # never in what a guest is given, nor in a job's own result or snapshot (a guest's page is sent parts of those)
+            for rows in (guest_api.recent_covers(ROBIN), guest_api.library_covers(ROBIN), guest_api.recent_speech(DANA), guest_api.library_speech(DANA), guest_api.library_songs(ROBIN)):
+                assert rows and all("who" not in x and "mine" not in x for x in rows), rows
+            assert all("who" not in x for x in (*pipeline.history_items(), *speak.list_speech(), r_job.snapshot()))
+    finally:
+        remote.current_marks, speak._mp3, remote.guests, remote.touch = was
+        server.JOBS.clear()
+        server.JOBS.update(had)
+    body = r"""
+    const evil = '<img src=x onerror="document.title=1">', now = Date.now() / 1000, day = "2026-12-20 10:00:00";
+    const robin = { id: "g1", label: evil, here: true }, lee = { id: "g2", label: "Lee", here: false }, gone = { id: "g3", label: null, here: false };
+    const wasApi = api; api = async () => { throw new Error("off"); };
+    const cover = (id, title, who, more) => ({ id, title, voice: "v", kept: false, recent: true, created: day, seconds: {}, options: {}, notes: [], file: id + ".flac", format: "FLAC", size: 5,
+      duration: 60, url: "/files/" + id, output: "/files/" + id, output_name: id, who, mine: !who.length, ...more });
+    document.body.dataset.client = "pc";
+    showTab("safehouse"); showRoom("library"); await wait(400);
+    L.visible = true; L.cat = "covers"; L.kf = "recent"; L.sel = null; L.summary = { counts: { covers: 4, songs: 1 }, categories: {} };
+    L.data = { covers: [cover("a", "Mine", []), cover("b", "His", [robin]), cover("c", "Hers", [lee]), cover("d", "Old", [gone], { kept: true, recent: false })],
+               speech: [{ ...cover("e", "Said", [robin]), text: "hi", pace: "normal" }], voices: [], training: [],
+               songs: [{ id: "s1", title: "Both", stems: [], stems_size: 0, size: 5, covers: 0, cover_titles: [], source: "YouTube", who: [robin], mine: true }] };
+    const draw = () => { renderTools(); renderList(); renderDetail(); }, titles = () => $$("#lib-list .litem").map(x => $("b", x).textContent).sort().join();
+    const pick = v => { $("#lib-who").value = v; $("#lib-who").onchange(); };
+    draw();
+    const row = id => $(`#lib-list .litem[data-id="${id}"]`);
+    ok("a guest's cover says whose, as text", $(".fact.who", row("b")).textContent === "Guest: " + evil && !$("#view-library img[src=x]") && document.title !== "1");
+    ok("a removed guest's says so on hover; the owner's says nothing", /removed from this PC/.test($(".fact.who", row("c")).title) && !$(".fact.who", row("a")));
+    ok("the filter: everyone, yours, then each person", !$("#lib-who").hidden && [...$("#lib-who").options].map(o => o.textContent).join() === ["Everyone's", "Yours", evil, "A removed guest", "Lee (removed)"].join());
+    pick("g1"); ok("one person's", titles() === "His" && $("#lib-n-recent").textContent === "1" && $("#lib-n-kept").textContent === "0");
+    ok("the other kinds show no number while one person is picked", !$('#lib-cats [data-cat="songs"] small') && $('#lib-cats [data-cat="covers"] small').textContent === "1");
+    pick("me"); ok("yours", titles() === "Mine");
+    pick(""); ok("everyone's again", titles() === "Hers,His,Mine");
+    $("#lib-q").value = "lee"; renderList(); ok("the search finds a person", titles() === "Hers"); $("#lib-q").value = "";
+    L.sel = "b"; renderDetail(); ok("the cover's own page says whose, and what becomes of it", !!$("#lib-detail .fact.who") && /goes to the trash after 15 newer ones of theirs/.test($("#lib-keepline").textContent));
+    L.sel = "c"; renderDetail(); ok("a removed guest's stays until deleted", /stays until you delete it/.test($("#lib-keepline").textContent));
+    L.sel = "a"; renderDetail(); ok("the owner's own line is as it was", !$("#lib-detail .fact.who") && /rolls off \(is deleted\)/.test($("#lib-keepline").textContent));
+    pick("g1"); L.cat = "speech"; L.sel = null; draw();
+    ok("the person stays picked where they have something", $("#lib-who").value === "g1" && titles() === "Said" && !!$("#lib-list .fact.who"));
+    L.cat = "songs"; draw(); ok("a song held by both is a guest's and the owner's", titles() === "Both"); pick("me"); ok("... in Yours too", titles() === "Both");
+    L.cat = "voices"; draw(); ok("voices have no such filter, and it lets go", $("#lib-who").hidden && L.who === "");
+    L.cat = "covers"; L.data.covers = [cover("a", "Mine", [])]; draw(); ok("nobody else's things: no filter", $("#lib-who").hidden);
+    // the two recent trays: everyone's, each guest's with their name
+    HIST = [...Array(17)].map((_, i) => cover("h" + i, "C" + i, i ? [] : [robin])); HIST_READ = true; S.histAll = true; renderHistory();
+    ok("Recent covers says whose, and shows every tray whole", $$("#hist .hrow").length === 17 && $$("#hist .fact.who").length === 1 && !$("#hist img"));
+    ok("only the owner's covers count towards their tray", shRollsOff()?.id === "h15");
+    HIST = HIST.slice(0, 15); ok("... so with a guest's among fifteen nothing rolls off", shRollsOff() === null);
+    SE.recent = [{ id: "r", text: "Hi", voice: "v", pace: "normal", created: day, duration: 2, url: "/x", who: [robin] }]; SE.recentRead = true; seRecent();
+    ok("Recent speech says whose", $("#se-recent .fact.who").textContent === "Guest: " + evil && !$("#se-recent img"));
+    // Running, and a job's own sheet
+    const job = (id, state, who) => ({ id, kind: "cover", state, title: "T" + id, created: now - 60, ended: state === "done" ? now : null, who, mine: !who.length, events: 1 });
+    JF.list = [job("j1", "running", [robin]), job("j2", "running", [lee]), job("j3", "done", [robin]), job("j4", "done", [])]; renderRunRoom();
+    ok("Running says whose, now and recent", $$("#rn-now .fact.who").length === 2 && $$("#rn-recent .fact.who").length === 1 && !$("#rn-now img"));
+    JS.id = "j1"; $("#jd").hidden = false; renderJobSheet(); ok("a job's sheet says whose", !!$("#jd-head .fact.who")); $("#jd").hidden = true; JS.id = null;
+    ok("a guest's own is told from one the owner holds too", isGuests(JF.list[0]) && !isGuests(JF.list[3]) && !isGuests({ who: [robin], mine: true }) && !isGuests({}));
+    api = wasApi;
+"""
+    web = ROOT / "undercover" / "web"
+    assert 'j.kind === "cover" && isRunning(j) && !isGuests(j)' in (web / "app.js").read_text(encoding="utf-8"), "a guest's cover takes the owner's desk"
+    assert 'j.kind === "speech" && isRunning(j) && !isGuests(j)' in (web / "speakeasy.js").read_text(encoding="utf-8")
+    got = _page_selftest(body)
+    return got or "the server's part; no Chrome here: the page walk was skipped"
 
 
 @check("sharing, the PC's card and a guest's notice (web/rooms.js renderRemote, afarSaid, removeGuest; web/app.js guestSaid; app/remote_api.announce; "
@@ -27406,7 +27679,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
