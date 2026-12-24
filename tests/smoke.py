@@ -21225,6 +21225,7 @@ def u_remote_invite():
             assert seen["pid"] == pid and not seen["owner"] and not seen["full"] and seen["groups"] == ["make"] and remote.lookup(dev[1])["pid"] == pid
             assert remote.current_marks() == {pid}, "the marks of who may come in now: the guest's, and the owner has none"
             person = remote.public()["people"][1]
+            assert person["invited_by"] == me["id"] and remote.public()["people"][0]["invited_by"] is None, "whose invite they came in with isn't in the card's answer"
             assert person["label"] == "Robin" and person["account"] == "robin_91<i>" and not person["owner"] and not person["may_add"], person
             assert person["devices"][0]["added_by"] == me["id"] and refused(remote.enrol, inv["code"], proof(dev[2], DANA), dev[2], status=403), "an invite worked twice"
             assert refused(remote.device_code, ROBIN, robin["id"], status=403), "a guest added a device with nobody's say"
@@ -24239,6 +24240,67 @@ def u_share_page():
     show({ on: false, people: [owner, robin], link: off });
     ok("Remote off: the guests stay listed with Remove", $$("#remote-guest-list [data-remove-person]").length === 1 && gone($("#remote-off-say")) && !gone($("#remote-guest-say")));
     clearInterval(RM.tick); clearInterval(RM.poll);
+    // a device is removed and a guest it invited is still in: named, with Remove; also in the list from then on
+    const lost = { id: "d2", name: "Old phone", added: now - 9, added_by: "link", used: now }, sam = { ...robin, sub: "g2", label: "Sam", invited_by: "d2" }, two = { ...owner, devices: [...owner.devices, lost] };
+    const takeOut = async people => {
+      show({ people: [two, ...people] }); $("#err").hidden = true; api = async (p, o) => { note(p, o); return { ...base, people: [owner, ...people] }; };
+      const b = $('#remote-people [data-remove="d2"]'); b.click(); await wait(CONFIRM_MS + 200); b.click(); await wait(120);
+    };
+    await takeOut([{ ...robin, invited_by: "d2" }]);
+    ok("removing a device names the guest it invited, as text, with Remove", $("#err-title").textContent === "Still a guest" && $("#err-msg").textContent === evil + " came in with an invite made on Old phone, and is still a guest here."
+       && !$("#err img") && $("#err-action").textContent === "Remove" && !$("#err-action").hidden && /Invited from a device you've removed/.test($("#remote-guest-list").textContent));
+    asked.length = 0; $("#err-action").click(); await wait(120);
+    ok("... which removes that guest", asked.length === 1 && asked[0][0] === "/api/remote/remove-person" && asked[0][1].sub === "g1");
+    await takeOut([{ ...robin, label: "Dana", invited_by: "d2" }, sam]);
+    ok("two of them: both named, Remove is beside each", $("#err-msg").textContent === "Dana and Sam came in with an invite made on Old phone, and are still a guest here. Remove is beside each one in the list." && $("#err-action").hidden);
+    // and a device of the owner's added from it: the lost phone may be the one that added it
+    const other = (id, by, name) => ({ id, name, added: now - 5, added_by: by, used: now });
+    const mine = two.devices, plus = async (devices, people = []) => { two.devices = [...mine, ...devices]; const was = owner.devices; owner.devices = [...was, ...devices];
+      try { await takeOut(people); } finally { two.devices = mine; owner.devices = was; } };
+    await plus([other("d3", "d2", evil), other("d4", "d1", "Tablet")]);
+    ok("a device added from the removed one is named, as text, with Remove", $("#err-title").textContent === "Still let in" && $("#err-msg").textContent === evil + " was added from Old phone, and can still get in." && !$("#err img") && !$("#err-action").hidden);
+    asked.length = 0; $("#err-action").click(); await wait(120);
+    ok("... which removes that device", asked.length === 1 && asked[0][0] === "/api/remote/remove-device" && asked[0][1].id === "d3");
+    await plus([other("d3", "d2", "Laptop 2"), other("d4", "d2", "Tablet")], [{ ...sam, devices: [other("d5", "d2", "Sam's phone")] }]);
+    ok("a guest and two devices: each said once, Remove is in the list", $("#err-msg").textContent === "Sam came in with an invite made on Old phone, and is still a guest here. Laptop 2 and Tablet were added from Old phone, and can still get in. Remove is beside each one in the list."
+       && $("#err-action").hidden);
+    await takeOut([{ ...robin, invited_by: "pc" }, { ...sam, invited_by: "d1" }]);
+    ok("guests invited elsewhere: nothing is said", $("#err").hidden && !/Invited from a device/.test($("#remote-guest-list").textContent));
+    api = wasApi; clearInterval(RM.tick); clearInterval(RM.poll);
+    // the owner on a device of theirs, away from the PC: Guests, and nothing that stays at the PC
+    const poll = async (who, st) => { asked.length = 0; api = async (p, o) => { note(p, o); if (p === "/api/status") return who; if (p === "/api/remote") return { ...base, ...st }; throw new Error("off"); };
+      try { await pollStatus(); } catch (e) { } await wait(80); };
+    const forget = () => { $("#set-remote-row").hidden = $("#remote-box").hidden = true; RM.st = null; RM.invite = null; document.body.removeAttribute("data-owner"); };
+    const afarMe = { client: "remote", afar: { person: "Me", device: "Phone", owner: true, full: true } }, full = { people: [two, robin], codes: [inv], sites: ["https://a.example", "https://b.example"], notices: [came] };
+    const find = () => findIndex().map(e => e.name);
+    forget(); await poll(afarMe, full);
+    ok("the owner from afar: the card is asked for once who they are is known, with no room change", asked.some(a => a[0] === "/api/remote") && document.body.hasAttribute("data-owner"));
+    ok("... it has the status, Guests with Invite, Cancel and Remove, and an arrival's Remove", ["#set-remote-row", "#remote-box", "#remote-status", "#remote-guests", "#remote-invite", "#remote-invites [data-cancel]", "#remote-guest-list [data-remove-person]",
+       "#remote-notices [data-shown-out]"].every(q => $(q) && !gone($(q))) && /^Invite a friend to this PC, or show a guest out\./.test($("#set-remote-say").textContent) && gone($("#remote-invite-pc")));
+    const shown = () => ["remote-link", "remote-on", "remote-linking", "remote-out", "remote-people", "remote-add-row", "remote-rights-row", "remote-name-row", "remote-site-row", "remote-off-say", "remote-off", "remote-unlink"]
+      .filter(i => { const el = document.getElementById(i), was = el.hidden; el.hidden = false; const seen = getComputedStyle(el).display !== "none" && !el.closest("[hidden], [data-pc]"); el.hidden = was; return seen; });
+    ok("... and none of what stays at the PC: " + shown().join(" "), !shown().length && ["#remote-people .sys", "#remote-off", "#remote-unlink", "#remote-rights-row", "#remote-name-row", "#remote-site-row", "#remote-out"].every(q => !$(q).getClientRects().length) && !!$("#remote-invite").getClientRects().length);
+    ok("Find has Guests there, and not the PC's rows", find().includes("Guests") && !find().includes("Full rights from afar") && !find().includes("This PC's name"));
+    RM.invite = { url: link, qr: "<svg></svg>", until: inv.until, label: "Robin" }; renderRemote();
+    ok("their link says Select link (the sealed page has no clipboard)", $("#remote-invite-copy").textContent === "Select link" && !gone($("#remote-invited")));
+    $("#remote-invite-copy").click(); await wait(30); renderRemote();
+    const u = $("#remote-invite-url");
+    ok("... and selects the whole address", document.activeElement === u && u.selectionStart === 0 && u.selectionEnd === link.length && $("#remote-invite-copy").textContent === "Now copy it");
+    show({ ...full, full_rights: false }); $("#remote-inviting").hidden = false; renderRemote();
+    ok("full rights off: no Invite, why, and Cancel and Remove stay", gone($("#remote-invite")) && gone($("#remote-inviting")) && $("#remote-invite-pc").textContent === "Full rights from afar are off, so inviting is done at the PC." && !gone($("#remote-invite-pc"))
+       && !gone($("#remote-invites [data-cancel]")) && !gone($("#remote-guest-list [data-remove-person]")));
+    document.body.dataset.client = "pc"; document.body.removeAttribute("data-owner"); renderRemote();
+    ok("... which the PC itself never says", !gone($("#remote-invite")) && gone($("#remote-invite-pc")));
+    document.body.dataset.client = "remote"; show(full);
+    ok("a card drawn before the page knew whose it is hides from anyone but the owner", gone($("#set-remote-row")) && gone($("#remote-box")));
+    document.body.dataset.client = "phone"; document.body.toggleAttribute("data-owner", true);
+    ok("... and from a paired phone, whatever it is told", gone($("#set-remote-row")) && gone($("#remote-box")));
+    for (const [n, who] of [["a guest", { client: "remote", guest: true, afar: { person: "Robin", owner: false } }], ["a guest whose status said owner", { client: "remote", guest: true, afar: { owner: true } }], ["somebody else's device", { client: "remote", afar: { owner: false } }],
+                            ["a paired phone", { client: "phone", afar: null }], ["a paired phone whose status said owner", { client: "phone", afar: { owner: true } }]]) {
+      document.body.dataset.client = who.client; forget(); await poll(who, full); await loadRemote();
+      ok(n + " asks nothing and sees nothing of it", !asked.some(a => a[0].startsWith("/api/remote")) && gone($("#set-remote-row")) && gone($("#remote-box")) && !find().includes("Guests"));
+    }
+    document.body.removeAttribute("data-guest"); forget(); clearInterval(RM.tick); clearInterval(RM.poll); api = wasApi; $("#err").hidden = true;
     // a guest's own page: told once where they are and who sees what
     document.body.dataset.client = "remote";
     try { localStorage.clear(); } catch (e) { }
@@ -27088,6 +27150,9 @@ def u_remote_gate():
                  ("GET", "/api/nothing-here"), ("PUT", "/api/status"), ("POST", "/api/status"), ("GET", "/api/remote/link")):
         assert rule_of(m, p) == "never", f"{m} {p} can be asked from afar ({rule_of(m, p)})"
     assert rule_of("POST", "/api/vault/run") == "owner" and rule_of("GET", "/api/vault") == "yes"
+    # the owner's Guests from afar (web/rooms.js): inviting needs full rights, seeing, Cancel and Remove don't; a guest and a paired phone have none of it
+    for m, p, rule in (("POST", "/api/remote/invite", "owner"), ("GET", "/api/remote", "remote"), ("POST", "/api/remote/cancel-invite", "remote"), ("POST", "/api/remote/remove-person", "remote")):
+        assert rule_of(m, p) == rule and guest_of(m, p) is None and phone_api.policy(m, p)[0] == "pc", (m, p, rule_of(m, p), guest_of(m, p), phone_api.policy(m, p))
     for m, p in samples:   # every delete the PC keeps from phones goes to the trash (its own check), or stays the PC's
         if m == "DELETE" and phone_api.policy(m, p)[0] == "pc":
             assert rule_of(m, p) in ("bin", "trash"), f"{m} {p}: a delete from afar with no trash ({rule_of(m, p)})"
@@ -27361,7 +27426,7 @@ def u_remote_card():
               "remote-how", "remote-open", "remote-left", "remote-out", "remote-again", "remote-people", "remote-add", "remote-rights",
               "remote-notices", "remote-off", "remote-unlink"):
         assert page.count(f'id="{i}"') == 1, i
-    assert re.search(r'<div class="setting" id="set-remote-row" hidden data-pc ', page) and re.search(r'id="remote-box" hidden data-pc ', page)
+    assert re.search(r'<div class="setting" id="set-remote-row" hidden data-afar-owner ', page) and re.search(r'id="remote-box" hidden data-afar-owner ', page)   # (what stays at the PC is data-pc inside it: u_share_page)
     assert 'id="remote-open" target="_blank" rel="noopener noreferrer"' in page, "the link opens with its opener or referrer"
     assert 'body[data-client="remote"] [data-pc] { display: none !important; }' in css
     assert 'if (room === "settings") { loadPhone(); loadRemote(); }' in rooms
