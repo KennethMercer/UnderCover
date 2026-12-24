@@ -357,8 +357,12 @@ details.adv[open] summary { border-bottom: 1px solid var(--line); }
 .shape .sh-edge::before { content: ""; position: absolute; left: 6px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--fg); }
 .shape .sh-edge.moving::before, .shape .sh-edge:focus-visible::before { width: 3px; left: 5px; background: var(--accent); }
 .shape .sh-edge:disabled { cursor: default; opacity: .4; }
-.shape .sh-rail { position: relative; height: 6px; }
-.shape .sh-rail i { position: absolute; top: 0; width: 1px; height: 6px; background: var(--muted); opacity: .6; }
+.shape .sh-rail { position: relative; height: 18px; }
+.shape .sh-rail i { position: absolute; bottom: 0; width: 1px; height: 4px; background: var(--muted); opacity: .6; }
+.shape .sh-rail b { position: absolute; top: 0; padding-left: 3px; border-left: 1px solid var(--line); font: 500 11px/12px var(--mono); color: var(--muted); white-space: nowrap; }
+.shape .sh-legline { display: flex; gap: 6px 16px; justify-content: space-between; flex-wrap: wrap; align-items: center; font-size: 12.5px; }
+.shape .sh-legline .sh-legend { margin: 0; }
+.shape .sh-edge.landing::before { background: none; border-left: 2px dashed var(--fg); }
 .shape .sh-bandsbox .busy, .shape .sh-bandsbox .land-say { margin: 0; }
 .shape .lyr { display: grid; gap: 2px; padding: 4px 0; max-height: 60vh; overflow: auto; }
 .shape .lyr .sec { margin: 12px 0 2px; font: 500 12px var(--mono); color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
@@ -385,6 +389,8 @@ body.deep .shape .land { display: inline-block; }
 .shape .land.dip, .shape .deeplegend i.dip { background: color-mix(in srgb, var(--warn) 55%, transparent); }
 .shape .land.none, .shape .deeplegend i.none { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
 .shape .sh-bar { display: grid; gap: 12px; padding: 12px 16px; border-radius: var(--r); background: var(--panel-2); }
+/* (a stretch is picked: its menu stays on screen under the list, however far down the list runs) */
+.shape .sh-bar { position: sticky; bottom: 12px; z-index: 5; box-shadow: 0 6px 20px rgb(0 0 0 / .28); }
 .shape .sh-bar .pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
 .shape .sh-bar .pick q { font-weight: 600; overflow-wrap: anywhere; }
 .shape .sh-t { font: 500 12.5px var(--mono); color: var(--muted); }
@@ -1089,6 +1095,7 @@ body[data-doctor="bad"] .room[data-room="system"]::after { content: ""; width: 6
 .os-plan-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; font-size: 13.5px; color: var(--fg); align-items: baseline; }
 .os-plan-grid > .k { color: var(--muted); font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; }
 .os-plan-grid > span:not(.k) { overflow-wrap: anywhere; }
+#osg-missing { margin-top: 8px; }
 #os-warn { margin: 8px 0 0; }
 /* an empty state: one line and one button, the same shape everywhere (consult 9) */
 .empty { display: grid; gap: 12px; justify-items: start; padding: 12px 0; }
@@ -1100,6 +1107,7 @@ body.deep .nodeep { display: none !important; }
 @media (min-width: 861px) { #room-settings, #room-system, #room-addons { max-width: 820px; } }
 /* a song's stems, Deep Cover's: one closed disclosure */
 .facts .fact.ready { color: var(--ok); }
+.facts .fact.who { color: var(--accent); }   /* a guest's thing in the owner's lists (whoFacts, app.js) */
 .stems-box { border-top: 1px solid var(--line); padding-top: 8px; }
 .stems-box > summary { cursor: pointer; font-size: 13.5px; color: var(--muted); padding: 6px 0; min-height: 32px; display: flex; align-items: center; gap: 8px; }
 .stems-box[open] > summary { color: var(--fg); }
@@ -1203,7 +1211,9 @@ body.deep [data-basic] { display: none !important; }
 /* Your phone (phase 11): on a connected phone (body[data-client="phone"], from /api/status) the PC-only controls (data-pc:
    Restart, Quit, installs, storage moves, the Doctor's Fixes, Your phone itself) are hidden; data-phone shows only there */
 body[data-client="phone"] [data-pc] { display: none !important; }
-body[data-client="remote"] [data-pc] { display: none !important; }   /* opened from afar (UnderCover Remote): the PC's own controls stay at the PC */
+body[data-client="remote"] [data-pc] { display: none !important; }
+body[data-client="phone"] [data-afar-owner], body[data-client="remote"]:not([data-owner]) [data-afar-owner] { display: none !important; }   /* away from the PC, for the owner only (Remote's Guests) */
+body[data-guest] [data-noguest] { display: none !important; }   /* a guest on someone's PC (sharing): what isn't open to guests (the short preview) */   /* opened from afar (UnderCover Remote): the PC's own controls stay at the PC */
 #remote-people:empty, #remote-notices:empty { display: none; }
 body:not([data-client="phone"]) [data-phone] { display: none !important; }
 .phone-qr svg { width: 220px; height: 220px; display: block; }

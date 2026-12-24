@@ -157,7 +157,7 @@ function renderJobSheet() {
     : j.state === "queued" ? "<b>Waiting for the GPU.</b> It starts when the job before it is done."
     : left != null ? `<b>${esc(upFirst(leftText(left)))}.</b> ${esc(jsMadeOf(parts))}` : "";
   put($("#jd-head"), `<div class="jd-top"><span class="jd-k">${glyph(owner)}${MOD_NAME[owner]}<span class="jk-kind"> · ${esc(JOB_KIND[j.kind] || j.kind)}</span> · since ${esc(hhmm(j.created))}</span></div>
-    <h2 id="jd-h">${esc(jobName(j))}</h2>${lead ? `<p class="jd-left">${lead}</p>` : ""}`);
+    <h2 id="jd-h">${esc(jobName(j))}</h2>${facts(whoFacts(j))}${lead ? `<p class="jd-left">${lead}</p>` : ""}`);
   put($("#jd-mix"), jsMixHtml(parts));
   put($("#jd-steps"), parts.length ? jsPartsHtml(j, parts)
     : `<li class="jpart"><ul class="jparts"><li class="jstep ${running ? "now" : "done"}"><span class="jdot" aria-hidden="true"></span><span class="jnm">${esc(upFirst(jobLine(j, false) || (running ? "Working" : "Finished")))}</span><span class="jtm">${running && left != null ? esc(jsAbout(left)) : ""}</span>${running && j.progress != null ? `<div class="bar"><i style="width:${Math.round(jobProgress(j) * 100)}%"></i></div>` : ""}</li></ul></li>`);

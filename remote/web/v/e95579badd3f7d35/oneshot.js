@@ -182,7 +182,8 @@ async function previewPlan() {
   const text = $("#os-text").value.trim();
   const seq = ++OS.planSeq;
   const key = planKey();
-  if (!text) { $("#os-plan").textContent = PLAN_IDLE; syncGo(null); return; }
+  $("#os-go").disabled = false;   // (a guest's plan with a voice missing had it off)
+  if (!text) { osgIdle(); syncGo(null); return; }
   try {
     const p = await api(`/api/auto/plan?text=${encodeURIComponent(text)}&train=${OS.train ? 1 : 0}${OS.subject ? "&subject=" + encodeURIComponent(OS.subject) : ""}`);
     if (seq !== OS.planSeq) return;
@@ -196,6 +197,7 @@ async function previewPlan() {
 }
 // the plan card from a plan (again on a pick, from the plan already in hand: no new request, so "pick one below" is gone at once)
 function drawPlan(p) {
+  if (p.guest) return osgDraw(p);   // a guest on someone's PC: their own plan and steps (below)
   // three plain lines (consult 2): the song, the voice, the time. No emoji, no branch list; the branches are Deep Cover's.
   const lib = p.from_library, secs = Math.round(+lib?.seconds || 0);   // the sample song: what it is, not "the album version"
   const songLine = lib ? `<b>${esc(lib.title || p.song_query)}</b>, ${secs ? `a ${secs}-second excerpt` : "an excerpt"}: the sample song that comes with UnderCover`
@@ -293,6 +295,7 @@ $("#os-go").onclick = async () => {
     const key = planKey();
     const last = OS.last && OS.last.key === key ? OS.last : await previewPlan();
     if (!last || last.error) return;
+    if (last.plan.guest) return await osgGo(text, last.plan);
     if (last.plan.ask && !OS.choice) { $("#os-plan").insertAdjacentHTML("beforeend", ` <b>Pick which song first.</b>`); return; }
     if (last.plan.subject?.ask && !OS.subject) { $("#os-plan").insertAdjacentHTML("beforeend", ` <b>Pick which one first.</b>`); return; }
     if (last.plan.voice_ask && !OS.vchoice) { $("#os-plan").insertAdjacentHTML("beforeend", ` <b>Pick a voice first.</b>`); return; }
@@ -302,7 +305,7 @@ $("#os-go").onclick = async () => {
     const r = await api("/api/auto", { json: { text, prefer_train: OS.train && trainOffered(last.plan), choice: OS.choice || undefined, subject: OS.subject || undefined, voice_choice: last.plan.voice_ask ? OS.vchoice : last.plan.voice?.after_failed ? "train" : undefined } });   // (after a check that couldn't be done, the plan's training is what's asked for: rc-polish1)
     osFollow(r.job, text);
   } catch (e) { showError(e.message, "Can't make that cover"); }
-  finally { btn.disabled = false; }
+  finally { btn.disabled = !!OS.last?.plan?.guest && OS.last.plan.missing.length > 0; }   // (a guest's plan with a voice missing keeps it off)
 };
 // the same request again, trained this time (after the shared voices didn't hold up)
 async function osTrainNow(text) {
@@ -310,7 +313,7 @@ async function osTrainNow(text) {
   try { const r = await api("/api/auto", { json: { text, prefer_train: true, choice: OS.choice || undefined, subject: OS.subject || undefined } }); osFollow(r.job, text); }
   catch (e) { showError(e.message, "Can't make that cover"); }
 }
-$("#os-cancel").onclick = () => { if (OS.job) api(`/api/jobs/${OS.job}/cancel`, { method: "POST" }).catch(() => {}); $("#os-cancel").textContent = "Cancelling…"; };
+$("#os-cancel").onclick = () => { OSG.stop = true; if (OS.job) api(`/api/jobs/${OS.job}/cancel`, { method: "POST" }).catch(() => {}); $("#os-cancel").textContent = "Cancelling…"; };
 
 function setRunning(on, title) {
   S.osBusy = on; summary();
@@ -392,7 +395,7 @@ function renderOS(ev) {
 function osOctaves(plan, item) {
   const fit = plan.settings_fit, alt = fit?.alt;
   $("#os-oct")?.remove();
-  if (!alt || !item?.id) return;
+  if (!alt || !item?.id || document.body.hasAttribute("data-guest")) return;   // (not open to guests: app/phone_api.ROUTES)
   const cur = { octave: fit.octave ?? 0, key: fit.key || 0 }, other = { octave: alt.octave ?? 0, key: alt.key || 0 };
   const who = plan.voice ? plan.voice.display || voiceDisplay(plan.voice.name) : "this voice";
   $("#os-plan").insertAdjacentHTML("beforeend", `<div class="os-oct" id="os-oct">
@@ -539,6 +542,104 @@ function osFollow(id, title) {
   if (run) osFollow(run.id, run.title);
   else if (ended && store.get("uc-os-seen", null) !== ended.id) osFollow(ended.id, ended.title);
 })();
+
+// ------------------------------------------------------------ a guest's cover in one go
+// On someone else's PC (sharing) a one-shot uses the voices that are there: the plan only reads the sentence and names them
+// (app/guest_api._oneshot_plan), and the page does the rest with what a guest may do anyway: search, fetch the song, make a cover
+// with its pitch fit to the voice. A song named with no artist is asked about first; the other videos found stay one press away.
+// Everything the PC or YouTube says goes in as text.
+const OSG = { picks: {}, stop: false };
+const osgVoice = (list, slot) => list.find(v => v.name === OSG.picks[slot]) || list[0] || null;
+const osgAnd = l => l.length < 2 ? l.join("") : `${l[0]} and ${l[1]}`;
+// what the empty card says: for a guest, an example with a voice that is really there
+function osgIdle() {
+  const v = document.body.hasAttribute("data-guest") ? (S.voices || [])[0] : null;
+  $("#os-plan").textContent = v ? `Name a song and one of the voices on this PC, like “Hello by Adele as ${voiceDisplay(v.name)}”.` : PLAN_IDLE;
+}
+function osgMissing(p) {
+  const n = p.missing, who = osgAnd(n);
+  return `There's no voice of ${who} on this PC yet. Only its owner can add one. Ask them, or name ${n.length > 1 ? "other voices" : "another voice"}.` +
+    (p.by_only ? ` If ${p.person} is the song's artist, say “${p.song} by ${p.person} as” and a voice.` : "");
+}
+function osgDraw(p) {
+  const pick = (list, slot, label) => list.length < 2 ? `<b>${esc(list[0]?.display || "")}</b>`
+    : `<select class="select" data-osg="${slot}" aria-label="${label}">${list.map(v => `<option value="${esc(v.name)}"${v === osgVoice(list, slot) ? " selected" : ""}>${esc(v.display)}</option>`).join("")}</select>`;
+  const song = `<b>${esc(p.song)}</b>${p.artist ? ` by ${esc(p.artist)}` : ""}${p.style ? `, ${aOrAn(p.style)} ${esc(p.style)} version` : ""}`;
+  const none = who => `<span class="meta">${esc(who)} (not on this PC)</span>`;
+  const rows = [p.voices.length ? pick(p.voices, "a", "Which voice") : none(p.person), ...(p.second ? [p.second_voices.length ? pick(p.second_voices, "b", "Which second voice") : none(p.second)] : [])];
+  const pair = p.voices.length === 1 && p.second_voices.length === 1;   // (a pick or a missing singer has its own row)
+  $("#os-plan").innerHTML = `<div class="os-plan-grid"><span class="k">Song</span><span>${song}</span>${pair ? `<span class="k">Voices</span><span>${rows.join(" &amp; ")}, taking turns</span>` : `<span class="k">Voice</span><span>${rows[0]}</span>${p.second ? `<span class="k">With</span><span>${rows[1]}</span>` : ""}`}</div>` +
+    (p.missing.length ? `<p class="meta" id="osg-missing">${esc(osgMissing(p))}</p>` : "");
+  $$("#os-plan [data-osg]").forEach(s => { s.onchange = () => { OSG.picks[s.dataset.osg] = s.value; }; });
+  $("#auto-choices").hidden = true;
+  $("#os-go").textContent = "Make it"; $("#os-go").disabled = p.missing.length > 0;
+}
+const osgSong = r => ({ title: r.title, channel: r.channel, note: r.note });
+// the videos found, to pick from: which song (nothing fetched yet), or another one than the one used
+function osgVideos(list, say, press) {
+  return `<div class="os-versions"><span class="meta">${esc(say)}</span>${list.map((r, i) => `<div class="srow"><div><b>${esc(r.title)}</b>${facts([r.channel, r.note ? { t: upFirst(r.note), muted: true } : "", fmtTime(r.duration)])}</div>
+    <button class="btn" type="button" data-osg-video="${i}">${press}</button></div>`).join("")}</div>`;
+}
+function osgBind(list, go) { $$("#os-plan [data-osg-video]").forEach(b => { b.onclick = () => go(list[+b.dataset.osgVideo]); }); }
+async function osgGo(text, p, found, video) {
+  if (S.job || S.osBusy) return showError("Wait for the current cover to finish (or cancel it) before starting another.", "One cover at a time");
+  if (p.missing.length) return;
+  const a = osgVoice(p.voices, "a"), b = p.second ? osgVoice(p.second_voices, "b") : null;
+  const plan = { song_query: p.artist ? `${p.song} by ${p.artist}` : p.song, person: p.person, voice: { ...a, how: "installed", checked: "on this PC already" },
+                 ...(b ? { duet: { with: p.second, voice: b.name, display: b.display } } : {}) };
+  const say = (stage, frac, message) => renderOS({ stage, frac, message, plan });
+  const end = words => { S.job = null; OS.job = null; setRunning(false); $("#os-plan").textContent = words; };
+  const STOPPED = "Cancelled. A song that was already fetched is kept, so trying again is quicker.";
+  OSG.stop = false; OS.job = null; OS.plan = null;
+  osClearStopped(); setRunning(true, text);
+  try {
+    if (!video) {
+      say("song", 0.05, "Searching YouTube…");
+      const q = new URLSearchParams({ q: p.search }); if (p.style) q.set("style", p.style);
+      found = (await api(`/api/songs/search?${q}`)).slice(0, 3);
+      if (OSG.stop) return end(STOPPED);
+      if (!p.artist && found.length > 1) {   // no artist named: which song is asked, not guessed
+        end(""); osgDraw(p);
+        $("#os-plan").insertAdjacentHTML("beforeend", osgVideos(found, `Which “${p.song}”?`, "This one"));
+        return osgBind(found, r => osgGo(text, p, found, r));
+      }
+      if (!found.length) throw new Error(`Couldn't find “${plan.song_query}” on YouTube. Check the spelling, or add the artist's name.`);
+      video = found[0];
+    }
+    plan.song = osgSong(video);
+    say("song", 0.4, `Getting “${video.title}” from YouTube…`);
+    const meta = await api("/api/songs/youtube", { json: video });
+    if (OSG.stop) return end(STOPPED);
+    const options = { ...S.defaults, quality: "high", dereverb: true, karaoke: true, polish: true, pitch_cleanup: true, fit: true, backing_voice: "", duet_voice: b ? b.name : "" };
+    const { job } = await api("/api/covers", { json: { song: meta.id, voice: a.name, options } });
+    S.job = OS.job = job;   // (this page's cover: the by-hand progress doesn't follow it too, app.js)
+    if (OSG.stop) api(`/api/jobs/${job}/cancel`, { method: "POST" }).catch(() => {});
+    osgFollow(job, text, p, plan, found, video, meta);
+  } catch (e) { S.job = null; setRunning(false); osgDraw(p); showError(e.message, "Can't make that cover"); }
+}
+// a cover's stages are one bar here: taking the song apart, the new voice, the mix
+const OSG_PART = { separating: [0, 0.35], converting: [0.35, 0.95], mixing: [0.95, 1] };
+function osgFollow(id, text, p, plan, found, video, meta) {
+  if (OS.es) OS.es();
+  const stop = OS.es = watchJob(id, ev => {
+    if (ev.elapsed != null && !ev.final) OS.t0 = performance.now() - ev.elapsed * 1000;
+    const [from, to] = OSG_PART[ev.stage] || [0, 0];
+    renderOS({ ...ev, plan, stage: "cover", frac: from + (to - from) * (ev.frac || 0), message: ev.message || ev.label || "Waiting…" });
+    if (!ev.final) return;
+    stop(); OS.es = null; OS.job = null; S.job = null; setRunning(false);
+    if (ev.state === "done") {
+      S.song = meta; store.set("uc-song", meta.id); renderSong();   // (the song on the desk, now that it's made: before, it would open the by-hand part mid-run)
+      $("#os-plan").innerHTML = `Done: <b>${esc(video.title)}</b> with ${whoSang(plan)}.`;
+      if (ev.result) showResult(ev.result, ev.seconds); else loadHistory();
+      const rest = (found || []).filter(r => r.id !== video.id);
+      if (rest.length) {
+        $("#os-plan").insertAdjacentHTML("beforeend", osgVideos(rest, "Not the right one? It also found:", "Make it with this one"));
+        osgBind(rest, r => osgGo(text, p, found, r));
+      }
+    } else if (ev.state === "cancelled") $("#os-plan").textContent = "Cancelled. The song is kept, so trying again is quicker.";
+    else { showError(ev.message, OS_STOPPED); previewPlan(); }
+  });
+}
 
 // ------------------------------------------------------------ songs from YouTube
 async function ytSearch() {
