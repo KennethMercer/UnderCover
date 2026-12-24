@@ -1210,6 +1210,7 @@ body.deep [data-basic] { display: none !important; }
    Restart, Quit, installs, storage moves, the Doctor's Fixes, Your phone itself) are hidden; data-phone shows only there */
 body[data-client="phone"] [data-pc] { display: none !important; }
 body[data-client="remote"] [data-pc] { display: none !important; }
+body[data-client="phone"] [data-afar-owner], body[data-client="remote"]:not([data-owner]) [data-afar-owner] { display: none !important; }   /* away from the PC, for the owner only (Remote's Guests) */
 body[data-guest] [data-noguest] { display: none !important; }   /* a guest on someone's PC (sharing): what isn't open to guests (the short preview) */   /* opened from afar (UnderCover Remote): the PC's own controls stay at the PC */
 #remote-people:empty, #remote-notices:empty { display: none; }
 body:not([data-client="phone"]) [data-phone] { display: none !important; }

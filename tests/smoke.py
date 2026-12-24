@@ -24007,6 +24007,10 @@ def u_share_page():
        && !gone($("#remote-invites [data-cancel]")) && !gone($("#remote-guest-list [data-remove-person]")));
     document.body.dataset.client = "pc"; document.body.removeAttribute("data-owner"); renderRemote();
     ok("... which the PC itself never says", !gone($("#remote-invite")) && gone($("#remote-invite-pc")));
+    document.body.dataset.client = "remote"; show(full);
+    ok("a card drawn before the page knew whose it is hides from anyone but the owner", gone($("#set-remote-row")) && gone($("#remote-box")));
+    document.body.dataset.client = "phone"; document.body.toggleAttribute("data-owner", true);
+    ok("... and from a paired phone, whatever it is told", gone($("#set-remote-row")) && gone($("#remote-box")));
     for (const [n, who] of [["a guest", { client: "remote", guest: true, afar: { person: "Robin", owner: false } }], ["a guest whose status said owner", { client: "remote", guest: true, afar: { owner: true } }], ["somebody else's device", { client: "remote", afar: { owner: false } }],
                             ["a paired phone", { client: "phone", afar: null }], ["a paired phone whose status said owner", { client: "phone", afar: { owner: true } }]]) {
       document.body.dataset.client = who.client; forget(); await poll(who, full); await loadRemote();
@@ -27138,7 +27142,7 @@ def u_remote_card():
               "remote-how", "remote-open", "remote-left", "remote-out", "remote-again", "remote-people", "remote-add", "remote-rights",
               "remote-notices", "remote-off", "remote-unlink"):
         assert page.count(f'id="{i}"') == 1, i
-    assert re.search(r'<div class="setting" id="set-remote-row" hidden data-pc ', page) and re.search(r'id="remote-box" hidden data-pc ', page)
+    assert re.search(r'<div class="setting" id="set-remote-row" hidden data-afar-owner ', page) and re.search(r'id="remote-box" hidden data-afar-owner ', page)   # (what stays at the PC is data-pc inside it: u_share_page)
     assert 'id="remote-open" target="_blank" rel="noopener noreferrer"' in page, "the link opens with its opener or referrer"
     assert 'body[data-client="remote"] [data-pc] { display: none !important; }' in css
     assert 'if (room === "settings") { loadPhone(); loadRemote(); }' in rooms
