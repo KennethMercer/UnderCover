@@ -21337,9 +21337,12 @@ def u_remote_invite():
             retired = on_disk()["retired"]
             assert {pid, dana["pid"], back["pid"]} <= set(retired) and not remote.public()["people"] and refused(remote.invite_code, "Robin", status=409)
             assert remote.current_marks() == set()
+            named = {pid: "Robin", dana["pid"]: "Dana", back["pid"]: "Robin"}   # (and the owner's name for each, for what they made)
+            assert {m: remote.guests().get(m) for m in named} == {m: {"label": n, "here": False} for m, n in named.items()}, remote.guests()
             remote.forget_cache()   # (read again from the file, as after a restart, and linked anew: the marks are still retired)
             link = _link_parts(remote.link_code(host)["url"])
             assert on_disk()["retired"] == retired, "Unlink and a restart forgot the retired marks"
+            assert {m: x["label"] for m, x in remote.guests().items() if m in named} == named, "Unlink and a restart forgot their names"
             again = remote.enrol(link["code"], _remote_proof(sign, remote.identity()["pcid"], dev[0], SUB), dev[0], "My phone")
             assert again["new_owner"] and again["pid"] is None and on_disk()["retired"] == retired
             nameless = {**again, "new_owner": False, "new_guest": True, "label": "Robin", "account": None}
@@ -23836,6 +23839,150 @@ def _guest_make():
         voices.listed_voices = real_listed
     assert remote.SHARING is True and jobs.JOBS is real[5]
     return f"a guest's song is checked before it is read, read once and kept as this PC's own FLAC ({live}); their covers and preparations are their own jobs, from their own songs"
+
+
+@check("sharing, whose work is whose (core/guest.py said, core/remote.py guests): the owner's covers, speech, songs, trays and running jobs name the guest, a removed guest's name stays with what they made, a guest is given none of it; the page says it and filters by person")
+def u_whose():
+    """Whose work is whose, on the owner's side (sharing): every list names the guest a thing was made for, a removed
+    guest's name stays with what they made, and none of it is in what a guest or a finished job is given."""
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import guest, jobs, remote, tray
+    from undercover.frontman import history as H, pipeline, songs
+    from undercover.safehouse import library
+    from undercover.speakeasy import speak
+    ROBIN, DANA, OLD, LOST = "ab" * 8, "cd" * 8, "ef" * 8, "12" * 8
+    robin, dana = {"id": ROBIN, "label": "Robin", "here": True}, {"id": DANA, "label": "Dana <b>", "here": True}
+    # the record: the people who are here, and the name of each who was removed, kept with their retired mark and no other
+    st = remote._blank()
+    st["people"] = [{"sub": "s", "label": "Me", "owner": True, "pid": None}, {"sub": "r", "label": "Robin", "owner": False, "pid": ROBIN},
+                    {"sub": "o", "label": "Lee", "owner": False, "pid": OLD}]
+    remote._retire(st, [st["people"].pop()])
+    remote._retire(st, [st["people"][0]])
+    assert st["retired"] == [OLD] and st["names"] == {OLD: "Lee"}, st
+    was_load, was_max = remote._load, remote.MAX_RETIRED
+    try:
+        remote._load = lambda: st
+        assert remote.guests() == {ROBIN: {"label": "Robin", "here": True}, OLD: {"label": "Lee", "here": False}}, remote.guests()
+        remote.MAX_RETIRED = 1
+        remote._retire(st, [{"pid": LOST, "label": "Sam"}])
+        assert st["retired"] == [LOST] and st["names"] == {LOST: "Sam"}, "a name outlived its mark"
+    finally:
+        remote._load, remote.MAX_RETIRED = was_load, was_max
+    got = remote._clean_state({"retired": [OLD, LOST, DANA], "names": {OLD: "Lee", LOST: 5, DANA: " ", ROBIN: "Robin", "x": "y"}})
+    assert got["names"] == {OLD: "Lee"}, got["names"]
+    assert remote._clean_state({"retired": [OLD], "names": ["x"]})["names"] == {} == remote._clean_state({"retired": [OLD]})["names"]
+    # one thing's line
+    known = {ROBIN: {"label": "Robin", "here": True}, DANA: {"label": "Dana <b>", "here": True}, OLD: {"label": "Lee", "here": False}}
+    said = lambda *m: guest.said(m, known)
+    assert said(None) == {"who": [], "mine": True} and said(ROBIN) == {"who": [robin], "mine": False}
+    assert said(OLD, None, ROBIN, DANA) == {"who": [dana, robin, {"id": OLD, "label": "Lee", "here": False}], "mine": True}
+    assert said(LOST) == {"who": [{"id": LOST, "label": None, "here": False}], "mine": False}
+    assert said(tray.NOBODY) == {"who": [{"id": "unknown", "label": None, "here": False}], "mine": False}, "a mark that can't be read was the owner's"
+    me = {"id": "aaaaaaaaaaaa", "name": "Laptop", "sub": "s", "label": "Me", "owner": True, "full": True, "groups": [], "pid": None}
+    was, had = (remote.current_marks, speak._mp3, remote.guests, remote.touch), dict(server.JOBS)
+    remote.current_marks, speak._mp3, remote.guests, remote.touch = (lambda: {ROBIN, DANA}), (lambda wav: None), (lambda: known), (lambda dev_id: None)
+
+    def made_by(who, make):
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "x", "device": "Phone", "pid": who}) if who else None
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+
+    def ask(p):
+        a = _RemoteAsk(me, "GET", p, b"", {})   # (the owner, from afar with full rights: answered as at the PC)
+        server.RemoteHandler(a).run()
+        return a.json()
+    try:
+        with isolated_data():
+            import numpy as np
+            import soundfile as sf
+            from undercover.core.config import path
+            path("uploads_dir").mkdir(parents=True, exist_ok=True)
+            mine, theirs = made_by(None, lambda: H.record(_fake_cover(1, "o"))), made_by(ROBIN, lambda: H.record(_fake_cover(2, "r")))
+            o_clip, d_clip = made_by(None, lambda: _fake_speech(1, speak, "o")), made_by(DANA, lambda: _fake_speech(2, speak, "d"))
+            for rows in (library.covers(), pipeline.history_said(), ask("/api/history"), ask("/api/library/covers")):
+                by = {x["id"]: (x["who"], x["mine"]) for x in rows}
+                assert by == {mine["id"]: ([], True), theirs["id"]: ([robin], False)}, by
+            for rows in (library.speech(), ask("/api/speak/recent"), ask("/api/library/speech")):
+                by = {x["id"]: (x["who"], x["mine"]) for x in rows}
+                assert by == {o_clip["id"]: ([], True), d_clip["id"]: ([dana], False)}, by
+            # songs: who holds each, the owner among them or not
+            for n, holders in enumerate((None, [ROBIN], ["pc", ROBIN, DANA], ["nonsense"])):
+                sid = f"{n:016x}"
+                sf.write(str(path("uploads_dir") / f"{sid}.flac"), np.zeros(4410, dtype="float32"), 44100)
+                (path("uploads_dir") / f"{sid}.json").write_text(json.dumps({"id": sid, "name": "x.flac", "title": f"Song {n}", "file": f"{sid}.flac",
+                                                                              "duration": 0.1, **({"holders": holders} if holders else {})}), encoding="utf-8")
+            by = {x["title"]: ([w["id"] for w in x["who"]], x["mine"]) for x in library.songs()}
+            assert by == {"Song 0": ([], True), "Song 1": ([ROBIN], False), "Song 2": ([DANA, ROBIN], True), "Song 3": (["unknown"], False)}, by
+            # the running list: each job, whoever asked for it
+            server.JOBS.clear()
+            o_job, r_job = made_by(None, lambda: jobs.Job("cover", "Song · voice")), made_by(ROBIN, lambda: jobs.Job("speech", "Hello"))
+            server.JOBS.update({j.id: j for j in (o_job, r_job)})
+            by = {x["id"]: (x["who"], x["mine"]) for x in ask("/api/jobs")}
+            assert by == {o_job.id: ([], True), r_job.id: ([robin], False)}, by
+            # never in what a guest is given, nor in a job's own result or snapshot (a guest's page is sent parts of those)
+            for rows in (guest_api.recent_covers(ROBIN), guest_api.library_covers(ROBIN), guest_api.recent_speech(DANA), guest_api.library_speech(DANA), guest_api.library_songs(ROBIN)):
+                assert rows and all("who" not in x and "mine" not in x for x in rows), rows
+            assert all("who" not in x for x in (*pipeline.history_items(), *speak.list_speech(), r_job.snapshot()))
+    finally:
+        remote.current_marks, speak._mp3, remote.guests, remote.touch = was
+        server.JOBS.clear()
+        server.JOBS.update(had)
+    body = r"""
+    const evil = '<img src=x onerror="document.title=1">', now = Date.now() / 1000, day = "2026-12-20 10:00:00";
+    const robin = { id: "g1", label: evil, here: true }, lee = { id: "g2", label: "Lee", here: false }, gone = { id: "g3", label: null, here: false };
+    const wasApi = api; api = async () => { throw new Error("off"); };
+    const cover = (id, title, who, more) => ({ id, title, voice: "v", kept: false, recent: true, created: day, seconds: {}, options: {}, notes: [], file: id + ".flac", format: "FLAC", size: 5,
+      duration: 60, url: "/files/" + id, output: "/files/" + id, output_name: id, who, mine: !who.length, ...more });
+    document.body.dataset.client = "pc";
+    showTab("safehouse"); showRoom("library"); await wait(400);
+    L.visible = true; L.cat = "covers"; L.kf = "recent"; L.sel = null; L.summary = { counts: { covers: 4, songs: 1 }, categories: {} };
+    L.data = { covers: [cover("a", "Mine", []), cover("b", "His", [robin]), cover("c", "Hers", [lee]), cover("d", "Old", [gone], { kept: true, recent: false })],
+               speech: [{ ...cover("e", "Said", [robin]), text: "hi", pace: "normal" }], voices: [], training: [],
+               songs: [{ id: "s1", title: "Both", stems: [], stems_size: 0, size: 5, covers: 0, cover_titles: [], source: "YouTube", who: [robin], mine: true }] };
+    const draw = () => { renderTools(); renderList(); renderDetail(); }, titles = () => $$("#lib-list .litem").map(x => $("b", x).textContent).sort().join();
+    const pick = v => { $("#lib-who").value = v; $("#lib-who").onchange(); };
+    draw();
+    const row = id => $(`#lib-list .litem[data-id="${id}"]`);
+    ok("a guest's cover says whose, as text", $(".fact.who", row("b")).textContent === "Guest: " + evil && !$("#view-library img[src=x]") && document.title !== "1");
+    ok("a removed guest's says so on hover; the owner's says nothing", /removed from this PC/.test($(".fact.who", row("c")).title) && !$(".fact.who", row("a")));
+    ok("the filter: everyone, yours, then each person", !$("#lib-who").hidden && [...$("#lib-who").options].map(o => o.textContent).join() === ["Everyone's", "Yours", evil, "A removed guest", "Lee (removed)"].join());
+    pick("g1"); ok("one person's", titles() === "His" && $("#lib-n-recent").textContent === "1" && $("#lib-n-kept").textContent === "0");
+    ok("the other kinds show no number while one person is picked", !$('#lib-cats [data-cat="songs"] small') && $('#lib-cats [data-cat="covers"] small').textContent === "1");
+    pick("me"); ok("yours", titles() === "Mine");
+    pick(""); ok("everyone's again", titles() === "Hers,His,Mine");
+    $("#lib-q").value = "lee"; renderList(); ok("the search finds a person", titles() === "Hers"); $("#lib-q").value = "";
+    L.sel = "b"; renderDetail(); ok("the cover's own page says whose, and what becomes of it", !!$("#lib-detail .fact.who") && /goes to the trash after 15 newer ones of theirs/.test($("#lib-keepline").textContent));
+    L.sel = "c"; renderDetail(); ok("a removed guest's stays until deleted", /stays until you delete it/.test($("#lib-keepline").textContent));
+    L.sel = "a"; renderDetail(); ok("the owner's own line is as it was", !$("#lib-detail .fact.who") && /rolls off \(is deleted\)/.test($("#lib-keepline").textContent));
+    pick("g1"); L.cat = "speech"; L.sel = null; draw();
+    ok("the person stays picked where they have something", $("#lib-who").value === "g1" && titles() === "Said" && !!$("#lib-list .fact.who"));
+    L.cat = "songs"; draw(); ok("a song held by both is a guest's and the owner's", titles() === "Both"); pick("me"); ok("... in Yours too", titles() === "Both");
+    L.cat = "voices"; draw(); ok("voices have no such filter, and it lets go", $("#lib-who").hidden && L.who === "");
+    L.cat = "covers"; L.data.covers = [cover("a", "Mine", [])]; draw(); ok("nobody else's things: no filter", $("#lib-who").hidden);
+    // the two recent trays: everyone's, each guest's with their name
+    HIST = [...Array(17)].map((_, i) => cover("h" + i, "C" + i, i ? [] : [robin])); HIST_READ = true; S.histAll = true; renderHistory();
+    ok("Recent covers says whose, and shows every tray whole", $$("#hist .hrow").length === 17 && $$("#hist .fact.who").length === 1 && !$("#hist img"));
+    ok("only the owner's covers count towards their tray", shRollsOff()?.id === "h15");
+    HIST = HIST.slice(0, 15); ok("... so with a guest's among fifteen nothing rolls off", shRollsOff() === null);
+    SE.recent = [{ id: "r", text: "Hi", voice: "v", pace: "normal", created: day, duration: 2, url: "/x", who: [robin] }]; SE.recentRead = true; seRecent();
+    ok("Recent speech says whose", $("#se-recent .fact.who").textContent === "Guest: " + evil && !$("#se-recent img"));
+    // Running, and a job's own sheet
+    const job = (id, state, who) => ({ id, kind: "cover", state, title: "T" + id, created: now - 60, ended: state === "done" ? now : null, who, mine: !who.length, events: 1 });
+    JF.list = [job("j1", "running", [robin]), job("j2", "running", [lee]), job("j3", "done", [robin]), job("j4", "done", [])]; renderRunRoom();
+    ok("Running says whose, now and recent", $$("#rn-now .fact.who").length === 2 && $$("#rn-recent .fact.who").length === 1 && !$("#rn-now img"));
+    JS.id = "j1"; $("#jd").hidden = false; renderJobSheet(); ok("a job's sheet says whose", !!$("#jd-head .fact.who")); $("#jd").hidden = true; JS.id = null;
+    ok("a guest's own is told from one the owner holds too", isGuests(JF.list[0]) && !isGuests(JF.list[3]) && !isGuests({ who: [robin], mine: true }) && !isGuests({}));
+    api = wasApi;
+"""
+    web = ROOT / "undercover" / "web"
+    assert 'j.kind === "cover" && isRunning(j) && !isGuests(j)' in (web / "app.js").read_text(encoding="utf-8"), "a guest's cover takes the owner's desk"
+    assert 'j.kind === "speech" && isRunning(j) && !isGuests(j)' in (web / "speakeasy.js").read_text(encoding="utf-8")
+    got = _page_selftest(body)
+    return got or "the server's part; no Chrome here: the page walk was skipped"
 
 
 @check("sharing, the PC's card and a guest's notice (web/rooms.js renderRemote, afarSaid, removeGuest; web/app.js guestSaid; app/remote_api.announce; "
@@ -27406,7 +27553,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_whose, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
