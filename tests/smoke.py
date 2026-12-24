@@ -23838,6 +23838,133 @@ def _guest_make():
     return f"a guest's song is checked before it is read, read once and kept as this PC's own FLAC ({live}); their covers and preparations are their own jobs, from their own songs"
 
 
+@check("sharing, a guest's work as it is made (app/guest_api.told, sentences): a real reading's live events carry their text, each sentence's own file and the finished speech, and a cover's end the cover; nothing of anyone else's; SpeakEasy's page shows it from those very events")
+def u_guest_live():
+    with isolated_data():
+        return _guest_live()
+
+
+def _guest_live():
+    import numpy as np
+    from types import SimpleNamespace
+    from undercover.app import guest_api, server
+    from undercover.core import gpu, jobs, remote
+    from undercover.core.files import file_url
+    from undercover.frontman import history as H, pipeline
+    from undercover.speakeasy import speak, tts
+    ROBIN, DANA = "ab" * 8, "cd" * 8
+    base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False, "groups": ["make"]}
+    robin, dana = {**base, "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "pid": DANA}
+    real = (remote.SHARING, remote.current_marks, remote.touch, jobs.JOBS, server.JOBS, speak.plan, speak.eta_seconds, speak._mp3, tts.ready, tts.synth, gpu.MODELS)
+    J = jobs._Jobs()
+    TEXT = "The first line is short. The second one follows it. And this is the last."
+
+    def run(who, p):
+        ask = _RemoteAsk(who, "GET", p)
+        server.RemoteHandler(ask).run()
+        return ask
+
+    def told(who, j):
+        ask = run(who, f"/api/jobs/{j.id}/events")
+        assert ask.status == 200, ask.status
+        return [json.loads(x[6:]) for x in bytes(ask.out).decode("utf-8").split("\n") if x.startswith("data: ")]
+
+    def work(pid, kind, do):
+        jobs.ORIGIN.h = SimpleNamespace(remote=False, device=None, afar={"label": "x", "name": "y", "owner": False, "pid": pid}) if pid else None
+        try:
+            j = jobs.Job(kind, title="A job")
+        finally:
+            jobs.ORIGIN.h = None
+        J[j.id] = j
+        jobs.RUNNING.job = j
+        try:
+            do(j)
+        finally:
+            jobs.RUNNING.job = None
+        return j
+    remote.SHARING, remote.current_marks, remote.touch = True, (lambda: {ROBIN, DANA}), (lambda dev_id: None)
+    jobs.JOBS = server.JOBS = J
+    # the real reading, start to end (its voice and its engine stood in for)
+    speak.plan = lambda *a, **kw: {"voice": "zz", "reader": "am_michael", "auto": True, "speed": 1.0, "pitch": 0.0, "mode": "reader", "note": "OWNER-SECRET"}
+    speak.eta_seconds, speak._mp3, tts.ready = (lambda text, p: 6.0), (lambda wav: None), (lambda: True)
+    tts.synth = lambda text, reader, speed: (np.random.default_rng(1).normal(0, 0.1, tts.SR // 2)).astype(np.float32)
+    gpu.MODELS = SimpleNamespace(converter=SimpleNamespace(voice=lambda n: SimpleNamespace(tgt_sr=16000), convert=lambda a, lv, s: (a, None)))
+    try:
+        halfway = []
+
+        def read(j):
+            push = j.push
+
+            def pushed(**ev):   # (as it is made: the first sentence plays while the rest is read)
+                push(**ev)
+                if ev.get("stage") == "speaking" and ev["index"] == 0:
+                    halfway.append((run(robin, ev["url"]).status, run(dana, ev["url"]).status, run(robin, ev["url"].replace("s0000", "s0009")).status))
+            j.push = pushed
+            item = speak.make_speech(j, TEXT, "zz")
+            j.push = push
+            j.finish("done", message="Finished", result={**item, "file_path": "D:\\OWNER-SECRET"})
+        mine = work(ROBIN, "speech", read)
+        assert halfway == [(200, 404, 404)], f"a sentence as it is made: {halfway}"
+        events = told(robin, mine)
+        first = next(e for e in events if "sentences" in e)
+        made = [e for e in events if e.get("stage") == "speaking"]
+        assert " ".join(first["sentences"]) == TEXT and first["start_after"] == 1 and "plan" not in first, first
+        assert [e["index"] for e in made] == [0, 1, 2] and all(e["url"] == file_url(speak.parts_dir(mine.id) / f"s{e['index']:04d}.wav") and e["seconds"] > 0.4 for e in made), made
+        last = events[-1]
+        assert last["final"] is True and last["message"] == guest_api.ENDS["done"] and set(last["result"]) == set(guest_api.SPEECH_KEYS), last
+        assert last["result"] == run(robin, "/api/speak/recent").json()[0] and run(robin, last["result"]["url"]).status == 200
+        assert "OWNER-SECRET" not in json.dumps(events) and not set().union(*events) - set(guest_api.EVENT_KEYS) - {"sentences", "start_after", "url", "seconds", "result"}
+        assert run(dana, f"/api/jobs/{mine.id}/events").status == 404 and run(dana, last["result"]["url"]).status == 404 and guest_api.sentences(DANA) == [] == guest_api.sentences(None)
+        # a cover's end carries the cover, as their own list has it
+        kept = []
+        cover = work(ROBIN, "cover", lambda j: (kept.append(H.record(_fake_cover(1, "r"))), j.finish("done", message="Finished", result={"id": kept[0]["id"], "output": "D:\\OWNER-SECRET"}, notes=["OWNER-SECRET"])))
+        end = told(robin, cover)[-1]
+        assert end["result"] == next(x for x in run(robin, "/api/history").json() if x["id"] == kept[0]["id"]) and set(end["result"]) == set(guest_api.RECENT_KEYS) and "OWNER-SECRET" not in json.dumps(end), end
+        # a result that isn't theirs, that names nothing, or of other work: only that it's done
+        owners = work(None, "cover", lambda j: kept.append(H.record(_fake_cover(2, "o"))))
+        for kind, state, result in (("cover", "done", {"id": kept[1]["id"]}), ("cover", "done", {"id": "0" * 10}), ("cover", "done", {}), ("cover", "done", ["x"]), ("cover", "done", None),
+                                    ("speech", "done", {"id": kept[0]["id"]}), ("install", "done", {"id": kept[0]["id"]}), ("cover", "error", {"id": kept[0]["id"]})):
+            odd = work(ROBIN, kind, lambda j: j.finish(state, message="x", result=result))
+            assert set(told(robin, odd)[-1]) <= set(guest_api.EVENT_KEYS), (kind, state, result)
+        # what an event carries is held to its shape, and its address is made here whatever it says
+        odd = lambda **ev: guest_api.told(ROBIN, mine, ev)
+        assert "sentences" not in odd(stage="reading", sentences=["a", 5]) and "sentences" not in odd(stage="reading", sentences="abc") and "start_after" not in odd(stage="reading", sentences=["a"], start_after="x")
+        assert odd(stage="speaking", index=3, of=4, url="/files/OWNER-SECRET.wav", seconds="x") == {"stage": "speaking", "index": 3, "of": 4, "url": file_url(speak.parts_dir(mine.id) / "s0003.wav")}
+        for i in (-1, True, "0", None, 1.0):
+            assert "url" not in odd(stage="speaking", index=i, url="/files/x"), i
+        assert not {"url", "sentences"} & set(guest_api.told(ROBIN, cover, {"stage": "speaking", "index": 0, "url": "/files/x", "sentences": ["x"]}))
+        # only what a reading writes there, and never through a link's name
+        (speak.parts_dir(mine.id) / "s0000.wav.txt").write_text("x")
+        (speak.parts_dir(mine.id) / "secret.wav").write_bytes(b"x")
+        assert [f.name for f in guest_api.sentences(ROBIN)] == ["s0000.wav", "s0001.wav", "s0002.wav"] and run(robin, file_url(speak.parts_dir(mine.id) / "secret.wav")).status == 404
+    finally:
+        (remote.SHARING, remote.current_marks, remote.touch, jobs.JOBS, server.JOBS, speak.plan, speak.eta_seconds, speak._mp3, tts.ready, tts.synth, gpu.MODELS) = real
+    # the page, given those very events
+    body = "const EVENTS = " + json.dumps(events) + ", JOB = " + json.dumps(mine.id) + r""";
+    const wasApi = api, wasES = EventSource; api = async p => p === "/api/speak/recent" ? [EVENTS.at(-1).result] : p === "/api/jobs" ? [] : (() => { throw new Error("off"); })();
+    let feed = null;
+    window.EventSource = class { constructor(u) { this.readyState = 1; feed = this; setTimeout(() => this.onopen?.(), 0); } close() { this.readyState = 2; } };
+    const send = ev => feed.onmessage({ data: JSON.stringify(ev) });
+    document.body.dataset.client = "remote"; showTab("speakeasy");
+    seStart(JOB, null, 5); await wait(50); $("#err").hidden = true;   // (the page's first reads fail here, with no server)
+    const made = EVENTS.findIndex(e => e.stage === "speaking");
+    for (const e of EVENTS.slice(0, made + 1)) send(e);
+    await wait(50);
+    ok("a guest's reading shows its text, the first sentence ready", $$("#se-reading [data-i]").length === 3 && $$("#se-reading .ready").length === 1 && /^sentence 1 of 3 ready/.test($("#se-progress").textContent));
+    ok("and it can be played from there", SE.started && SE.parts[0].url === EVENTS[made].url && SE.parts[0].seconds > 0);
+    for (const e of EVENTS.slice(made + 1)) send(e);
+    await wait(100);
+    ok("at the end it's made, not failed", /^3 sentences/.test($("#se-progress").textContent) && $("#err").hidden && $("#se-stop").hidden);
+    ok("its download is there", $("#se-wav").getAttribute("href") === EVENTS.at(-1).result.url + "?download" && !$("#se-wav").hasAttribute("aria-disabled") && SE.result.id === EVENTS.at(-1).result.id);
+    seStart(JOB + "b", null, 5); await wait(50);
+    jfDeliver(JF.ch[JOB + "b"], { synthetic: true, final: true, state: "done", message: "Done." }, false); await wait(100);
+    ok("made, with only that getting through: it says where it is, never failed", $("#se-progress").textContent === "done: it's under Recent" && SE.es === null && $$("#se-recent .se-rrow").length === 1);
+    window.EventSource = wasES; api = wasApi;
+"""
+    got = _page_selftest(body)
+    return got or "the server's part; no Chrome here: the page walk was skipped"
+
+
 @check("sharing, the PC's card and a guest's notice (web/rooms.js renderRemote, afarSaid, removeGuest; web/app.js guestSaid; app/remote_api.announce; "
        "app/guest_api.status): with sharing on the card has Guests: Invite someone asks a name and shows the one tick, their link is shown once with "
        "its QR and is never taken for the owner's own, invites out have Cancel, each guest has Remove with what it does, and the Off switch says that "
@@ -27406,7 +27533,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_names, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

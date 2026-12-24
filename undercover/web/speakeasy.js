@@ -270,7 +270,7 @@ function seStart(job, plan, estimate, resumed = false) {
   seSummary(); seTrack();
   $("#se-now").scrollIntoView({ block: "nearest", behavior: "smooth" });
   const stop = SE.es = watchJob(job, ev => {   // jobs.js: the live stream, or progress polled while it's quiet
-    if (ev.synthetic) {   // a summary while the stream is quiet: no sentence files in it, only how far along
+    if (ev.synthetic && !ev.final) {   // a summary while the stream is quiet: no sentence files in it, only how far along
       if (ev.of) $("#se-progress").textContent = `sentence ${(ev.index ?? -1) + 1} of ${ev.of} ready`;
       return;
     }
@@ -305,6 +305,10 @@ function seStart(job, plan, estimate, resumed = false) {
         $("#se-dl-note").textContent = `saved as “${ev.result.file}” (SafeHouse → Speech)`;
         $("#se-track").classList.add("done");
         seKeepShow();
+        seLoadRecent();
+      } else if (ev.state === "done") {   // made, and only that got through (the stream was lost): it's in the list
+        $("#se-progress").textContent = "done: it's under Recent";
+        $("#se-dl-note").textContent = "";
         seLoadRecent();
       } else {
         $("#se-progress").textContent = ev.state === "cancelled" ? "stopped" : "failed";

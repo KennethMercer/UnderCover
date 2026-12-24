@@ -343,6 +343,12 @@ the guest's own name. By id a thing is found only among a guest's own (`guest_ap
 `speak.speech_for`, `songs.song_for`); the owner's, another guest's and one that never was answer alike. What
 `job`, `cover_for` and `song_to_use` return is for acting on and is never sent.
 
+A guest's page shows their work as it is made from the job's own stream, so `guest_api.told` adds to those events what is
+theirs: a speech's sentences, where each one's audio is once it is made (the address made here from the sentence's number,
+never the engine's; the file is in the guest's index while the job is known, `guest_api.sentences`), and at the end the
+cover or the speech as their own list gives it, looked up as theirs by its id. A new field a page reads from a live event
+has to be added there too, or a guest's page waits for it for ever; `u_guest_live` runs a real reading through the page.
+
 The sentence a guest's job carries is decided the same way (`guest_api._said`). Ended: ours for how it ended (`ENDS`),
 and the end wins over a wait it ended in; of the engine's own sentences only those in `SAID` go out, word for word,
 since a job that ends itself calls its sentence plain even when it names a folder, a drive or the graphics card.
