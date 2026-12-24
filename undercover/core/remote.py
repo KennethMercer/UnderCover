@@ -783,7 +783,7 @@ def public() -> dict:
                 "site": _site(st), "sites": list(_sites(st)["list"]) if _sites(st) else [st["profile"]["site"]],
                 "sharing": SHARING,
                 "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
-                            "account": p.get("account"),
+                            "account": p.get("account"), "invited_by": p["invited_by"],   # ("pc", or the device that made their invite)
                             "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}
                                         for d in p["devices"]]} for p in st["people"]],
                 "codes": [{"kind": c["kind"], "until": c["until"], **({"id": c["hash"][:12], "label": c["label"], "groups": list(c["groups"])}

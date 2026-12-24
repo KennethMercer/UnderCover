@@ -1236,7 +1236,11 @@ release never reads that key and pins only the live one.
   (`trayicon.afar_notice`) and the PC's page in any room (`rooms.js` `afarSaid`) say each new one once, the newest
   with how many more; neither says anything old at its first look, and the page never covers a real error.
 - **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a
-  phone, and so are a phone's own (`[data-phone]`).
+  phone, and so are a phone's own (`[data-phone]`). The owner on a device of theirs has `body[data-owner]`: Remote's
+  card then shows its status, Guests and what was done from afar, and nothing else of it. Inviting from there needs full
+  rights, Cancel and Remove don't (`phone_api.ROUTES`, the fifth column). The sealed frame has no clipboard on purpose,
+  so an invite's button selects the address. After a device is removed, a guest who came in on its invite is named with
+  Remove (`invited_by`): they stay until the owner says.
 
 ### System tray
 
