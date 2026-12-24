@@ -6757,6 +6757,32 @@ def u_installer_quiet():
     assert "if (-not $made -or $made -ge $runStart.AddMinutes(-1)) { $new +=" in e2e and "Windows resent" in e2e
     st = (ROOT / "installer" / "selftest.py").read_text(encoding="utf-8")
     assert "n, dt = 1024," in st and "if steps[-1] > 0.2:" in st and "stopped answering during the self-test" in st
+    # P2 (2026-12-23): a CPU-only choice (the card hidden by hip_visible_devices = "-1") isn't a driver problem; every
+    # update over such an install failed its selftest and rolled back
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("uc_selftest_cpu", ROOT / "installer" / "selftest.py")
+    stm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stm)
+    assert stm.card_hidden({"HIP_VISIBLE_DEVICES": "-1"}) == "HIP_VISIBLE_DEVICES"
+    assert stm.card_hidden({"CUDA_VISIBLE_DEVICES": " -1 "}) == "CUDA_VISIBLE_DEVICES"
+    assert stm.card_hidden({}) is None and stm.card_hidden({"HIP_VISIBLE_DEVICES": "0"}) is None
+    assert stm.card_hidden({"HIP_VISIBLE_DEVICES": ""}) is None
+    assert 'if args.backend == "cpu" or (hidden and not torch.cuda.is_available()):' in st
+    assert st.index("hidden = card_hidden(os.environ)") > st.index("from undercover.core.config import CONFIG"), \
+        "the hidden-card check must run after the app's config exports hip_visible_devices"
+    assert 'rep["cpu_only"] = hidden' in st and "checking on the CPU" in st
+    # and for real: the selftest with the card hidden checks on the CPU and never says the GPU can't be seen
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        rp = Path(td) / "selftest.json"
+        env = {**os.environ, "HIP_VISIBLE_DEVICES": "-1", "CUDA_VISIBLE_DEVICES": "-1"}
+        subprocess.run([sys.executable, str(ROOT / "installer" / "selftest.py"), "--backend", "rocm", "--report", str(rp)],
+                       env=env, capture_output=True, text=True, timeout=300)
+        rep = json.loads(rp.read_text(encoding="utf-8"))
+    assert not any("can't see the GPU" in p for p in rep["problems"]), rep["problems"]
+    if "torch" in rep and "+rocm" in rep["torch"]:
+        assert rep.get("cpu_only") == "HIP_VISIBLE_DEVICES" and rep.get("device") == "cpu", rep
     assert "if ([double]$resp['maxms'] -gt 1000)" in e2e
     # shortcuts: only ever this install's
     undelete = iss[iss.index("[UninstallDelete]"):iss.index("[Code]")]
@@ -20131,6 +20157,12 @@ def u_updater():
     st = U.state()
     assert st["handing"] is None and st["waiting_for"] == "", st
     assert "to=p[\"to\"]" in src and "$env:UC_TO) didn't start." in helper and "The installer stopped partway." in helper
+    # P2 (2026-12-23): a checksum mismatch ran nothing, so it says so, not "stopped partway"; only the new installer's
+    # mismatch decides the wording (the flag is reset before it and read before the old version goes back)
+    assert "$script:Mismatch = $true; return $false }" in helper
+    assert helper.index("$script:Mismatch = $false") < helper.index("$ok = Invoke-Installer $env:UC_EXE") < helper.index("elseif ($script:Mismatch)")
+    assert "elseif ($script:Mismatch) { \"The download didn't match what was checked, so nothing new was installed.\" }" in helper
+    assert helper.index("elseif ($script:Mismatch)") < helper.index("$back = Invoke-Installer")
     assert "is still being made." in api and "Something new started first." in api
     js = (ROOT / "undercover" / "web" / "update.js").read_text(encoding="utf-8")
     assert "Back in about a minute." in js and "Update when it's done" in js and "Don't update" in js and "is back, as it was." in js
