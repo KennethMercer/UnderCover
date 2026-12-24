@@ -90,6 +90,13 @@ clips of a person, comes through yt-dlp. When YouTube stops working, UnderCover 
 from PyPI, tests it and keeps it only if it works. Deep Cover's System room can switch that off. Your phone's link is off until you set it up,
 and each phone has to be allowed on the PC before it gets in.
 
+Remote is off until you link it to Discord. When it is on, your PC keeps one connection open to the relay at
+goundercover.app, and the browsers you added reach the PC through it. The connection is encrypted end to end between the
+browser and your PC: the relay sees who is connecting, when and how much, but not what is said or sent. Discord sign-in
+goes through Supabase, which learns your Discord name and id. Guests you invite reach only their own work and the
+voices on your PC. What they ask for, such as a song from YouTube, is downloaded over your internet connection and
+made on your graphics card. Turning Remote off in Settings closes the connection.
+
 Once a day UnderCover checks whether a newer release is out: one small request to goundercover.app, and now
 and then to GitHub, with no id and no version in it. The host sees that an UnderCover runs at your address. The
 System room says when one is ready, and nothing installs until you press Update there; the release must carry
