@@ -27,6 +27,11 @@ function facts(list) {
     .map(f => `<span class="fact${f.muted ? " muted" : ""}${f.cls ? " " + f.cls : ""}"${f.deep ? " data-deep" : ""}${f.title ? ` title="${esc(f.title)}"` : ""}>${f.html ?? esc(f.t)}</span>`);
   return out.length ? `<span class="facts">${out.join("")}</span>` : "";
 }
+// whose a thing is (UnderCover Remote, sharing): the server names every guest it was made for, the owner's own has none. As facts
+// for facts(): "Guest: Robin". One removed before their name was kept is only that.
+const whoWord = w => w.label ? `Guest: ${w.label}` : w.id === "unknown" ? "Whose isn't known" : "A removed guest";
+const whoFacts = x => (Array.isArray(x?.who) ? x.who : []).map(w => ({ t: whoWord(w), cls: "who", title: w.here || w.id === "unknown" ? "" : "They were removed from this PC. What they made stays, yours to keep or delete." }));
+const isGuests = x => Array.isArray(x?.who) && x.who.length > 0 && !x.mine;   // a guest's alone, not the owner's
 const dateOf = s => { if (!s) return null; const d = new Date(typeof s === "number" ? s * 1000 : String(s).replace(" ", "T")); return isNaN(d) ? null : d; };
 // "today", "yesterday" or a date ("12 Oct", with the year when it isn't this one): no clock time, which is Deep Cover's (dayTime)
 function dayWord(s) {
@@ -165,6 +170,19 @@ function showError(msg, title = "Something went wrong", action = null, info = fa
 }
 $("#err-x").onclick = () => { $("#err").hidden = true; };
 
+// A guest's notice (app/guest_api.status says guest and the PC's name): once per browser and PC, kept up until read.
+// It never covers a real error; it is said at the next look instead.
+const GUEST = { told: false };
+function guestSaid(s) {
+  const pc = typeof s.pc === "string" && s.pc ? s.pc : "this PC", key = `uc-guest-told:${pc}`;
+  if (GUEST.told) return;
+  try { if (localStorage.getItem(key)) { GUEST.told = true; return; } } catch (e) { /* no storage here: once a visit */ }
+  if (!$("#err").hidden && !$("#err").classList.contains("info")) return;
+  GUEST.told = true;
+  showError("You can use every voice here. What you make is yours to hear and download. The owner can see and hear everything you make here, the text of your speech included.",
+    `You're a guest on ${pc}`, { label: "Got it", run: () => { $("#err").hidden = true; try { localStorage.setItem(key, "1"); } catch (e) { /* as above */ } } }, true);
+}
+
 const fmtTime = s => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 // over 90 min in hours, by halves, the server's own rule (jobs.eta_words; the drill-in: "259 min" read as a number to work out)
 const hoursText = s => { const x = Math.round(s / 1800) / 2, h = Number.isInteger(x) ? String(x) : `${Math.floor(x) || ""}½`; return `${h} hour${h === "1" ? "" : "s"}`; };
@@ -224,6 +242,13 @@ async function pollStatus() {
     if (s.build && !pageBuild) pageBuild = s.build;
     else if (s.build && s.build !== pageBuild) $("#uc-updated").hidden = false;
     document.body.dataset.client = s.client || "pc";   // "phone": a paired phone (phase 11); [data-pc] controls hide
+    // the owner on a device of theirs, away from the PC: Remote's card shows them its Guests (rooms.js), nobody else afar
+    const theirs = s.client === "remote" && s.afar?.owner === true && !s.guest, came = theirs && !document.body.hasAttribute("data-owner");
+    document.body.toggleAttribute("data-owner", theirs);
+    if (came && typeof loadRemote === "function" && R.room === "settings") loadRemote();
+    document.body.toggleAttribute("data-guest", !!s.guest);   // (what isn't open to guests hides: [data-noguest], app.css)
+    if (s.guest && typeof osgIdle === "function" && !S.osBusy && $("#os-plan").textContent === PLAN_IDLE) osgIdle();   // (their one-shot's line names a voice that's here)
+    if (s.guest) guestSaid(s);   // a guest on someone's PC (UnderCover Remote, sharing): told once where they are and who sees what
     if (typeof phoneApp === "function") phoneApp(s);   // 1.2: the away app's service worker and its alerts (phonealerts.js)
     $("#ph-move").hidden = !s.move;   // 1.2.1: a phone from before, on the home Wi-Fi ("ready": Switch; "waiting": the PC's step)
     if (s.move) { $("#ph-move-say").textContent = s.move === "ready" ? "UnderCover has a new link for this phone." : "On the PC, set up Your phone in SafeHouse's Settings to keep this phone connected."; $("#ph-move-go").hidden = s.move !== "ready"; }
@@ -1234,12 +1259,12 @@ function renderHistory() {
   const box = $("#hist");
   if (!HIST.length) { if (HIST_READ) box.innerHTML = `<p class="meta">Your covers will appear here.</p>`; return; }   // (empty only once it's read)
   const nowPlaying = !active().paused ? playingHist : null;
-  box.innerHTML = HIST.slice(0, S.histAll ? RECENT_TRAY : RECENT_SHOW).map(h => {
+  box.innerHTML = HIST.slice(0, S.histAll ? HIST.length : RECENT_SHOW).map(h => {
     const o = h.options || {};
     const bits = [o.key != null || o.octave != null ? pitchText(o) : (o.pitch ? `vocal ${fmtPitch(o.pitch)} st (out of key)` : null), o.quality, o.karaoke ? "lead only" : null, o.dereverb ? "de-reverb" : null,
                   h.seconds?.total ? `made in ${h.seconds.total.toFixed(1)} s` : null].filter(Boolean).join(" · ");
     return `<div class="hrow${h.id === nowPlaying ? " playing" : ""}" data-kept="${h.kept ? "true" : "false"}"><div><strong>${esc(coverTitle(h))}${typeof earMark === "function" ? earMark("cover", h.id) : ""}</strong>${facts([
-        { html: `${vname(h.voice)}${h.duet_voice ? " &amp; " + vname(h.duet_voice) : ""}${h.backing_voice ? " + " + vname(h.backing_voice) : ""}` }, { t: upFirst(dayWord(h.created)), muted: true }, { t: dayTime(h.created), deep: true }, h.edits ? { t: `Shaped · ${h.edits}`, cls: "shaped" } : "", ...[HIST.find(x => x.id === h.edited_from)].filter(Boolean).map(x => ({ t: `from ${coverTitle(x)}` })), ...(bits ? bits.split(" · ").map(t => ({ t, deep: true })) : [])])}</div>
+        { html: `${vname(h.voice)}${h.duet_voice ? " &amp; " + vname(h.duet_voice) : ""}${h.backing_voice ? " + " + vname(h.backing_voice) : ""}` }, ...whoFacts(h), { t: upFirst(dayWord(h.created)), muted: true }, { t: dayTime(h.created), deep: true }, h.edits ? { t: `Shaped · ${h.edits}`, cls: "shaped" } : "", ...[HIST.find(x => x.id === h.edited_from)].filter(Boolean).map(x => ({ t: `from ${coverTitle(x)}` })), ...(bits ? bits.split(" · ").map(t => ({ t, deep: true })) : [])])}</div>
       <div class="hbtns"><button class="icon-btn" data-play="${h.id}" aria-label="Play ${esc(h.title)}">${h.id === nowPlaying ? "❚❚" : "▶"}</button><button class="icon-btn" type="button" data-shape="${h.id}" data-pc>Shape it</button><span class="meta" data-phone>Shape it on the PC</span><button class="icon-btn" data-keep="${h.id}" aria-pressed="${h.kept}" title="${h.kept ? "Kept in SafeHouse. Click to take it back." : "Keep this cover for good"}">${h.kept ? "Kept ✓" : "Send to SafeHouse"}</button><a class="icon-btn" href="${esc(h.output)}?download">Download</a></div></div>`;
   }).join("") + recentMore("hist-more", !!S.histAll, HIST.length);
   $("#hist-more")?.addEventListener("click", () => { S.histAll = !S.histAll; renderHistory(); $("#hist-more")?.focus({ preventScroll: true }); });   // the redraw keeps the keyboard on the button
@@ -1297,7 +1322,7 @@ addEventListener("resize", redrawAll);
     // a cover started before a reload is still running: show its progress again instead of inviting a duplicate
     // and later: a cover started somewhere else (another tab, a one-shot's "Make it with this version")
     const follow = (list, elsewhere) => {
-      const run = list.find(j => j.kind === "cover" && isRunning(j) && !/^Preview/.test(j.title || "")
+      const run = list.find(j => j.kind === "cover" && isRunning(j) && !isGuests(j) && !/^Preview/.test(j.title || "")
         && !(typeof SH === "object" && SH.jobs.has(j.id)) && !/^Editing /.test(j.title || ""));   // (an edit list's step follows on its own page, shape.js)
       if (run && !S.job) { S.job = run.id; summary(); startProgress(run.id, elsewhere); }
     };

@@ -143,7 +143,7 @@
         <button class="btn primary go" id="os-go">Make it</button>
       </div>
       <div class="row spread os-sub">
-        <div class="ex" id="os-ex"><button type="button">Pink Pony Club as Plankton</button><button type="button">Freek-a-Leek as Obama</button><button type="button">Hello by Adele as Peter Griffin</button></div>
+        <div class="ex" id="os-ex" data-noguest><button type="button">Pink Pony Club as Plankton</button><button type="button">Freek-a-Leek as Obama</button><button type="button">Hello by Adele as Peter Griffin</button></div>
       </div>
       <!-- the plan line and the way to set it up by hand read as one line while idle; oneshot.js rewrites #os-plan, never its sibling -->
       <div class="os-line"><p class="meta" id="os-plan">Name a song and a voice, and UnderCover does the rest.</p>
@@ -354,7 +354,7 @@
   <div class="go">
     <div class="summary" id="summary">Drop a song and pick a voice.</div>
     <div class="go-btns">
-      <button class="btn" id="preview-btn" disabled data-deep>Preview</button>
+      <button class="btn" id="preview-btn" disabled data-deep data-noguest>Preview</button>
       <button class="convert" id="convert" disabled>Convert</button>
     </div>
   </div>
@@ -584,6 +584,7 @@
       <input type="file" id="lib-import-file" accept=".ucvoice" hidden>
       <select id="lib-sort" aria-label="Sort" data-deep></select>
       <select id="lib-filter" aria-label="Filter" hidden data-deep></select>
+      <select id="lib-who" aria-label="Whose" hidden></select>
     </div>
     <section class="lib">
       <div class="panel items" id="lib-list" aria-label="Items"></div>
@@ -781,27 +782,49 @@
       </div>
       <!-- UnderCover Remote (app/remote_api.state): this PC from any browser, through the host's relay, sealed end to
            end. Hidden in a release that doesn't offer it (core/remote.OFFERED) -->
-      <div class="setting" id="set-remote-row" hidden data-pc data-find="remote, discord, anywhere, browser, away, outside, friends, share, relay, link"><span><b>UnderCover Remote</b><small id="set-remote-say">Use this PC from any browser, anywhere: log in with Discord. Sealed end to end, so the site in the middle carries it and can't read it.</small></span>
-        <button class="btn" id="remote-link" type="button">Link to Discord</button><button class="btn" id="remote-on" type="button" hidden>Turn on</button></div>
-      <div class="phone-box" id="remote-box" hidden data-pc data-find-with="set-remote-row">
+      <div class="setting" id="set-remote-row" hidden data-afar-owner data-find="remote, discord, anywhere, browser, away, outside, friends, share, relay, link"><span><b>UnderCover Remote</b><small id="set-remote-say">Use this PC from any browser, anywhere: log in with Discord. Sealed end to end, so the site in the middle carries it and can't read it.</small></span>
+        <button class="btn" id="remote-link" type="button" data-pc>Link to Discord</button><button class="btn" id="remote-on" type="button" hidden data-pc>Turn on</button></div>
+      <div class="phone-box" id="remote-box" hidden data-afar-owner data-find-with="set-remote-row">
         <p class="meta" id="remote-status" hidden></p>
-        <div class="phone-pairing" id="remote-linking" hidden>
+        <div class="phone-pairing" id="remote-linking" hidden data-pc>
           <div class="phone-qr" id="remote-qr"></div>
           <p id="remote-how"></p>
           <div class="row"><a class="btn" id="remote-open" target="_blank" rel="noopener noreferrer">Open it in this browser</a></div>
           <p class="meta" id="remote-left"></p>
         </div>
-        <p class="meta" id="remote-out" hidden><span id="remote-out-left"></span> · <button class="linkbtn" id="remote-again" type="button">Make a new one</button></p>
-        <div class="rn-list" id="remote-people"></div>
-        <div class="row" id="remote-add-row" hidden><button class="btn" id="remote-add" type="button">Add a device</button></div>
-        <div class="setting" id="remote-rights-row" hidden data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
+        <p class="meta" id="remote-out" hidden data-pc><span id="remote-out-left"></span> · <button class="linkbtn" id="remote-again" type="button">Make a new one</button></p>
+        <div class="rn-list" id="remote-people" data-pc></div>
+        <div class="row" id="remote-add-row" hidden data-pc><button class="btn" id="remote-add" type="button">Add a device</button></div>
+        <div class="setting" id="remote-rights-row" hidden data-pc data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
           <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
-        <div class="setting" id="remote-name-row" hidden data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>
+        <div class="setting" id="remote-name-row" hidden data-pc data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>
           <input type="text" id="remote-name" maxlength="40" autocomplete="off" aria-label="This PC's name"></div>
-        <div class="setting" id="remote-site-row" hidden data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
+        <div class="setting" id="remote-site-row" hidden data-pc data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
           <select id="remote-site" class="select" aria-label="Where links lead"></select></div>
+        <!-- Guests (sharing; core/remote.SHARING): Invite someone, the invites still out, each guest with Remove -->
+        <div id="remote-guests" hidden>
+          <div class="setting" data-find="guests, invite, friends, share, sharing, remove, someone"><span><b>Guests</b><small>Let a friend use this PC from their own browser. They make covers and speech with every voice on this PC. They can't train, install or delete anything, and you can see and hear everything they make.</small></span>
+            <button class="btn" id="remote-invite" type="button">Invite someone</button></div>
+          <p class="meta" id="remote-invite-pc" hidden>Full rights from afar are off, so inviting is done at the PC.</p>
+          <div class="phone-pairing" id="remote-inviting" hidden>
+            <p><label for="remote-guest-name">What do you call them?</label></p>
+            <div class="row"><input type="text" id="remote-guest-name" maxlength="40" autocomplete="off"></div>
+            <p><label><input type="checkbox" id="remote-guest-make" checked disabled> They can make covers and speech with every voice on this PC.</label></p>
+            <div class="row"><button class="btn" id="remote-invite-make" type="button">Make their link</button><button class="linkbtn" id="remote-invite-no" type="button">Never mind</button></div>
+          </div>
+          <div class="phone-pairing" id="remote-invited" hidden>
+            <div class="phone-qr" id="remote-invite-qr"></div>
+            <p id="remote-invite-how"></p>
+            <div class="row"><input type="text" id="remote-invite-url" readonly aria-label="Their invite link"><button class="btn" id="remote-invite-copy" type="button">Copy link</button></div>
+            <p class="meta">Whoever opens it first and logs in with Discord becomes that guest, at once. You'll see here when they come in, with Remove.</p>
+          </div>
+          <div class="rn-list" id="remote-invites"></div>
+          <div class="rn-list" id="remote-guest-list"></div>
+          <p class="meta" id="remote-guest-say" hidden>Remove ends a guest's way in and stops their work at once. What they made stays on this PC, yours to keep or delete.</p>
+        </div>
         <div class="rn-list" id="remote-notices"></div>
-        <p class="meta phone-foot"><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
+        <p class="meta" id="remote-off-say" hidden data-pc>Turning Remote off lets nobody in. Work your guests already asked for still finishes; Remove stops a person's work at once.</p>
+        <p class="meta phone-foot" data-pc><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
       </div>
       <div class="setting" data-phone data-find="away from home, away, remote, outside, mobile, android, iphone, tailscale, phone link, qr, pair, connect, link"><span><b>Your phone</b><small id="set-phone-me">This phone is connected. Phones are added and removed on the PC.</small></span></div>
     </div>
