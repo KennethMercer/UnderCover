@@ -42,6 +42,17 @@ def undertrained(v, min_steps: int = 900) -> bool:
     return bool(spe) and int(ex.get("epoch") or 0) * spe < min_steps
 
 
+def names_person(name: str, key: str) -> bool:
+    """Whether a voice's name is this person's: exactly (key: the person's name as a voice's is written, slug()), or one
+    built from it (firstname-lastname-uc, ...)."""
+    if name == key or name.startswith(key + "-") or name.endswith("-" + key):
+        return True
+    generic = {"uc", "rvc", "v1", "v2", "model", "voice", "ai", "new", "hq"}
+    toks, vt = key.split("-"), [t for t in name.split("-") if t not in generic and not t.isdigit()]
+    # all the person's words in the voice name, or a voice named by part of the name incl. the surname
+    return bool(vt) and (all(t in vt for t in toks) or (set(vt) <= set(toks) and toks[-1] in vt))
+
+
 def installed_for(person: str) -> list:
     """Installed voices for this person: exact name, or a name built from it (firstname-lastname-uc, ...).
     Voices trained in UnderCover first, then the newest."""
@@ -49,17 +60,8 @@ def installed_for(person: str) -> list:
     key = slug(person)
     if not key:
         return None
-    toks = key.split("-")
-    generic = {"uc", "rvc", "v1", "v2", "model", "voice", "ai", "new", "hq"}
-
-    def matches(name: str) -> bool:
-        if name == key or name.startswith(key + "-") or name.endswith("-" + key):
-            return True
-        vt = [t for t in name.split("-") if t not in generic and not t.isdigit()]
-        # all the person's words in the voice name, or a voice named by part of the name incl. the surname
-        return bool(vt) and (all(t in vt for t in toks) or (set(vt) <= set(toks) and toks[-1] in vt))
     from ..core import ear
-    cands = [v for v in listed_voices() if matches(v.name) and not undertrained(v)]
+    cands = [v for v in listed_voices() if names_person(v.name, key) and not undertrained(v)]
     # trained first; then the one the user's thumbs like (the ear everywhere), the exact name, the newest
     cands.sort(key=lambda v: (bool(v.extra.get("trained")), ear.liking(v.name), v.name == key, v.installed), reverse=True)
     return cands

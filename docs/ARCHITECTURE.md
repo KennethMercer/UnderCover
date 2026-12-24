@@ -439,6 +439,14 @@ that table, so every check runs again; the covers zip holds their covers only, a
 each file named by its title made safe as a file name. A short preview and two octaves are not a guest's. A check asks
 every route in the route table as a guest and fails on any a guest may have that the table doesn't answer.
 
+A guest's cover in one go is not the owner's one-shot, which may find, install or train a voice and decides that while it
+runs: `POST /api/auto` is never a guest's. Their `GET /api/auto/plan` (`guest_api._oneshot_plan`) reads the sentence (at
+most 200 characters, asked before it is read) and says which voices on the PC it names, matched by what the guest's own
+list shows and in the order of their names (`_here`), or which singer has none. Nothing goes out for it, nothing is
+remembered, and the owner's library, thumbs and earlier answers play no part. The page (`web/oneshot.js`, `osg...`) then
+searches, fetches the song and asks for a cover with `fit` on, each by the route and the bounds a guest has for it. With no
+artist named it asks which of three songs is meant.
+
 A guest's share of the connection is the connector's to keep (`core/remotelink.py`; the numbers sit with its others).
 Places: a guest has two of the relay's eight and their oldest page ends for a newer one, guests together six, and
 the owner is let in while a guest holds a place (the guest's page open longest ends, told only that the PC is full)

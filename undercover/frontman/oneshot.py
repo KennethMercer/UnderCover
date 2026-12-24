@@ -104,7 +104,7 @@ def parse_request(text: str) -> dict:
 _DUET_JOIN = re.compile(r"\s+(?:and|&|with)\s+", re.I)
 
 
-def _one_voice(p: str) -> bool:
+def _one_voice(p: str, here=None) -> bool:
     """The whole "A and B" is already one voice here: its name (or a name built from it) or its display name, without
     case and with "&" read as "and" ("Simon and Garfunkel" trained as one act). Only voices the plan can use
     (installed_for: a training cut short isn't one, so it never stops the split and gets trained again)."""
@@ -112,10 +112,10 @@ def _one_voice(p: str) -> bool:
     same = lambda x: re.sub(r"\s+", " ", re.sub(r"\s*&\s*", " and ", x or "")).strip().lower()
     key, want = slug(same(p)), same(p)
     return any(v.name == key or v.name.startswith(key + "-") or same(getattr(v, "display", "")) == want
-               for v in installed_for(p) or [])
+               for v in (here or installed_for)(p) or [])
 
 
-def split_duet(person: str, by_only: bool = False) -> dict | None:
+def split_duet(person: str, by_only: bool = False, here=None) -> dict | None:
     """"<song> as <one singer> and <another>" (also "with", "&", "a duet of ..."): two singers taking turns, in the order
     written (1.2, duets.py), never one voice trained from clips of two people (user, 2026-11-10: "Pink Pony Club as
     Plankton and Spongebob" on a new install planned one voice called "Plankton and Spongebob"). After "as" (or "sung
@@ -124,19 +124,20 @@ def split_duet(person: str, by_only: bool = False) -> dict | None:
     one act: a duet is two. by_only ("<song> by <name>", no "as": the name may be the song's artist) and "A with B"
     ("as Elvis with reverb") keep the old reading: two singers when one is a voice here, or when neither is but each is
     a full name and the second isn't "the ..." or "his ..." ("Hall and Oates", "Tom Petty and the Heartbreakers").
-    -> {person, with, voice (the second's, or None)} or None."""
+    -> {person, with, voice (the second's, or None)} or None. here: a name -> the voices that answer to it, best first
+    (installed_for; a guest's plan has its own, app/guest_api._here)."""
     from ..core.voices import slug
     p = re.sub(r"^(?:an?\s+)?duet\s+(?:of|by|between|with)?\s*", "", (person or "").strip(), flags=re.I)
     p = re.sub(r"\s+(?:as\s+)?(?:an?\s+)?duet$", "", p, flags=re.I)
     parts = [x.strip(" \"'") for x in _DUET_JOIN.split(p, maxsplit=1)]
     if len(parts) != 2 or not all(parts):
         return None
-    if _one_voice(p):
+    if _one_voice(p, here):
         return None   # the whole name is one voice
     a, b = parts
     if slug(a) == slug(b):   # the same name twice is one singer
         return None
-    va, vb = installed_for(a) or [], installed_for(b) or []
+    va, vb = (here or installed_for)(a) or [], (here or installed_for)(b) or []
     vb = [v for v in vb if v.name not in {x.name for x in va}]   # (a voice that also answers to the first isn't the second's)
     full = lambda n: len(n.split()) >= 2 and "," not in n   # (a first and last name; a list with commas is a band's)
     loose = by_only or _DUET_JOIN.search(p).group(0).strip().lower() == "with"   # ("as Elvis with reverb": not a singer)
