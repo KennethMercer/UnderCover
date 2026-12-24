@@ -812,6 +812,7 @@ def _speech_named_kept(h, mark, item_id, what):
 # asked of YouTube, never taken from the request; and the owner's Doctor has a line for each, with who and which video.
 SEARCH_KEYS = ("id", "title", "raw_title", "channel", "duration", "note", "album", "kind", "artist", "song", "year")
 SEARCH_CHARS = 200
+STYLE_CHARS = 40
 NO_SEARCH = "Type a song name (and the artist, if you know it)."
 NOT_A_VIDEO = "That isn't a YouTube video. Search for the song, or paste its YouTube link."
 ONE_AT_A_TIME = "One at a time. Wait for the first to finish."
@@ -849,6 +850,53 @@ def _video_id(body: dict):
     return vid if isinstance(vid, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else None
 
 
+# -- a cover in one go -------------------------------------------------------------------------------------------------
+# The owner's one-shot may find, install or train a voice, and decides that while it runs, so it is never a guest's
+# (POST /api/auto). A guest's page does the steps with the routes a guest has: search, fetch, a cover with its pitch fit
+# to the voice. The one thing it needs from here is what the sentence says and which voices on this PC it names.
+PLAN_TEXT_CHARS = 200
+PLAN_TEXT_LONG = f"That's too long to read as a song and a voice: keep it under {PLAN_TEXT_CHARS} characters."
+PLAN_VOICES = 5
+ONESHOT_KEYS = ("guest", "song", "artist", "style", "search", "by_only", "person", "voices", "second", "second_voices", "missing")
+
+
+def _here(name) -> list:
+    """The voices on this PC a name means, for a guest: found among those the lists show, by what the lists show of
+    them (name, display name), and in the order of their names: the owner's thumbs, trainings and marks play no part."""
+    from ..core.voices import display_name, listed_voices, slug
+    from ..doubleagent import service
+    key = slug(name) if isinstance(name, str) else ""
+    if not key:
+        return []
+    mine = [v for v in listed_voices() if service.names_person(v.name, key) or slug(display_name(v)) == key]
+    return sorted(mine, key=lambda v: (key not in (v.name, slug(display_name(v))), v.name))
+
+
+def _oneshot_plan(h, mark):
+    """GET /api/auto/plan?text= for a guest, asked as they type: the song and the voices a sentence names, and which of
+    its singers this PC has no voice of. It reads the sentence and the list of voices and nothing else: nothing goes
+    out, nothing is remembered, and neither the owner's library nor their earlier answers are looked at."""
+    from ..core.voices import display_name
+    from ..frontman import oneshot
+    text = _query(h).get("text") or ""
+    if len(text) > PLAN_TEXT_CHARS:   # (before anything reads it)
+        return h._error(PLAN_TEXT_LONG)
+    req = oneshot.parse_request(songs._plain(text))
+    who, second = req["person"], None
+    duet = oneshot.split_duet(who, req["by_only"], here=_here)
+    if duet:
+        who, second = duet["person"], duet["with"]
+    row = lambda v: {"name": v.name, "display": display_name(v)}
+    first = _here(who)
+    # (a voice that answers to the first singer isn't the second's: oneshot.split_duet)
+    other = [v for v in _here(second) if v.name not in {x.name for x in first}] if second else []
+    out = {"guest": True, "song": req["song"], "artist": req["artist"], "style": req["style"], "by_only": bool(req["by_only"]),
+           "search": f"{req['song']} {req['artist']}" if req["artist"] else req["song"], "person": who, "voices": [row(v) for v in first[:PLAN_VOICES]],
+           "second": second, "second_voices": [row(v) for v in other[:PLAN_VOICES]],
+           "missing": [n for n, found in ((who, first), (second, other)) if n and not found]}
+    return h._json(_ours(out, ONESHOT_KEYS))
+
+
 def _asked_youtube(h, what: str, mark, ask):
     """One search or one fetch at a time for a person; YouTube's refusal of this PC said in a sentence of ours."""
     from ..core.youtube import YouTubeBlocked
@@ -864,15 +912,20 @@ def _asked_youtube(h, what: str, mark, ask):
 
 
 def _search(h, mark):
-    """GET /api/songs/search?q= for a guest: the words as one plain line of a bounded length, counted, then the
-    owner's search; each result by SEARCH_KEYS (what YouTube says of a video: nothing of this PC's library)."""
+    """GET /api/songs/search?q=&style= for a guest: the words as one plain line of a bounded length, counted, then the
+    owner's search with its ranking (a style, "acoustic", ranks that version first and what has no singing last); each
+    result by SEARCH_KEYS (what YouTube says of a video: nothing of this PC's library)."""
+    from ..frontman import oneshot
     q = songs._plain(_query(h).get("q"))[:SEARCH_CHARS].strip()
     if not q:
         return h._error(NO_SEARCH)
 
+    style = oneshot._clean_style(songs._plain(_query(h).get("style"))[:STYLE_CHARS])
+    how = {"style": style, "words": oneshot.style_words(style)} if style else {}
+
     def ask():
         guest.spend(mark, {"searches": 1})
-        return h._json([_ours(r.to_json(), SEARCH_KEYS) for r in songs.search(q)])
+        return h._json([_ours(r.to_json(), SEARCH_KEYS) for r in songs.search(q, **how)])
     return _asked_youtube(h, "search", mark, ask)
 
 
@@ -972,6 +1025,7 @@ ANSWERS = [
     ("POST", r"/api/speak", _speak),
     ("POST", r"/api/speak/([0-9a-f]{10})/(rename|keep|unkeep)", _speech_named_kept),
     ("POST", r"/api/library/(covers|speech)/([0-9a-f]{10})/(rename|keep|unkeep)", _named_kept),
+    ("GET", r"/api/auto/plan", _oneshot_plan),
     ("GET", r"/api/songs/search", _search),
     ("POST", r"/api/songs/youtube", _fetch),
     ("GET", r"(/api/themes)", _themes),

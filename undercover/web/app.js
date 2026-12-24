@@ -247,6 +247,7 @@ async function pollStatus() {
     document.body.toggleAttribute("data-owner", theirs);
     if (came && typeof loadRemote === "function" && R.room === "settings") loadRemote();
     document.body.toggleAttribute("data-guest", !!s.guest);   // (what isn't open to guests hides: [data-noguest], app.css)
+    if (s.guest && typeof osgIdle === "function" && !S.osBusy && $("#os-plan").textContent === PLAN_IDLE) osgIdle();   // (their one-shot's line names a voice that's here)
     if (s.guest) guestSaid(s);   // a guest on someone's PC (UnderCover Remote, sharing): told once where they are and who sees what
     if (typeof phoneApp === "function") phoneApp(s);   // 1.2: the away app's service worker and its alerts (phonealerts.js)
     $("#ph-move").hidden = !s.move;   // 1.2.1: a phone from before, on the home Wi-Fi ("ready": Switch; "waiting": the PC's step)

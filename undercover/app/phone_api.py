@@ -96,14 +96,14 @@ ROUTES = [
     ("GET", r"/api/config", "phone", "covers page data", "yes", "make"),
     ("GET", r"/api/history", "phone", "the covers made", "yes", "make"),
     ("GET", r"/api/songs/search", "phone", "song search", "yes", "make"),
-    ("GET", r"/api/auto/plan", "phone", "the one-shot's plan", "yes", None),
+    ("GET", r"/api/auto/plan", "phone", "the one-shot's plan", "yes", "make"),   # (a guest's is another: guest_api._oneshot_plan)
     ("GET", rf"/api/songs/{_ID}(/key)?", "phone", "a song", "yes", "make"),
     ("POST", r"/api/upload", "phone", "bring a song", "yes", "make"),
     ("POST", r"/api/estimate", "phone", "how long a cover would take", "yes", "make"),
     ("POST", r"/api/covers", "phone", "make a cover", "yes", "make"),
     ("POST", r"/api/preview", "phone", "a short preview of a cover", "yes", None),   # (a guest's: later, with a place for its files)
     ("POST", r"/api/songs/youtube", "phone", "fetch a song from a link", "yes", "make"),
-    ("POST", r"/api/auto", "phone", "the one-shot: it may find, install and train voices", "yes", None),
+    ("POST", r"/api/auto", "phone", "the one-shot: it may find, install and train voices", "yes", None),   # (never a guest's: their page searches, fetches and asks for a cover)
     ("POST", rf"/api/history/{_ID}/again", "phone", "make a cover again (the ear's fix)", "yes", "make"),
     ("POST", rf"/api/history/{_ID}/octaves", "phone", "two octaves of a cover, for a quick blind pick", "yes", None),   # (as the preview)
     ("GET|POST", rf"/api/history/{_ID}/edits(/(open|undo|redo|keep|price))?", "pc", "a cover's edit list: the words editor is the PC's", "owner", None),

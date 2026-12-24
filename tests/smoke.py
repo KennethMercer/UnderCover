@@ -22396,7 +22396,7 @@ def _guest_gate():
                          "a job's live progress", "Cancel", "Retry", "the theme list", "a theme's css, fonts, preview",
                          "playing and downloading results (audio files only for a phone)", "the voices", "covers page data", "the covers made", "a song",
                          "speech page data", "the library", "bring a song", "how long a cover would take", "make a cover",
-                         "make a cover again (the ear's fix)", "prepare a song", "song search", "fetch a song from a link",
+                         "make a cover again (the ear's fix)", "prepare a song", "song search", "the one-shot's plan", "fetch a song from a link",
                          "how long a speech would take", "SpeakEasy opened: its speech engine warmed while idle", "make speech",
                          "rename / keep speech", "rename / keep", "download covers"}, sorted(built)
         # what is still to be built: this list empties, part by part, before sharing is switched on
@@ -23022,7 +23022,7 @@ def _guest_fetch():
     from undercover.core import doctor, guest, jobs, remote, storage, youtube
     from undercover.core.config import path
     from undercover.core.voices import ModelError
-    from undercover.frontman import songs
+    from undercover.frontman import oneshot, songs
     ROBIN, DANA = "ab" * 8, "cd" * 8
     base = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False}
     robin, dana = {**base, "groups": ["make"], "pid": ROBIN}, {**base, "id": "dddddddddddd", "label": "Dana", "groups": ["make"], "pid": DANA}
@@ -23087,8 +23087,8 @@ def _guest_fetch():
     if not shutil.which("ffmpeg"):   # (where there's none, GitHub's runner: what was written is what there is)
         songs._bounded = lambda src, dst, seconds: shutil.copyfile(src, dst)
 
-    def search(q):
-        searched.append(q)
+    def search(q, **how):   # (how: a style and its words, for the owner's own ranking)
+        searched.append((q, how) if how else q)
         if q == "blocked":
             raise youtube.YouTubeBlocked(youtube.BLOCKED_MSG)
         if q == "broken":
@@ -23119,6 +23119,14 @@ def _guest_fetch():
         for q in ("", "   ", "\n\x00"):   # nothing to search for: said, not counted, nothing goes out
             got = find(robin, q)
             assert (got.status, err(got)) == (400, guest_api.NO_SEARCH) and len(searched) == 2 and spent(ROBIN, "searches") == 2, (q, got.status)
+        n, had = len(searched), spent(ROBIN, "searches")   # a version of a song: the owner's own ranking for it, a word or three and no more
+        assert run(robin, "GET", "/api/songs/search?q=a+song&style=Acoustic").status == 200
+        assert searched[-1] == ("a song", {"style": "acoustic", "words": oneshot.style_words("acoustic")}), searched[-1]
+        assert run(robin, "GET", "/api/songs/search?q=a+song&style=" + "z" * 500).status == 200 and searched[-1][1]["style"] == "z" * guest_api.STYLE_CHARS
+        for none in ("", "%0A", "the"):   # nothing in it that is a style: the plain search
+            assert run(robin, "GET", "/api/songs/search?q=a+song&style=" + none).status == 200 and searched[-1] == "a song", searched[-1]
+        del searched[n:]
+        guest._SPENT[(ROBIN, "searches")] = guest._SPENT[(ROBIN, "searches")][:had]
         got = find(sam, "a song")   # (someone who may not make things here)
         assert got.status == 403 and len(searched) == 2, got.status
         for q, status, said in (("blocked", 503, guest_api.BLOCKED), ("broken", 400, guest_api.SORRY)):   # YouTube's refusal and a fault's path: ours
@@ -24110,6 +24118,231 @@ def u_whose():
     assert 'j.kind === "speech" && isRunning(j) && !isGuests(j)' in (web / "speakeasy.js").read_text(encoding="utf-8")
     got = _page_selftest(body)
     return got or "the server's part; no Chrome here: the page walk was skipped"
+
+
+@check("a guest's cover in one go, the server's part (app/guest_api._oneshot_plan, _here): their plan says the song and the voices on this PC a "
+       "sentence names, or which singer has none here; matched by what their list shows, in the order of the names, never by the owner's thumbs; a "
+       "voice waiting unheard is never named; too long a text is refused before it is read, and the worst short one is read at once; nothing goes "
+       "out, and neither the owner's library nor their answers are looked at; POST /api/auto stays closed to them")
+def u_guest_oneshot():
+    from types import SimpleNamespace
+    from urllib.parse import quote
+    from undercover.app import guest_api, server
+    from undercover.core import ear, remote, voices as core_voices
+    from undercover.doubleagent import service
+    from undercover.frontman import ambiguity, oneshot, songs
+    ROBIN = "ab" * 8
+    robin = {"id": "bbbbbbbbbbbb", "name": "Robin's phone", "sub": "99999999-2222-3333-4444-555555555555", "label": "Robin", "owner": False, "full": False,
+             "groups": ["make"], "pid": ROBIN}
+    sam = {**robin, "id": "cccccccccccc", "label": "Sam", "groups": [], "pid": "ef" * 8}
+    v = lambda name, display="", installed="2026-01-01", **extra: SimpleNamespace(name=name, display=display, installed=installed, extra=extra)
+    here = [v("zed-singer-uc", "Zed Singer", "2026-06-01", trained=True), v("ada-lark-live", "Ada Lark (live)", "2026-09-09", trained=True, improved_pending={"voice": "ada-lark-live-next"}),
+            v("ada-lark", "Ada Lark"), v("ada-lark-live-next", "Ada Lark (live)", pending_for="ada-lark-live"), v("voice-seven", "The Night Porter"),
+            v("salt-and-pepper", "Salt & Pepper")]
+    touched = []
+
+    def never(what):
+        def f(*a, **k):
+            touched.append(what)
+            raise AssertionError(f"a guest's plan used {what}")
+        return f
+    swaps = [(core_voices, "list_voices", lambda: list(here)), (remote, "SHARING", True), (remote, "touch", lambda dev_id: None), (remote, "current_marks", lambda: {ROBIN}),
+             (ear, "liking", never("the owner's thumbs"))]
+    # whatever looks something up, goes out, or reads the owner's library or answers: a call to it is a failure
+    for mod, names in ((ambiguity, ("settle", "detect", "_lookup", "choices_for", "cached_choices", "resolve", "remember", "recall", "requested")),
+                       (oneshot, ("installed_for", "known_song", "sample_song", "resolve_voice", "subject_of", "demo_for", "_prefetch_voice_sources", "plan")),
+                       (service, ("installed_for", "find_online", "online_for", "resolve_voice", "subject_of", "demo_for")),
+                       (songs, ("search", "from_link", "fetch", "list_songs", "held", "for_guest", "_ydl"))):
+        swaps += [(mod, n, never(f"{mod.__name__.rsplit('.', 1)[-1]}.{n}")) for n in names if hasattr(mod, n)]
+    assert {"installed_for", "settle", "search"} <= {n for _, n, _ in swaps}
+    was = [(mod, n, getattr(mod, n)) for mod, n, _ in swaps]
+
+    def run(who, m, p, body=b""):
+        ask = _RemoteAsk(who, m, p, json.dumps(body).encode() if isinstance(body, dict) else body, {})
+        server.RemoteHandler(ask).run()
+        return ask
+    plan = lambda text, who=robin: run(who, "GET", "/api/auto/plan?text=" + quote(text))
+    names = lambda rows: [r["name"] for r in rows]
+    try:
+        for mod, n, f in swaps:
+            setattr(mod, n, f)
+        got = plan("Hello by Adele as Zed Singer")
+        assert got.status == 200, (got.status, bytes(got.out))
+        p = got.json()
+        assert tuple(p) == guest_api.ONESHOT_KEYS and p["guest"] is True and (p["song"], p["artist"], p["search"], p["style"]) == ("Hello", "Adele", "Hello Adele", None), p
+        assert p["voices"] == [{"name": "zed-singer-uc", "display": "Zed Singer"}] and p["missing"] == [] and p["second"] is None, p
+        p = plan("a metal cover of Hello by Adele as Zed Singer").json()
+        assert (p["style"], p["search"], names(p["voices"])) == ("metal", "Hello Adele", ["zed-singer-uc"]), p
+        p = plan("Hello as Nobody Here").json()   # no voice: said, never looked for
+        assert p["voices"] == [] and p["missing"] == ["Nobody Here"] and p["artist"] is None and p["search"] == "Hello", p
+        p = plan("Hello by Adele").json()
+        assert p["by_only"] is True and p["missing"] == ["Adele"], p
+        # two voices match: the exact name, then by name (the owner's trained and newest first is theirs alone), the waiting one never
+        assert names(plan("Hello as Ada Lark").json()["voices"]) == ["ada-lark", "ada-lark-live"]
+        assert "ada-lark-live-next" not in bytes(plan("Hello as ada lark live next").out).decode()
+        assert names(plan("Hello as The Night Porter").json()["voices"]) == ["voice-seven"], "a voice isn't found by the name the list shows"
+        # a duet: both here; one missing, whichever; a name that is one voice here stays one
+        p = plan("Hello as Zed Singer and Ada Lark").json()
+        assert (p["person"], names(p["voices"]), p["second"], names(p["second_voices"]), p["missing"]) == ("Zed Singer", ["zed-singer-uc"], "Ada Lark", ["ada-lark", "ada-lark-live"], []), p
+        assert plan("Hello as Zed Singer and Nobody Here").json()["missing"] == ["Nobody Here"]
+        assert plan("Hello as Nobody Here and Zed Singer").json()["missing"] == ["Nobody Here"]
+        assert plan("Hello as Nobody Here and Someone Else").json()["missing"] == ["Nobody Here", "Someone Else"]
+        p = plan("Hello as Salt and Pepper").json()
+        assert names(p["voices"]) == ["salt-and-pepper"] and p["second"] is None, p
+        # many matches: no more than the list's bound
+        here += [v(f"zed-singer-{i:02d}") for i in range(20)]
+        assert len(plan("Hello as Zed Singer").json()["voices"]) == guest_api.PLAN_VOICES
+        # what can't be read, and what is too long to be read: a sentence, and nothing touched
+        assert plan("just some words").status == 400 and "Say the song and the voice" in plan("just some words").json()["error"]
+        real_parse, read = oneshot.parse_request, []
+        oneshot.parse_request = lambda t: read.append(t) or real_parse(t)
+        try:
+            edge = "Hello as Zed Singer".ljust(guest_api.PLAN_TEXT_CHARS + 1)
+            for text in (edge, "a by " * 4000):
+                got = plan(text)
+                assert (got.status, got.json()["error"], read) == (400, guest_api.PLAN_TEXT_LONG, []), (got.status, len(read))
+            assert plan(edge[:-1]).status == 200 and len(read) == 1
+        finally:
+            oneshot.parse_request = real_parse
+        slow = 0.0   # the worst short sentences (the reader's patterns have open ends): each read at once
+        for u in ("a ", "by ", "as ", "a by ", "cover of ", "in an ", "but a ", "(by ", "a metal cover of ", "and "):
+            for w in ("a ", "by ", "as ", "but ", "and ", " "):
+                t = ((u * 200)[:100] + w * 200)[:guest_api.PLAN_TEXT_CHARS]
+                t0 = time.perf_counter()
+                assert plan(t).status in (200, 400), t
+                slow = max(slow, time.perf_counter() - t0)
+        assert slow < 0.5, f"a guest's sentence took {slow:.2f} s to read"
+        # who may ask, and what stays closed
+        assert plan("Hello as Zed Singer", sam).status == 403
+        assert run(robin, "POST", "/api/auto", {"text": "Hello as Zed Singer"}).status == 403, "a guest reached the owner's one-shot"
+        assert touched == [], touched
+    finally:
+        for mod, n, f in was:
+            setattr(mod, n, f)
+    return f"the song, the voices here and who is missing; nothing looked up; the slowest short sentence {slow * 1000:.0f} ms; /api/auto closed"
+
+
+@check("a guest's cover in one go, the page (web/oneshot.js osg...): typing asks only their plan; a missing voice is said and Make it is off; Make it "
+       "searches, fetches and asks for a cover with its pitch fit to the voice, in that order; a song with no artist is asked about before anything is "
+       "fetched; the voice picked among several is the one used; a duet sends both; Cancel stops it at each step; a refusal is said and gives the page "
+       "back; the other videos stay a press away; everything shown goes in as text; the owner's one-shot is never asked for")
+def u_guest_oneshot_page():
+    body = r"""
+    const evil = '<img src=x onerror="document.title=1">', wasApi = api, wasWatch = watchJob;
+    const asked = []; let plan = null, found = null, refuse = {}, gate = null, follow = null, stopped = 0, shown = null;
+    const base = { guest: true, song: "Hello", artist: "Adele", style: null, search: "Hello Adele", by_only: false, person: "Zed", voices: [{ name: "zed-uc", display: "Zed" }], second: null, second_voices: [], missing: [] };
+    const vids = [1, 2, 3, 4].map(i => ({ id: "video00000" + i, title: i === 1 ? "Hello " + evil : "Hello " + i, channel: "Ch" + evil, duration: 200 + i, note: i === 2 ? "live" : "" }));
+    api = async (p, o) => {
+      const path = p.split("?")[0], mine = /^\/api\/(auto|songs\/search|songs\/youtube|covers|jobs\/job1\/cancel)/.test(path);
+      if (!mine) throw new Error("no server");
+      asked.push([p, o && o.json]);
+      if (gate && gate.at === path) await gate.wait;
+      if (refuse[path]) throw new Error(refuse[path]);
+      if (path === "/api/auto/plan") return JSON.parse(JSON.stringify({ ...base, ...plan }));
+      if (path === "/api/songs/search") return JSON.parse(JSON.stringify(found || vids));
+      if (path === "/api/songs/youtube") return { id: "00112233445566aa", title: o.json.title, duration: 200 };
+      if (path === "/api/covers") return { job: "job1" };
+      return {};
+    };
+    watchJob = (id, f) => { follow = f; return () => { stopped++; }; };
+    showResult = r => { shown = r; };
+    const paths = () => asked.map(a => a[0].split("?")[0]).filter(p => p !== "/api/auto/plan");
+    const type = async (text, p) => { plan = p; $("#os-text").value = text; $("#os-text").dispatchEvent(new Event("input")); await wait(900); };
+    const go = async () => { asked.length = 0; $("#os-go").click(); await wait(120); };
+    const idle = () => !$("#os-idle").hidden && $("#os-running").hidden && !S.job && !S.osBusy && !OS.job;
+    const err = () => $("#err").hidden ? "" : $("#err-msg").textContent;
+    document.body.dataset.client = "remote"; document.body.toggleAttribute("data-guest", true); showTab("frontman");
+    S.defaults = { key: null, octave: null, quality: "fast", format: "mp3", duet_way: "verses", duet_backing: "singers", fit: false }; S.opts = { ...S.defaults };
+    S.voices = [{ name: "zed-uc", display: "Zed" }]; noteVoices(S.voices);
+    osgIdle();
+    ok("the empty card names a voice that is here", /one of the voices on this PC/.test($("#os-plan").textContent) && $("#os-plan").textContent.includes("as Zed"));
+    ok("the owner's examples aren't a guest's", getComputedStyle($("#os-ex")).display === "none");
+    // typing
+    $("#os-text").value = ""; for (const t of ["H", "He", "Hello as Zed"]) { $("#os-text").value = t; $("#os-text").dispatchEvent(new Event("input")); await wait(30); }
+    await wait(900);
+    ok("typing waits for a pause, and asks the plan alone", asked.length === 1 && asked[0][0].startsWith("/api/auto/plan?text=Hello%20as%20Zed"));
+    ok("the plan: song and voice, no training, no time", /Hello by Adele/.test($("#os-plan").textContent) && /Zed/.test($("#os-plan").textContent) && !$("#os-plan .os-switch") && $("#os-go").textContent === "Make it" && !$("#os-go").disabled);
+    // no voice of them here
+    await type("Hello as Nobody", { person: evil, voices: [], missing: [evil] });
+    ok("a missing voice is said, Make it is off", $("#os-go").disabled && $("#osg-missing").textContent === `There's no voice of ${evil} on this PC yet. Only its owner can add one. Ask them, or name another voice.` && !$("#os-plan img"));
+    asked.length = 0; $("#os-go").click(); $("#os-go").onclick(); await wait(120);
+    ok("...and nothing is asked for it, and it stays off", paths().length === 0 && idle() && $("#os-go").disabled);
+    await type("Hello by Adele", { artist: null, by_only: true, person: "Adele", voices: [], missing: ["Adele"] });
+    ok("a name that may be the artist: how to say so", /If Adele is the song's artist, say “Hello by Adele as” and a voice\./.test($("#osg-missing").textContent));
+    await type("Hello as A and B", { voices: [], second: "Bo", second_voices: [], missing: ["Al", "Bo"] });
+    ok("two missing are both named", /no voice of Al and Bo on this PC yet.*other voices\./.test($("#osg-missing").textContent));
+    // Make it
+    await type("Hello by Adele as Zed", {});
+    ok("a voice that is here turns it on again", !$("#os-go").disabled && !$("#osg-missing"));
+    await go();
+    ok("search, fetch, cover, in that order", JSON.stringify(paths()) === '["/api/songs/search","/api/songs/youtube","/api/covers"]' && asked[0][0] === "/api/songs/search?q=Hello+Adele");
+    const c = asked[2][1];
+    ok("the best video, and the cover's body", asked[1][1].id === vids[0].id && c.song === "00112233445566aa" && c.voice === "zed-uc" && c.options.fit === true && c.options.quality === "high" && c.options.dereverb && c.options.karaoke && c.options.duet_voice === "");
+    ok("...and the by-hand part stays as it was while it runs", !S.song);
+    ok("it runs in the card, not beside it", !$("#os-running").hidden && S.job === "job1" && OS.job === "job1" && $("#progress").hidden && $("#os-h").textContent === "Hello by Adele as Zed");
+    follow({ state: "running", stage: "converting", frac: 0.5, message: "Singing " + evil, elapsed: 4 });
+    ok("its progress, as text", /Singing <img/.test($("#os-running").textContent) && $$("#os-running .pstep.done").length === 2 && !$("#os-running img") && parseInt($("#os-running .pstep[data-s=cover] .bar i").style.width) === 65);
+    asked.length = 0; $("#os-cancel").click(); await wait(50);
+    ok("Cancel asks for that job", JSON.stringify(paths()) === '["/api/jobs/job1/cancel"]');
+    follow({ state: "cancelled", stage: "converting", final: true });
+    ok("cancelled: the page is back", idle() && stopped === 1 && /^Cancelled\./.test($("#os-plan").textContent));
+    await type("Hello by Adele as Zed ", {}); await go();
+    follow({ state: "done", stage: "mixing", final: true, result: { id: "r1" }, seconds: 9 });
+    ok("done: the result, and the other two videos", idle() && shown && shown.id === "r1" && S.song && S.song.id === "00112233445566aa" && $$("#os-plan [data-osg-video]").length === 2 && !$("#os-plan img") && /Not the right one\?/.test($("#os-plan").textContent));
+    asked.length = 0; $$("#os-plan [data-osg-video]")[1].click(); await wait(120);
+    ok("another one: fetched and made, no new search", JSON.stringify(paths()) === '["/api/songs/youtube","/api/covers"]' && asked[0][1].id === vids[2].id);
+    follow({ state: "error", stage: "converting", final: true, message: "That didn't work on this PC." }); await wait(60);
+    ok("a cover that fails is said, the page is back", idle() && err() === "That didn't work on this PC.");
+    $("#err").hidden = true;
+    // a style, a pick among voices, a duet
+    await type("a metal Hello as Zed", { style: "metal", voices: [{ name: "zed-uc", display: "Zed" }, { name: "zed-live", display: "Zed " + evil }] });
+    ok("several voices: a pick, as text", $$("#os-plan select[data-osg=a] option").length === 2 && !$("#os-plan img") && /a metal version/.test($("#os-plan").textContent));
+    $("#os-plan [data-osg=a]").value = "zed-live"; $("#os-plan [data-osg=a]").dispatchEvent(new Event("change")); await go();
+    ok("the style goes with the search, the picked voice with the cover", asked[0][0] === "/api/songs/search?q=Hello+Adele&style=metal" && asked[2][1].voice === "zed-live");
+    follow({ state: "cancelled", stage: "converting", final: true });
+    await type("Hello as Zed and Bo", { second: "Bo", second_voices: [{ name: "bo-uc", display: "Bo" }] });
+    ok("a duet: both singers", /Zed.*&.*Bo, taking turns/.test($("#os-plan").textContent)); await go();
+    ok("a duet's cover names both", asked[2][1].voice === "zed-uc" && asked[2][1].options.duet_voice === "bo-uc" && asked[2][1].options.duet_way === "verses");
+    follow({ state: "cancelled", stage: "converting", final: true });
+    await type("Hello as Zed and Bo?", { second: "Bo", second_voices: [{ name: "bo-uc", display: "Bo" }, { name: "bo-live", display: "Bo (live)" }] });
+    $("#os-plan [data-osg=b]").value = "bo-live"; $("#os-plan [data-osg=b]").dispatchEvent(new Event("change")); await go();
+    ok("the second voice picked is the one sent", asked[2][1].voice === "zed-uc" && asked[2][1].options.duet_voice === "bo-live");
+    follow({ state: "cancelled", stage: "converting", final: true });
+    // no artist: asked first
+    await type("Hello as Zed  ", { artist: null, search: "Hello" }); await go();
+    ok("no artist: which song is asked, nothing fetched", JSON.stringify(paths()) === '["/api/songs/search"]' && idle() && $$("#os-plan [data-osg-video]").length === 3 && /Which “Hello”\?/.test($("#os-plan").textContent) && !$("#os-plan img"));
+    asked.length = 0; $$("#os-plan [data-osg-video]")[1].click(); await wait(120);
+    ok("...and the one pressed is made", JSON.stringify(paths()) === '["/api/songs/youtube","/api/covers"]' && asked[0][1].id === vids[1].id);
+    follow({ state: "cancelled", stage: "converting", final: true });
+    // Cancel while it searches, while it fetches, while the cover is asked for
+    for (const [at, then] of [["/api/songs/search", 1], ["/api/songs/youtube", 2]]) {
+      await type("Hello by Adele as Zed" + " ".repeat(then + 2), {});
+      let open; gate = { at, wait: new Promise(r => { open = r; }) };
+      await go(); $("#os-cancel").click(); open(); gate = null; await wait(120);
+      ok("Cancel during " + at + ": nothing after it", paths().length === then && idle() && /^Cancelled\./.test($("#os-plan").textContent) && !$("#os-go").disabled);
+    }
+    await type("Hello by Adele as Zed      ", {});
+    let open; gate = { at: "/api/covers", wait: new Promise(r => { open = r; }) };
+    await go(); $("#os-cancel").click(); open(); gate = null; await wait(120);
+    ok("Cancel while the cover is asked for: that job is cancelled", paths()[3] === "/api/jobs/job1/cancel" && paths().length === 4);
+    follow({ state: "cancelled", stage: "separating", final: true });
+    // a refusal at each step
+    for (const at of ["/api/songs/search", "/api/songs/youtube", "/api/covers"]) {
+      refuse = { [at]: "Refused " + at + evil }; $("#err").hidden = true; await go();
+      ok("a refusal at " + at + " is said, the page is back", err() === "Refused " + at + evil && !$("#err img") && idle() && !$("#os-go").disabled && /Hello by Adele/.test($("#os-plan").textContent));
+    }
+    refuse = { "/api/auto/plan": "That's too long" }; $("#err").hidden = true; plan = {}; $("#os-text").value = "Hello as Zed again"; $("#os-text").dispatchEvent(new Event("input")); await wait(900);
+    ok("a plan refused is said on the card", $("#os-plan").textContent === "That's too long");
+    refuse = {}; S.job = "other"; await type("Hello by Adele as Zed.", {}); await go();
+    ok("one cover at a time", paths().length === 0 && /Wait for the current cover/.test(err())); S.job = null;
+    ok("the owner's one-shot was never asked for", !OSG.auto && !asked.some(a => a[0] === "/api/auto"));
+    api = wasApi; watchJob = wasWatch;
+"""
+    src = (ROOT / "undercover" / "web" / "oneshot.js").read_text(encoding="utf-8")
+    mine = src[src.index("const OSG = "):src.index("// ------------------------------------------------------------ songs from YouTube")]
+    assert '"/api/auto"' not in mine and "innerHTML" in mine
+    got = _page_selftest(body)
+    return got or "the page's source; no Chrome here: the page walk was skipped"
 
 
 @check("sharing, the PC's card and a guest's notice (web/rooms.js renderRemote, afarSaid, removeGuest; web/app.js guestSaid; app/remote_api.announce; "
@@ -27113,7 +27346,7 @@ def u_remote_gate():
         ("POST", rf"/api/jobs/{_id}/cancel"), ("GET", r"/api/themes"),
         ("GET", rf"/api/themes/{_id}/(theme\.css|preview\.png|fonts/{_id})")],
         "make": [
-        ("GET", r"/files/.+"), ("GET", r"/api/voices"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"),
+        ("GET", r"/files/.+"), ("GET", r"/api/voices"), ("POST", rf"/api/jobs/{_id}/retry"), ("GET", r"/api/config"), ("GET", r"/api/history"), ("GET", r"/api/songs/search"), ("GET", r"/api/auto/plan"),
         ("GET", rf"/api/songs/{_id}(/key)?"), ("POST", r"/api/upload"), ("POST", r"/api/estimate"), ("POST", r"/api/covers"),
         ("POST", r"/api/songs/youtube"), ("POST", rf"/api/history/{_id}/again"),   # (not the short preview or two octaves: the owner's)
         ("POST", rf"/api/songs/{_id}/presep"), ("GET", r"/api/speak/(voices|readers|recent|plan|estimate)"), ("POST", r"/api/speak/estimate"),
@@ -27126,7 +27359,7 @@ def u_remote_gate():
     guest_of = phone_api.guest_rule
     # by example: never a guest's, whatever their groups. The one-shot (it may find, install and train voices), getting,
     # removing and training voices, thumbs (the owner's ear), the night queue and Pause, and everything about the PC itself
-    for m, p in (("POST", "/api/auto"), ("GET", "/api/auto/plan"), ("GET", "/api/search"), ("POST", "/api/voices/install"), ("POST", "/api/voices/upload"),
+    for m, p in (("POST", "/api/auto"), ("GET", "/api/search"), ("POST", "/api/voices/install"), ("POST", "/api/voices/upload"),
                  ("DELETE", "/api/voices/a-voice"), ("POST", "/api/speak/cadence"), ("POST", "/api/speak/newvoice"), ("GET", "/api/train/projects"),
                  ("POST", "/api/train/projects"), ("GET", "/api/library/training"), ("GET", "/api/ear"), ("POST", "/api/ear/rate"),
                  ("GET", "/api/work"), ("POST", "/api/work/pause"), ("POST", "/api/work/add"), ("POST", "/api/work/settings"), ("GET", "/api/work/candidates"),
@@ -27744,7 +27977,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
