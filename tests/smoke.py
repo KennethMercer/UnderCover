@@ -11935,7 +11935,8 @@ def u_duet_copy():
     # Keep's sheet says a cover rolls off only when one will (D8; the edit list's page check runs it in Chrome)
     sh = (ROOT / "undercover" / "web" / "shape.js").read_text(encoding="utf-8")
     assert "with its changes.${shRollsOff() ? ` Recent covers holds 15, so the oldest one there, <b>${esc(shRollsOff().title)}</b>, rolls off" in sh
-    assert 'HIST.length >= RECENT_TRAY ? HIST.at(-1) : null; return o && !o.kept && o.id !== SH.id ? o : null;' in sh
+    # (the owner's own tray: with sharing, guests' covers are in the list too, and theirs is not the owner's to fill; u_whose runs it)
+    assert 'const mine = HIST.filter(x => !isGuests(x)), o = mine.length >= RECENT_TRAY ? mine[RECENT_TRAY - 1] : null; return o && !o.kept && o.id !== SH.id ? o : null;' in sh
     assert "return loadHistory().then(() => { if (SH.confirm && SH.id === id)" in sh   # (Recent as it is when the sheet opens)
     from undercover.core import tray
     assert tray.TRAY_SIZE == 15 and "RECENT_TRAY = 15;" in js, "Keep's sheet counts Recent covers differently from the tray"
@@ -15942,7 +15943,7 @@ def u_page_rules():
     # pagepolish2 (the user, 2026-10-26): Recent shows five with Show more to the tray's 15; Train my own on every downloaded voice, its kind
     # asked when the voice doesn't say; the filters have All and are remembered per browser
     se = (web / "speakeasy.js").read_text(encoding="utf-8")
-    assert "RECENT_SHOW = 5, RECENT_TRAY = 15" in app and "S.histAll ? RECENT_TRAY : RECENT_SHOW" in app and "SE.recAll ? RECENT_TRAY : RECENT_SHOW" in se and 'recentMore("se-recent-more"' in se, "a module's Recent lost its five and Show more"
+    assert "RECENT_SHOW = 5, RECENT_TRAY = 15" in app and "S.histAll ? HIST.length : RECENT_SHOW" in app and "SE.recAll ? SE.recent.length : RECENT_SHOW" in se and 'recentMore("se-recent-more"' in se, "a module's Recent lost its five and Show more"
     assert "!c.trained ? `<button class=\"mini\" type=\"button\" data-own=" in da and 'c.singing === false ? "speaking" : ""' in da and "Speaking or singing?" in da, "Train my own lost a downloaded voice, or stopped asking speaking or singing"
     # look6 (the outside designer's second pass): the Library's tabs count the chosen kind and an empty list has no second empty beside it; every room shows on a
     # phone; Tonight's clock comes with the first job and the app's warm-up stays out of Recent; a phone's voice rows and top bar stay short
