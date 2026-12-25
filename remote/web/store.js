@@ -74,7 +74,8 @@ export function cleanPc(p) {
            pcName: typeof p.pcName === "string" ? p.pcName.replace(/\p{Cf}/gu, "").slice(0, 40) : "",   // (no direction marks or other invisible format characters)
            person: typeof p.person === "string" ? p.person.slice(0, MAX_LABEL) : "", owner: p.owner === true,
            added: Number.isFinite(p.added) ? p.added : Date.now(), seen: Number.isFinite(p.seen) ? p.seen : 0,
-           registered: p.registered === true };   // registered: this browser linked it to the Discord account (Forget unlinks it)
+           registered: p.registered === true,   // registered: this browser linked it to the Discord account
+           hash: /^[0-9a-f]{64}$/.test(p.hash || "") ? p.hash : null };   // ... and the hash of the PC's secret from that link, which Unlink shows the relay
 }
 
 export async function pcs() {

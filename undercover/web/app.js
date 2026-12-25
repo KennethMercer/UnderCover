@@ -258,6 +258,7 @@ async function pollStatus() {
     sysStatus(s);
     if (s.launcher && document.body.dataset.launcher !== s.launcher) { document.body.dataset.launcher = s.launcher; sayStartAgain(); }
     if (typeof afarSaid === "function") afarSaid(s.from_afar);   // UnderCover Remote: what was just done from afar (rooms.js)
+    if (typeof newBrowsers === "function") newBrowsers(s.new_browsers);   // ... and new browsers that ask to be added
     if (typeof renderLowProfile === "function") renderLowProfile(s.low_profile, s);
     if (typeof tourStatus === "function") tourStatus(s.tour);   // the First assignment's tour: a fresh install's first visit to FrontMan (firstrun.js)   // the top bar's Low profile (lowprofile.js; hidden until the backend has it)
     if (typeof firstReady === "function") firstReady(s);   // the first start's download in the one-shot card (oneshot.js)

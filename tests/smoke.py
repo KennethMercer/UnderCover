@@ -6001,9 +6001,9 @@ def u_layout():
     assert said == [f"{f}: text: unset" for f in signed], said
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
-    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/enrol_cross.json", "tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
+    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/ask_number.json", "tests/enrol_cross.json", "tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
                                                                   "tests/remote_e2e.py", "tests/session_frames.json", "tests/smoke.py"]
-    # (installer_e2e: the installer's release check; noise_*, session_frames, enrol_cross: Remote's test vectors; remote_e2e: Remote's shell end to end)
+    # (installer_e2e: the installer's release check; noise_*, session_frames, enrol_cross, ask_number: Remote's test vectors; remote_e2e: Remote's shell end to end)
     assert sorted(f for f in files if f.startswith("scripts/")) == ["scripts/UnderCover.bat", "scripts/check_env.py", "scripts/cover.bat",
                                                                     "scripts/make_demo_voice.py", "scripts/reader_prints.py"]
     for f in ("installer/constraints.txt", "undercover/config.default.toml"):
@@ -17705,7 +17705,7 @@ PHONE_SAMPLES = [
     ("GET", "/api/remote"), ("POST", "/api/remote"), ("POST", "/api/remote/link"), ("POST", "/api/remote/unlink"),
     ("POST", "/api/remote/rights"), ("POST", "/api/remote/device-code"), ("POST", "/api/remote/remove-device"),
     ("POST", "/api/remote/remove-person"), ("POST", "/api/remote/may-add"), ("POST", "/api/remote/site"), ("POST", "/api/remote/name"),
-    ("POST", "/api/remote/invite"), ("POST", "/api/remote/cancel-invite"),
+    ("POST", "/api/remote/invite"), ("POST", "/api/remote/cancel-invite"), ("POST", "/api/remote/ask"), ("POST", "/api/remote/ask-no"), ("POST", "/api/remote/ask-allow"),
     ("GET", "/api/trash"), ("POST", "/api/trash/restore"), ("POST", "/api/trash/empty"),
     ("GET", "/api/update"), ("POST", "/api/update/check"), ("POST", "/api/update/settings"), ("POST", "/api/update/install"),
     ("POST", "/api/update/cancel"),
@@ -21278,7 +21278,7 @@ class _FakeBrowser:
         if m1_change:
             return None
         assert hs.read_message(self.relay.msg(self.n)) == b"", "the PC's handshake message carried something"
-        self.t = noise.Transport(*hs.split())
+        self.t, self.hash = noise.Transport(*hs.split()), hs.handshake_hash
         hello = self.frame()
         if ready and hello[0] == 0x01 and b'"enrol"' not in hello[2]:
             self.send(0x04, 0)
@@ -21338,6 +21338,220 @@ class _FakeBrowser:
         from undercover.core import remotelink as L
         self.send(L.ENROL, 0, json.dumps({"code": code, "proof": proof, "name": name}).encode())
         return self.frame()
+
+
+@check("Remote, a new browser asks to be added (core/remote.py, core/remotelink.py; tests/ask_number.json): signed in as the owner and with no code, it gets this "
+       "PC's random part only after sending its own, both ends work out one six-digit number, and its key is in only once the owner types that number at the PC or "
+       "on a device with full rights; a relay in the middle makes the numbers differ; anyone else's account, a proof for another key or an old one, a second ask in "
+       "a session and a malformed one get nothing; two wait at once, six an hour, three wrong numbers, ten minutes; It isn't me closes asking until it is allowed "
+       "again, through a restart; Remote off and Unlink drop what waits; two messages from the PC in all; the number is said nowhere; the relay is told the PC's key")
+def u_remote_ask():
+    from undercover.app import guest_api, phone_api, remote_api
+    from undercover.core import noise, relaywire, remote
+    from undercover.core import remotelink as L
+    OWNER, GUEST = "11111111-2222-3333-4444-555555555555", "66666666-2222-3333-4444-555555555555"
+    for r in json.loads((ROOT / "tests" / "ask_number.json").read_text(encoding="utf-8"))["rows"]:
+        h, t, m = (bytes.fromhex(r[k]) for k in ("handshake", "browser", "pc"))
+        assert remote.b64u(remote.ask_commit(m)) == r["commit"] and remote.ask_number(h, t, m) == r["number"], r["name"]
+    for p in ("ask", "ask-no", "ask-allow"):
+        assert phone_api.remote_policy("POST", "/api/remote/" + p)[:2] == ("owner", "pc"), p
+        assert not any(m == "POST" and re.fullmatch(rx, "/api/remote/" + p) for m, rx, _ in guest_api.ANSWERS), p
+    kid, x, sign = _remote_signer()
+    relay, heard, numbers = _FakeRelay(), [], []
+
+    def refused(status, words, fn, *a):
+        try:
+            fn(*a)
+        except remote.RemoteError as e:
+            assert e.status == status and words in str(e), (e.status, str(e))
+            assert not any(n in str(e) for n in numbers), "a refusal says the number"
+            return
+        raise AssertionError(f"taken: {words}")
+
+    with isolated_data():
+        remote.forget_cache()
+        link = L.Link(lambda req: None, lambda kind, info: heard.append((kind, info)), "9.9.9")
+        n = [10]
+
+        def browser(key=None, public=None):
+            n[0] += 1
+            b = _FakeBrowser(relay, n[0], parts["pcid"], public or parts["public"], key=key)
+            b.hello = json.loads(b.open(own=True)[2])
+            return b
+
+        def ask(b, sub=OWNER, name="Chrome on Windows", part=None, proof=None):
+            """-> (the number this browser would show, what the PC answered), or (None, the refusal)."""
+            part = part or os.urandom(32)
+            b.send(L.ASK, 0, json.dumps({"proof": proof or _remote_proof(sign, parts["pcid"], b.public, sub), "name": name, "r": remote.b64u(part)}).encode())
+            kind, sid, payload = b.frame()
+            got = json.loads(payload)
+            relay.saw("drop", b.n)   # (over, whatever the answer)
+            if kind == L.ERROR:
+                return None, got["error"]
+            assert (kind, sid) == (L.ASKED, 0) and set(got) == {"r", "left"} and 0 < got["left"] <= 600, got
+            theirs = remote.unb64u(got["r"])
+            assert remote.b64u(remote.ask_commit(theirs)) == b.hello["ask"], "the PC's part isn't the one it committed to"
+            numbers.append(remote.ask_number(b.hash, part, theirs))
+            return numbers[-1], got
+
+        def again():   # (the hour's count, so one part of this check doesn't use up another's)
+            remote._ASKED.clear()
+            remote._ASKS.clear()
+
+        try:
+            parts = _link_parts(remote.link_code(relay.profile(kid, x))["url"])
+            relay.registered[parts["pcid"]] = parts["secret_hash"]
+            remote.set_enabled(True)
+            link.start()
+            relay.wait(lambda: relay.pc is not None, 20, "the PC's connection")
+            b = browser()
+            assert b.hello == {"v": 1, "enrol": True} and not any(x.get("t") == "key" for x in relay.notes), "a PC nobody owns takes asks, or says its key"
+            assert b.enrol(parts["code"], _remote_proof(sign, parts["pcid"], b.public, OWNER))[0] == L.HELLO
+            relay.wait(lambda: {"t": "key", "k": remote.b64u(parts["public"])} in relay.notes, 10, "the PC's key for the owner's other browsers")
+            first = remote.lookup(b.public)["id"]
+
+            # an ask, its number typed at the PC
+            new = browser()
+            assert set(new.hello) == {"v", "enrol", "ask"}, new.hello   # (nothing about the PC)
+            shown, _ = ask(new, name="Chrome\u202e on\u0000 Windows")
+            waits = remote.asks()
+            assert [set(a) for a in waits] == [{"id", "name", "at", "until"}] and waits[0]["name"] == "Chrome on Windows", waits
+            assert shown not in json.dumps([remote.public(), waits, heard, remote_api.asking(None)], default=str), "the number is said on the PC"
+            assert sum(1 for s, _ in relay.batches if s == new.n) == 2, "more than two messages about a page that isn't let in"
+            assert not any(x.get("t") == "auth" and x.get("s") == new.n for x in relay.notes) and remote.lookup(new.public) is None
+            assert heard[-1][0] == "asked" and set(heard[-1][1]) == {"id", "name", "account", "until"}
+            wrong = f"{(int(shown) + 1) % 1000000:06d}"
+            for odd in ("", "12345", "1234567", shown + "x", None, 5, ["1"], "\u0661" * 6):
+                refused(400, "six digits", remote.answer_ask, waits[0]["id"], odd, "pc")
+            refused(404, "isn't waiting", remote.answer_ask, "0" * 16, shown, "pc")
+            refused(403, "isn't the number", remote.answer_ask, waits[0]["id"], wrong, "pc")
+            got = remote.answer_ask(waits[0]["id"], f"{shown[:3]} {shown[3:]}", "pc")
+            assert got["owner"] and got["full"] and got["id"] == remote.device_id(new.public) and not remote.asks()
+            d = next(d for d in remote.public()["people"][0]["devices"] if d["id"] == got["id"])
+            assert d["added_by"] == "pc" and d["name"] == "Chrome on Windows"
+            refused(404, "isn't waiting", remote.answer_ask, waits[0]["id"], shown, "pc")   # (once)
+            back = browser(key=new.key)
+            assert back.hello.get("owner") is True and back.hello["device"] == "Chrome on Windows" and relay.saw("auth", back.n)
+
+            # from a device that is in, with full rights; what it added is known by it
+            again()
+            b3 = browser()
+            shown, _ = ask(b3)
+            remote.set_full_rights(False, True)
+            refused(403, "full rights", remote.answer_ask, remote.asks()[0]["id"], shown, first)
+            refused(403, "full rights", remote.refuse_asks, first)
+            assert remote_api.asking({"full": False}) is None and len(remote_api.asking({"full": True})) == 1
+            remote.set_full_rights(True, True)
+            refused(403, "full rights", remote.answer_ask, remote.asks()[0]["id"], shown, "0" * 12)   # (no such device)
+            third = remote.answer_ask(remote.asks()[0]["id"], shown, first)["id"]
+            assert third in remote.remove_device(first, cascade=True) and remote.lookup(b3.public) is None, "what it added didn't go with it"
+
+            # a relay in the middle: its own key to the browser, itself as a browser to the PC, with the operator's own
+            # assertion. The number the person reads is not the number the PC waits for
+            again()
+            m_key, victim = noise.private_key(), noise.private_key()
+            pro = noise.prologue(parts["pcid"])
+            left, right = noise.Handshake(True, victim, pro, rs=noise.public_bytes(m_key)), noise.Handshake(False, m_key, pro)
+            right.read_message(left.write_message(b""))
+            left.read_message(right.write_message(b""))
+            m, r_m, r_v = browser(), os.urandom(32), os.urandom(32)   # (r_m: committed to towards the victim before it knows r_v)
+            at_pc, _ = ask(m, name="Chrome on Windows", part=r_v)     # (the best it can do: pass the victim's own part on)
+            read = remote.ask_number(left.handshake_hash, r_v, r_m)
+            assert left.handshake_hash == right.handshake_hash != m.hash and read != at_pc, "a relay in the middle went unseen"
+            for i in range(3):
+                refused(403, "isn't the number", remote.answer_ask, remote.asks()[0]["id"], read, "pc")
+            assert not remote.asks() and remote.lookup(m.public) is None, "three wrong numbers, and it still waits"
+
+            # who gets nothing, and learns nothing
+            again()
+            remote._load()["people"].append({"sub": GUEST, "label": "Robin", "owner": False, "groups": ["make"], "may_add": True, "invited_by": "pc", "added": 0,
+                                             "devices": [], "pid": "ab" * 8, "account": None})
+            remote._save()
+            for sub in (GUEST, "99999999-2222-3333-4444-555555555555"):
+                assert ask(browser(), sub=sub) == (None, "That proof of who you are wasn't accepted."), sub
+            other, old = noise.public_bytes(noise.private_key()), int(time.time()) - 900
+            assert ask(browser(), proof=_remote_proof(sign, parts["pcid"], other, OWNER))[0] is None, "a proof made for another key"
+            c = browser()
+            assert ask(c, proof=_remote_proof(sign, parts["pcid"], c.public, OWNER, claims={"iat": old, "exp": old + 300}))[0] is None, "an old proof"
+            assert not remote.asks() and heard[-1][0] == "ask-refused" and not remote._ASKED, "a refused ask counts, or waits"
+            good = lambda b: _remote_proof(sign, parts["pcid"], b.public, OWNER)
+            for odd in (lambda b: b"{", lambda b: b"[]", lambda b: json.dumps({"proof": good(b), "name": "x"}).encode(),
+                        lambda b: json.dumps({"proof": good(b), "name": "x", "r": remote.b64u(bytes(31))}).encode(),
+                        lambda b: json.dumps({"proof": good(b), "name": "x", "r": 5}).encode(),
+                        lambda b: json.dumps({"proof": good(b), "name": "x" * L.MAX_ASK, "r": remote.b64u(bytes(32))}).encode()):
+                b = browser()
+                b.send(L.ASK, 0, odd(b))
+                relay.saw("drop", b.n)
+                assert not relay.sessions.get(b.n), "a malformed ask was answered"
+            assert not remote.asks()
+            b = browser()
+            b.send(L.REQ, 1, b'{"m":"GET","p":"/api/status","n":0}')   # (nothing but ENROL or ASK)
+            relay.saw("drop", b.n)
+
+            # how many, and for how long
+            again()
+            two = [browser(), browser()]
+            n1, n2 = ask(two[0], name="one")[0], ask(two[1], name="two")[0]
+            assert "Two browsers are waiting" in ask(browser())[1]
+            newer = ask(browser(key=two[0].key), name="one again")[0]   # (asked again: the same place, and the old number is nobody's)
+            assert [a["name"] for a in remote.asks()] == ["two", "one again"], remote.asks()
+            if newer != n1:
+                refused(403, "isn't the number", remote.answer_ask, remote.asks()[1]["id"], n1, "pc")
+            remote._ASKS[remote.asks()[0]["id"]]["until"] = time.time() - 1
+            assert [a["name"] for a in remote.asks()] == ["one again"], "an ask that ran out still waits"
+            for i in range(3):
+                assert ask(browser(key=two[0].key))[0]
+            assert "last hour" in ask(browser(key=two[0].key))[1], "a seventh ask in an hour"
+            again()
+            for i in range(remote.MAX_DEVICES - len(remote.public()["people"][0]["devices"])):
+                b = browser()
+                shown, _ = ask(b)
+                remote.answer_ask(remote.asks()[0]["id"], shown, "pc")
+            assert f"{remote.MAX_DEVICES} devices already" in ask(browser())[1]
+            dev = remote.public()["people"][0]["devices"]
+            remote.remove_device(dev[-1]["id"])
+            remote.remove_device(dev[-2]["id"])
+
+            # It isn't me
+            again()
+            ask(browser())
+            assert remote.refuse_asks("pc") == 1 and not remote.asks() and not remote.asks_open()
+            b = browser()
+            assert b.hello == {"v": 1, "enrol": True}, "a PC that takes no asks still offers it"
+            b.send(L.ASK, 0, json.dumps({"proof": good(b), "name": "x", "r": remote.b64u(bytes(32))}).encode())
+            relay.saw("drop", b.n)
+            assert not relay.sessions.get(b.n) and not remote.asks()
+            remote.forget_cache()   # (UnderCover starts again)
+            assert remote.public()["asks_closed"] is True and not remote.asks_open()
+            remote.allow_asks(remote.public()["people"][0]["devices"][0]["id"])
+            assert remote.asks_open() and ask(browser())[0]
+
+            # the largest ask there can be fits what the relay carries before a page is let in (4096 bytes, its handshake's included)
+            b = browser()
+            big = json.dumps({"proof": "p" * remote.MAX_JWS, "name": "\u00e9" * 40, "r": remote.b64u(bytes(32))}).encode()
+            sent = len(relaywire.pack([b.m1])) + len(relaywire.pack([b.t.seal(L.frame(L.ASK, 0, big))]))
+            assert len(big) <= L.MAX_ASK and sent <= 4096, (len(big), sent)
+
+            # a connection of its own says the key again; off, and Unlink, drop what waits
+            relay.notes.clear()
+            relay.hang_up()
+            link.poke()
+            relay.wait(lambda: any(x.get("t") == "key" for x in relay.notes), 20, "the key, on the PC's next connection")
+            assert remote.asks()
+            remote.set_enabled(False)
+            remote.set_enabled(True)
+            assert not remote.asks(), "Remote was switched off, and the ask still waits"
+            kept = remote.state_file().read_text(encoding="utf-8")
+            assert not any(f'"{k}"' in kept for k in numbers), "a number was written to remote.json"
+            remote._ASKS["x"] = {"id": "x", "pcid": parts["pcid"], "sub": OWNER, "until": time.time() + 60}
+            remote.unlink()
+            assert not remote._ASKS and not remote.asks_open()
+        finally:
+            remote.set_enabled(False)
+            link.stop()
+            relay.close()
+            remote.forget_cache()
+    return f"asked, typed at the PC and on a device with full rights; {len(numbers)} numbers, none said on the PC; a relay in the middle seen"
 
 
 @check("Remote on the PC, guests and invites (core/remote.py, app/remote_api.py): nothing is invited while sharing is off; an invite is the owner's, "
@@ -26266,7 +26480,7 @@ def u_remote_link():
     # the frames in the clear, as the shell builds them (tests/session_frames.json): the same bytes here, every type one
     # this end knows, and each WATCH in it one this end takes
     vec = json.loads((ROOT / "tests" / "session_frames.json").read_text(encoding="utf-8"))
-    known = {L.HELLO, L.ENROL, L.ERROR, L.READY, L.REQ, L.BODY, L.END, L.RES, L.CANCEL, L.CREDIT, L.WATCH, L.STATE}
+    known = {L.HELLO, L.ENROL, L.ERROR, L.READY, L.ASK, L.ASKED, L.REQ, L.BODY, L.END, L.RES, L.CANCEL, L.CREDIT, L.WATCH, L.STATE}
     assert set(vec["types"]) <= known and {f["type"] for f in vec["frames"]} <= set(vec["types"]), vec["types"]
 
     class _NoLink:
@@ -26700,7 +26914,7 @@ def u_remote_link():
             relay.saw("drop", 1)
             relay.saw("drop", 80)
             b9 = _FakeBrowser(relay, 100, parts["pcid"], parts["public"], key=b1.key)
-            assert json.loads(b9.open()[2]) == {"v": 1, "enrol": True}, "a removed device was let back in"
+            assert set(json.loads(b9.open()[2])) == {"v", "enrol", "ask"}, "a removed device was let back in"
             # the connection drops: back with its pass, no secret shown
             posts = len(relay.posts)
             relay.hang_up()
@@ -28036,6 +28250,25 @@ def a_remote():
         assert status == 200 and json.loads(body)["items"] == [], (status, body)
         status, _, body = b.answer(b.request("POST", "/api/trash/empty", b"{}"))
         assert status == 403 and api("/api/trash") == {"items": [], "size": 0}
+        # another browser of the owner's asks to be added: the PC's page and the owner's session hear of it, and its number,
+        # typed on that device, adds it
+        assert api("/api/status")["new_browsers"] == []
+        new, part = _FakeBrowser(relay, 3, parts["pcid"], parts["public"]), os.urandom(32)
+        commit = json.loads(new.open(own=True)[2])["ask"]
+        new.send(L.ASK, 0, json.dumps({"proof": _remote_proof(sign, parts["pcid"], new.public, SUB, "The Owner"), "name": "Chrome on Windows", "r": remote.b64u(part)}).encode())
+        kind, _, payload = new.frame()
+        theirs = remote.unb64u(json.loads(payload)["r"])
+        assert kind == L.ASKED and remote.b64u(remote.ask_commit(theirs)) == commit
+        number = remote.ask_number(new.hash, part, theirs)
+        for waits in (api("/api/status")["new_browsers"], json.loads(b.get("/api/status")[2])["new_browsers"], api("/api/remote")["asks"]):
+            assert len(waits) == 1 and set(waits[0]) == {"id", "name", "at", "until"} and waits[0]["name"] == "Chrome on Windows", waits
+        ask_id = waits[0]["id"]
+        status, _, body = b.post("/api/remote/ask", {"id": ask_id, "number": f"{(int(number) + 1) % 1000000:06d}"})
+        assert status == 403 and "isn't the number" in json.loads(body)["error"], (status, body)
+        status, _, body = b.post("/api/remote/ask", {"id": ask_id, "number": number[:3] + " " + number[3:]})
+        assert status == 200 and json.loads(body)["asks"] == [] and [d["name"] for d in json.loads(body)["people"][0]["devices"]] == ["Test phone", "Chrome on Windows"], (status, body)
+        assert "its number was typed on Test phone" in api("/api/status")["from_afar"]["last"]["what"]
+        assert api("/api/remote/ask-no", {})["asks_closed"] is True and api("/api/remote/ask-allow", {})["asks_closed"] is False
         # said on the PC
         st = api("/api/remote")
         assert st["linked"] and st["people"][0]["label"] == "The Owner" and st["link"]["state"] == "connected" and len(st["link"]["sessions"]) == 1, st
@@ -28045,7 +28278,7 @@ def a_remote():
         gone = api("/api/remote/remove-device", {"id": me})
         assert gone["removed"] == [me] and relay.saw("drop", 1) and not api("/api/remote")["link"]["sessions"]
         b2 = _FakeBrowser(relay, 2, parts["pcid"], parts["public"], key=b.key)
-        assert json.loads(b2.open()[2]) == {"v": 1, "enrol": True}, "a removed device was let back in"
+        assert set(json.loads(b2.open()[2])) == {"v", "enrol", "ask"}, "a removed device was let back in"
         # Unlink: the relay is told (with the secret, in a POST body), the connection goes, the next Link is a new PC
         api("/api/remote/unlink", {})
         relay.wait(lambda: any(p == "/relay/unregister" for p, _ in relay.posts) and relay.pc is None, 30, "the unlink reaching the relay")
@@ -28198,7 +28431,41 @@ def u_remote_card():
     ok("... and it is said after, with how many more", /asked for Restart\. And 1 more/.test($("#err-msg").textContent));
     afarSaid(did(5, "came back", 9));
     ok("a restarted UnderCover's count starts over", /came back\. And 4 more/.test($("#err-msg").textContent));
+    // a new browser asks to be added: said in any room, its name for itself as text, the number typed and never shown
+    const waiting = { id: "a1", name: evil, at: now, until: now + 600 }, second = { ...waiting, id: "a2", name: "Safari" }, sent = [];
+    $("#err").hidden = true;
+    newBrowsers(null);
+    ok("nobody asks: no card", gone($("#newbrowser")));
+    newBrowsers([waiting]);
+    const field = () => $('#newbrowser-list [data-ask-number="a1"]'), add = () => $('#newbrowser-list [data-ask="a1"]');
+    ok("an ask is said in any room, as text", !gone($("#newbrowser")) && !$("#newbrowser img") && $("#newbrowser-list").textContent.includes("It calls itself <img src=x") && gone($("#newbrowser-two")) && field().value === "");
+    field().value = "123"; newBrowsers([waiting, second]);
+    ok("two asks say so, and what was typed stays", !gone($("#newbrowser-two")) && field().value === "123" && $$("#newbrowser-list input").length === 2);
+    newBrowsers([waiting]);
+    field().value = "000 000";
+    api = async (p, o) => { sent.push([p, o && o.json]); if (p === "/api/remote/ask") throw new Error("That isn't the number."); return { ...base, linked: true, asks: [waiting] }; };
+    add().click(); await wait(50);
+    ok("a wrong number is said in the card, which stays", JSON.stringify(sent.find(x => x[0] === "/api/remote/ask")) === '["/api/remote/ask",{"id":"a1","number":"000 000"}]' && !gone($("#newbrowser-wrong")) && $("#newbrowser-wrong").textContent === "That isn't the number." && !gone($("#newbrowser")) && !add().disabled);
+    api = async p => { if (p === "/api/remote/ask") throw new Error("Not that either."); return { ...base, linked: true, asks: [] }; };
+    add().click(); await wait(50);
+    ok("the last try: the card goes, and why is said", gone($("#newbrowser")) && !gone($("#err")) && $("#err-msg").textContent === "Not that either.");
+    $("#err").hidden = true; newBrowsers([waiting]);
+    api = async () => ({ ...base, linked: true, asks: [] });
+    field().value = "1"; add().click(); await wait(50);
+    ok("the right one: the card goes, and what to press next", gone($("#newbrowser")) && /is added\. Press Open it/.test($("#err-msg").textContent) && !$("#err img"));
+    $("#err").hidden = true; newBrowsers([waiting]); sent.length = 0;
+    api = async p => { sent.push(p); return { ...base, linked: true, asks: [], asks_closed: true }; };
+    $("#newbrowser-no").click(); await wait(20);
+    ok("It isn't me asks first", !sent.includes("/api/remote/ask-no"));
+    await wait(CONFIRM_MS + 60);
+    $("#newbrowser-no").click(); await wait(50);
+    ok("It isn't me: dropped, and what to do about Discord", sent.includes("/api/remote/ask-no") && gone($("#newbrowser")) && /change its password/.test($("#err-msg").textContent));
+    api = wasApi;
     afarSaid(null); afarSaid({}); $("#err").hidden = true; showRoom("settings");
+    show({ ...linked, asks_closed: true });
+    ok("closed: Settings says so, with Let them ask again", !gone($("#remote-closed-row")) && !gone($("#remote-allow")));
+    show(linked);
+    ok("... and nothing of it while open", gone($("#remote-closed-row")));
     show({ ...linked, unreadable: true });
     ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
     show(linked);
@@ -28398,7 +28665,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_spellings, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_guest_owner, u_guest_counts, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_remote_ask, u_share_marks, u_share_trays, u_guest_reach, u_guest_spellings, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_guest_owner, u_guest_counts, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:

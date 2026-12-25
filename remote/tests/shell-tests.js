@@ -47,9 +47,10 @@ async function pcKit({ enrol = false, hello = { v: 1, app: "1.2.1", pc: "DESK-7"
         ok((await hs.readMessage(m)).length === 0, "an empty first payload");
         pc.deviceKey = hs.remoteStatic;
         const m2 = await hs.writeMessage();
+        pc.hash = hs.handshakeHash;
         pc.transport = new noise.Transport(...await hs.split());
         pc.deliver([m2]);
-        await pc.send(S.HELLO, 0, j(pc.enrol ? { v: 1, enrol: true } : pc.hello));
+        await pc.send(S.HELLO, 0, j(pc.enrol ? { v: 1, enrol: true, ...pc.enrol } : pc.hello));
         continue;
       }
       const p = await pc.transport.open(m);
@@ -257,6 +258,102 @@ async function sessionEnrolAndEndings() {
 
 // Pushed status: WATCH only to a PC that offers it, STATE read strictly and handed on, a bad one handed on as null
 // (the session goes on; the shell stops trusting pushes)
+// a new browser asks to be added: the PC's part is read only against its commitment, the number is the PC's own, one ask a
+// session, and nothing is asked again by itself (CounterIntelligence, report 95: R1, R5)
+async function sessionAsk(load) {
+  const unhex = s => Uint8Array.from(s.match(/../g) || [], x => parseInt(x, 16));
+  const v = await load("ask_number.json");
+  for (const r of v.rows) eq([await S.askCommit(unhex(r.pc)), await S.askNumber(unhex(r.handshake), unhex(r.browser), unhex(r.pc))], [r.commit, r.number], r.name);
+  const part = crypto.getRandomValues(new Uint8Array(32)), b64 = b => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64 = t => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/") + "="), c => c.charCodeAt(0));
+  const asking = async (hello = { ask: null }) => {
+    const { pc, open } = await pcKit({ enrol: { ask: hello.ask || await S.askCommit(part) } });
+    const s = open();
+    eq(await s.hello, { enrol: true, ask: true }, "an ask is on offer");
+    const answer = s.ask({ proof: "eyJ.x.y", name: "Sam's phone" });
+    await until(() => pc.of(S.ASK).length === 1, "the ASK");
+    return { pc, s, answer, sent: JSON.parse(dec.decode(pc.of(S.ASK)[0].body)) };
+  };
+  {
+    const { pc, s, answer, sent } = await asking();
+    eq(Object.keys(sent), ["proof", "name", "r"], "what an ASK carries");
+    let twice = false;
+    try { await s.ask({ proof: "x", name: "y" }); } catch { twice = true; }
+    ok(twice, "one ask a session");
+    pc.send(S.ASKED, 0, j({ r: b64(part), left: 600 }));
+    const real = pc.ws.onmessage;   // the answer and the relay's close arrive together: the answer is read first
+    pc.ws.onmessage = ev => { real(ev); pc.ws.onclose({ code: 4002, reason: "" }); };
+    eq(await answer, { number: await S.askNumber(pc.hash, unb64(sent.r), part), left: 600 }, "both ends' number");
+    ok(s.state === "closed", "and the session is over");
+  }
+  {   // not the part the PC committed to
+    const { pc, s, answer } = await asking();
+    await pc.send(S.ASKED, 0, j({ r: b64(crypto.getRandomValues(new Uint8Array(32))), left: 600 }));
+    let e = null;
+    try { await answer; } catch (err) { e = err; }
+    ok(e && e.kind === "changed" && s.state === "closed", "another part than the one committed to gives no number");
+  }
+  for (const bad of [{ r: b64(part) }, { r: b64(part), left: 0 }, { r: b64(part), left: 9999 }, { r: "x", left: 600 }, { left: 600 }]) {
+    const { pc, answer } = await asking();
+    await pc.send(S.ASKED, 0, j(bad));
+    let e = null;
+    try { await answer; } catch (err) { e = err; }
+    ok(e, "an answer that can't be read: " + JSON.stringify(bad).slice(0, 40));
+  }
+  {   // dropped after the ASK: it ends there, and nothing more is sent
+    const { pc, s, answer } = await asking();
+    pc.ws.onclose({ code: 4003, reason: "" });
+    let e = null;
+    try { await answer; } catch (err) { e = err; }
+    eq(e && e.kind, "dropped", "a dropped ask says so");
+    await tick(60);
+    eq([pc.sockets.length, pc.of(S.ASK).length, s.state], [1, 1, "closed"], "no second ask by itself");
+  }
+  {   // the PC says no
+    const { pc, answer } = await asking();
+    await pc.send(S.ERROR, 0, j({ error: "Two browsers are waiting." }));
+    let e = null;
+    try { await answer; } catch (err) { e = err; }
+    ok(e && e.kind === "refused" && e.message.includes("Two browsers"), "the PC's no");
+  }
+  for (const odd of [undefined, "x", 7]) {   // no commitment: nothing to ask
+    const { open } = await pcKit({ enrol: { ask: odd } });
+    const s = open();
+    eq(await s.hello, { enrol: true }, "no ask on offer");
+    let e = null;
+    try { await s.ask({ proof: "x", name: "y" }); } catch (err) { e = err; }
+    ok(e, "and none is sent");
+    s.close();
+  }
+  return `${v.rows.length} shared numbers; the commitment, one ask, no second by itself`;
+}
+
+// the account's own PCs, as the relay lists them: read strictly, the key only a hint; Unlink shows the secret's hash
+async function ownPcs() {
+  const was = globalThis.fetch, sent = [];
+  let answer = null;
+  globalThis.fetch = async (url, init) => { sent.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } }); };
+  try {
+    const id = c => c.repeat(32), key = "B".repeat(42) + "A";
+    answer = { pcs: [{ pcid: id("a"), on: true, seen: 86400000, key }, { pcid: id("b"), on: 1, seen: "x", key: "short" }, { pcid: id("a"), on: true, key }, { pcid: "nope" }, null,
+                     { pcid: id("c"), on: false, seen: 0, key: "A".repeat(43) }] };
+    const got = await door.pcs("a-token");
+    eq(got.map(p => [p.pcid[0], p.on, p.seen, p.key && p.key.length]), [["a", true, 86400000, 32], ["b", false, 0, null], ["c", false, 0, null]], "read strictly, once each");
+    eq([sent[0].url.endsWith("/relay/pcs"), sent[0].body], [true, { token: "a-token" }], "what is asked");
+    answer = { pcs: "x" };
+    let e = null;
+    try { await door.pcs("a-token"); } catch (err) { e = err; }
+    ok(e, "not a list");
+    answer = { ok: true };
+    await door.unregister("a-token", id("a"), id("f") + id("f"));
+    eq(sent.at(-1).body, { token: "a-token", pcid: id("a"), secret_hash: id("f") + id("f") }, "Unlink shows the hash the link carried");
+  } finally { globalThis.fetch = was; }
+  const base = { pcid: "a".repeat(32), key: new Uint8Array(32), registered: true };
+  eq([cleanPc({ ...base, hash: "f".repeat(64) }).hash, cleanPc({ ...base, hash: "F".repeat(64) }).hash, cleanPc(base).hash], ["f".repeat(64), null, null], "the hash is kept with the PC, or not at all");
+  return "the list, and Unlink";
+}
+
 async function sessionWatch() {
   const base = { v: 1, app: "1.2.2", pc: "DESK-7", person: "Sam", device: "Phone", owner: true, full: true, groups: [] };
   for (const [w, want] of [[undefined, 0], [0, 0], [60, 60], [3600, 3600], [3601, 0], ["60", 0], [1.5, 0], [-1, 0]]) {
@@ -312,7 +409,7 @@ async function sessionFrames(load) {
   const hex = b => [...b].map(x => x.toString(16).padStart(2, "0")).join("");
   const unhex = s => Uint8Array.from(s.match(/../g) || [], x => parseInt(x, 16));
   for (const f of v.frames) eq(hex(S.frame(f.type, f.stream, unhex(f.payload))), f.frame, f.name);
-  eq([S.HELLO, S.ENROL, S.ERROR, S.READY, S.REQ, S.BODY, S.END, S.RES, S.CANCEL, S.CREDIT, S.WATCH, S.STATE], v.types, "the type numbers");
+  eq([S.HELLO, S.ENROL, S.ERROR, S.READY, S.ASK, S.ASKED, S.REQ, S.BODY, S.END, S.RES, S.CANCEL, S.CREDIT, S.WATCH, S.STATE], v.types, "the type numbers");
   return `${v.frames.length} frames`;
 }
 
@@ -375,4 +472,6 @@ export const SHELL_CHECKS = [
   ["the session: windows both ways", sessionWindows],
   ["the session: enrolment, refusals and endings", sessionEnrolAndEndings],
   ["the session: pushed status (WATCH, STATE)", sessionWatch],
+  ["the session: a new browser asks to be added (ASK, ASKED; tests/ask_number.json)", sessionAsk],
+  ["the account's own PCs, and Unlink (web/door.js, web/store.js)", ownPcs],
 ];

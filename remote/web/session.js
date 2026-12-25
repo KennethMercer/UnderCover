@@ -4,6 +4,8 @@
 // The relay is told nothing but a one-minute ticket. Everything else is sealed (Noise IK, noise.js) and batched
 // (wire.js): the handshake's two messages, then frames [type u8][stream u32 BE][payload]:
 //   HELLO 0x01 (PC, JSON)   ENROL 0x02 (us, JSON, stream 0)   ERROR 0x03 (PC, JSON {error}, then the session ends)
+//   ASK 0x05 (us, JSON {proof, name, r}, stream 0, in place of ENROL: a browser with no code asks the owner to add it; only
+//   to a PC whose HELLO carried "ask")   ASKED 0x06 (PC, JSON {r, left}: its random part, then the session ends)
 //   READY 0x04 (us, stream 0, empty: a known device's first frame, sent the moment it reads HELLO and before the page
 //   is fetched; an older PC ignores it)
 //   WATCH 0x20 (us, stream 0, JSON {on, hidden}: tell me when my status or jobs change; only to a PC whose HELLO
@@ -18,7 +20,7 @@
 import * as noise from "./noise.js";
 import * as wire from "./wire.js";
 
-export const HELLO = 0x01, ENROL = 0x02, ERROR = 0x03, READY = 0x04, REQ = 0x10, BODY = 0x11, END = 0x12, RES = 0x13, CANCEL = 0x14, CREDIT = 0x15;
+export const HELLO = 0x01, ENROL = 0x02, ERROR = 0x03, READY = 0x04, ASK = 0x05, ASKED = 0x06, REQ = 0x10, BODY = 0x11, END = 0x12, RES = 0x13, CANCEL = 0x14, CREDIT = 0x15;
 export const WATCH = 0x20, STATE = 0x21;
 const WATCH_MAX = 3600;   // the longest silence a PC may promise (HELLO's "watch", in seconds); more is read as none
 const HEAD = 5;
@@ -102,6 +104,22 @@ class Stream {
   _end() { this.done = true; this.waiting.splice(0).forEach(r => r()); this.session.streams.delete(this.id); }
 }
 
+// ---- approving a new browser: the number both ends work out (undercover/core/remote.py ask_commit, ask_number; the two
+// are checked against tests/ask_number.json). 32 bytes each: the handshake's hash, this browser's random part, the PC's.
+const b64u = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const digest = async (...parts) => new Uint8Array(await crypto.subtle.digest("SHA-256", await new Blob(parts).arrayBuffer()));
+function part32(text) {   // 32 bytes from base64url, or null
+  if (typeof text !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(text)) return null;
+  const b = Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/") + "="), c => c.charCodeAt(0));
+  return b.length === 32 ? b : null;
+}
+export async function askCommit(pcPart) { return b64u(await digest(enc.encode("uc-ask"), pcPart)); }
+export async function askNumber(handshake, ours, pcPart) {
+  if (handshake.length !== 32 || ours.length !== 32 || pcPart.length !== 32) throw new SessionError("32 bytes each.");
+  const h = await digest(enc.encode("uc-ask-number"), handshake, ours, pcPart);
+  return String(new DataView(h.buffer).getBigUint64(0, false) % 1000000n).padStart(6, "0");
+}
+
 export class Session {
   // relay: "wss://goundercover.app/relay"; ticket: from POST /relay/ticket; pcKey: the PC's static key (32 bytes, from
   // its link); device: {priv, pub} (non-extractable). WebSocketImpl is for the tests.
@@ -123,7 +141,8 @@ export class Session {
     s.deadline = setTimeout(() => s._fail(new SessionError("The PC didn't answer in time.", "timeout")), HANDSHAKE_MS);
     s.ws.onopen = () => { s.opened = true; s._start(pcKey, device).catch(e => s._fail(e)); };
     s.ws.onmessage = ev => s._message(ev.data);
-    s.ws.onclose = ev => s._closedBy(ev.code, ev.reason);
+    // (an ask's answer and the end come together: what has arrived is read before the end is)
+    s.ws.onclose = ev => s.asking ? (s._in || Promise.resolve()).then(() => s._closedBy(ev.code, ev.reason)) : s._closedBy(ev.code, ev.reason);
     s.ws.onerror = () => {};
     return s;
   }
@@ -148,6 +167,7 @@ export class Session {
     if (this.state === "handshake") {
       if ((await this.hs.readMessage(msg)).length) throw new SessionError("The PC's handshake carried something unexpected.");
       this.transport = new noise.Transport(...await this.hs.split());
+      this.hash = this.hs.handshakeHash;
       this.hs = null;
       this.state = "hello";
       return;
@@ -164,6 +184,7 @@ export class Session {
       const said = e && typeof e.error === "string" && e.error.trim() ? "The PC said: " + e.error.trim().slice(0, 300) : "The PC ended the session.";
       return this._fail(new SessionError(said, "refused"));
     }
+    if (type === ASKED && id === 0 && this.asking) return this._askedFrame(body);
     if (this.state !== "open") throw new SessionError("A frame before the PC said hello.");
     if (type === STATE && id === 0) return this._stateFrame(body);
     const st = this.streams.get(id);
@@ -198,7 +219,8 @@ export class Session {
       if (this.state !== "hello") throw new SessionError("An unexpected hello.");
       this.state = "enrol";
       clearTimeout(this.deadline);
-      return this._helloR({ enrol: true });
+      this.commit = part32(h.ask) ? h.ask : null;   // (the PC takes asks: its commitment to its random part)
+      return this._helloR(this.commit ? { enrol: true, ask: true } : { enrol: true });
     }
     if (this.state !== "hello" && this.state !== "enrol") throw new SessionError("An unexpected hello.");
     const clean = v => typeof v === "string" ? v.slice(0, 120) : "";
@@ -249,6 +271,30 @@ export class Session {
     this.deadline = setTimeout(() => this._fail(new SessionError("The PC didn't answer in time.", "timeout")), HANDSHAKE_MS);
     this._send(ENROL, 0, enc.encode(JSON.stringify({ code: String(code), proof: String(proof), name: String(name || "").slice(0, 60) })));
     return this.hello;
+  }
+
+  // Ask the PC's owner to add this browser: {proof, name}. Resolves with {number, left}: the six digits to show, and the
+  // seconds they are good for. One ask a session, and the session is over with the answer. Nothing here tries again:
+  // whoever carries the session could drop it each time and wait for a number of its choice, so a new ask is always a
+  // person's press (the maintainers' notes, CounterIntelligence, report 95).
+  async ask({ proof, name }) {
+    if (this.state !== "enrol" || !this.commit || this.asking) throw new SessionError("This session can't ask.");
+    const a = this.asking = { ours: crypto.getRandomValues(new Uint8Array(32)) };
+    const answer = new Promise((res, rej) => { a.res = res; a.rej = rej; });
+    answer.catch(() => {});
+    this.deadline = setTimeout(() => this._fail(new SessionError("The PC didn't answer in time.", "timeout")), HANDSHAKE_MS);
+    this._send(ASK, 0, enc.encode(JSON.stringify({ proof: String(proof), name: String(name || "").slice(0, 40), r: b64u(a.ours) })));
+    return answer;
+  }
+
+  async _askedFrame(body) {
+    const a = this.asking, v = json(body), theirs = v && part32(v.r);
+    if (!a.res || !theirs || !Number.isInteger(v.left) || v.left < 1 || v.left > 3600) throw new SessionError("An answer this browser couldn't read.");
+    if (await askCommit(theirs) !== this.commit) throw new SessionError("Something between this browser and the PC changed what was sent. Nothing was added.", "changed");
+    const number = await askNumber(this.hash, a.ours, theirs), { res } = a;
+    a.res = a.rej = null;
+    res({ number, left: v.left });
+    this.close();
   }
 
   // A request: {m, p, h, n}. Returns the stream; the answer arrives through on (res, body, end, err).
@@ -321,6 +367,7 @@ export class Session {
     clearTimeout(this.deadline);
     clearTimeout(this.timer);
     this._helloJ(err);
+    if (this.asking && this.asking.rej) this.asking.rej(err);
     for (const st of [...this.streams.values()]) { st._end(); st.on.err && st.on.err(err); }
     this._closedR(err);
   }

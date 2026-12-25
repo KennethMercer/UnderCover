@@ -611,6 +611,8 @@ class Handler(BaseHTTPRequestHandler):
                                                           "owner": self.afar["owner"], "full": self.afar["full"]},
                                    # things done from afar, for the PC only: its tray icon and its page say each new one
                                    "from_afar": None if self.remote or self.afar else remote_api.said(),
+                                   # new browsers that ask to be added: for the PC's page and the owner's with full rights
+                                   "new_browsers": remote_api.asking(self.afar) if self.afar or not self.remote else None,
                                    "moving": bool(storage.MOVING),   # (a Storage move: an upload refused meanwhile may arrive as a drop)
                                    "move": _move_state() if self.remote and not self.away else None,
                                    # which install answers (phase 25: setup's yt-dlp step waits only for its own server)

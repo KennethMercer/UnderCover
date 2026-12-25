@@ -16,6 +16,10 @@ is said on the PC about things done from afar. core/remote.py is the record, cor
     POST /api/remote/invite          {label}: a link that makes whoever opens it and signs in a guest here, for a day,
                                      once (the PC, or the owner from afar with full rights). Refused until sharing
                                      is part of a release (core/remote.SHARING)
+    POST /api/remote/ask             {id, number}: a new browser asks to be added, and this is the number it shows (the PC,
+                                     or the owner from afar with full rights): right, and it is one of the owner's devices
+    POST /api/remote/ask-no          It isn't me: every browser that asks is dropped, and none may ask until ask-allow
+    POST /api/remote/ask-allow       new browsers may ask again
     POST /api/remote/cancel-invite   {id}: an invite that is still out, or all of them with no id
     POST /api/remote/site            {site}: which of the relay's sites this PC's links lead to (PC only)
     POST /api/remote/name            {name}: what this PC is called on its people's screens (nothing: the machine's
@@ -34,6 +38,7 @@ from ..core.remote import RemoteError
 LINK: list = [None]            # the connector (core/remotelink.Link), once setup() has run
 NOTICES: deque = deque(maxlen=30)   # what was done from afar, newest last: {at, who, device, what}
 SAID = [0]                     # how many there have been since UnderCover started (the tray and the page say new ones)
+REFUSED: deque = deque(maxlen=20)   # when the last refused asks were written to the Doctor's log (at most 20 an hour)
 SINCE = time.time()            # ... and when that was: a count from another run starts over
 _LOCK = threading.Lock()
 
@@ -55,6 +60,14 @@ def _heard(kind: str, info: dict):
             theirs = f"their account calls itself {info['account']}" if info.get("account") else "their account gave no name"
             what = f"came in as a guest with an invite ({theirs})"
         announce(info, what, guest=info.get("sub") if info.get("new_guest") else None)
+    elif kind == "asked":   # (the name is what the browser calls itself, and the account's is its holder's: said, never a check)
+        doctor_log(f"Remote: a browser that calls itself {info['name']!r} asked to be added, signed in as {info.get('account') or 'the owner'!r}. "
+                   "It waits ten minutes for its number.")
+    elif kind == "ask-refused":
+        now = time.time()
+        if len(REFUSED) < REFUSED.maxlen or now - REFUSED[0] > 3600:
+            REFUSED.append(now)
+            doctor_log(f"Remote: a browser that calls itself {info['name']!r} asked to be added and was refused: {info['why']}")
     elif kind == "sites":
         doctor_log(f"Remote: the relay's site list wasn't taken ({info.get('why')}). The one this PC has stays.")
 
@@ -76,11 +89,17 @@ def said() -> dict:
         return {"n": SAID[0], "since": SINCE, "last": dict(NOTICES[-1]) if NOTICES else None}
 
 
-def state() -> dict:
+def asking(afar: dict | None) -> list | None:
+    """The browsers waiting to be added, for a page that may answer them: the PC's, or the owner's from afar with full
+    rights. None for every other."""
+    return remote.asks() if afar is None or afar.get("full") is True else None
+
+
+def state(afar: dict | None = None) -> dict:
     link = LINK[0]
     with _LOCK:
         notices = list(NOTICES)
-    return {**remote.public(), "offered": remote.offered(),
+    return {**remote.public(), "offered": remote.offered(), "asks": asking(afar) or [],
             "link": link.status() if link is not None else {"state": "off", "text": "", "until": None, "sessions": []},
             "notices": notices}
 
@@ -123,7 +142,7 @@ def handle(h, method: str, p: str) -> bool:
 def _route(h, method: str, p: str):
     afar = getattr(h, "afar", None)   # None: asked at the PC
     if p == "/api/remote" and method == "GET":
-        return h._json(state())
+        return h._json(state(afar))
     if method != "POST":
         raise LookupError("Not found")
     b = h._body()
@@ -138,7 +157,7 @@ def _route(h, method: str, p: str):
         if not b.get("on") and link is not None:
             link.drop_all()
         _poke(start=bool(b.get("on")))
-        return h._json(state())
+        return h._json(state(afar))
     if p == "/api/remote/link":
         if afar is not None:
             raise RemoteError("Linking is done at the PC.", 403)
@@ -150,7 +169,7 @@ def _route(h, method: str, p: str):
             remote.set_enabled(True)
         doctor_log("Remote: a link was made at the PC (10 minutes, one use).")
         _poke(start=True)
-        return h._json({**state(), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+        return h._json({**state(afar), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
     if p == "/api/remote/unlink":
         if afar is not None:
             raise RemoteError("Unlinking is done at the PC.", 403)
@@ -161,13 +180,13 @@ def _route(h, method: str, p: str):
         if old is not None:   # tell the relay to forget the old name (best effort: it is useless without the key anyway)
             threading.Thread(target=remotelink.unregister, args=(old,), daemon=True, name="remote-unlink").start()
         _poke()
-        return h._json(state())
+        return h._json(state(afar))
     if p == "/api/remote/rights":
         remote.set_full_rights(bool(b.get("on")), at_pc=afar is None)
         doctor_log("Remote: the owner's full rights from afar are " + ("on." if b.get("on") else "off."))
         if afar is not None:
             announce(afar, "switched off full rights from afar")
-        return h._json(state())
+        return h._json(state(afar))
     if p == "/api/remote/device-code":
         if afar is not None:
             got = remote.device_code(afar["sub"], afar["id"])
@@ -175,7 +194,7 @@ def _route(h, method: str, p: str):
         else:
             owner = next((x["sub"] for x in remote.public()["people"] if x["owner"]), None)
             got = remote.device_code(str(b.get("sub") or owner or ""), "pc")
-        return h._json({**state(), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+        return h._json({**state(afar), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
     if p == "/api/remote/remove-device":
         gone = remote.remove_device(str(b.get("id") or ""), cascade=bool(b.get("cascade")))
         if link is not None:
@@ -184,7 +203,7 @@ def _route(h, method: str, p: str):
             announce(afar, f"removed {len(gone)} device{'s' if len(gone) != 1 else ''}")
         else:
             doctor_log(f"Remote: {len(gone)} device{'s' if len(gone) != 1 else ''} removed at the PC.")
-        return h._json({**state(), "removed": gone})
+        return h._json({**state(afar), "removed": gone})
     if p == "/api/remote/remove-person":
         gone = remote.remove_person(str(b.get("sub") or ""))
         if link is not None:
@@ -193,13 +212,13 @@ def _route(h, method: str, p: str):
             announce(afar, "removed a person")
         else:
             doctor_log("Remote: a person was removed at the PC.")
-        return h._json({**state(), "removed": gone})
+        return h._json({**state(afar), "removed": gone})
     if p == "/api/remote/site":
         if afar is not None:
             raise RemoteError("The site is chosen at the PC.", 403)
         remote.set_site(b.get("site") if isinstance(b.get("site"), str) and b.get("site") else None)
         doctor_log(f"Remote: this PC's links lead to {remote.site()}.")
-        return h._json(state())
+        return h._json(state(afar))
     if p == "/api/remote/name":
         if afar is not None and not afar.get("owner"):
             raise RemoteError("Only the owner names this PC.", 403)
@@ -208,7 +227,7 @@ def _route(h, method: str, p: str):
             announce(afar, f"named this PC {remote.pc_name()}")
         else:
             doctor_log("Remote: this PC was named at the PC.")
-        return h._json(state())
+        return h._json(state(afar))
     if p == "/api/remote/invite":
         if afar is not None and not afar.get("full"):   # (the gate's rule says so too)
             raise RemoteError("Inviting people from afar needs the owner's full rights.", 403)
@@ -216,7 +235,25 @@ def _route(h, method: str, p: str):
         got = remote.invite_code(b.get("label"), groups, afar["id"] if afar is not None else "pc")
         if afar is None:
             doctor_log("Remote: an invite was made at the PC (a day, one use).")
-        return h._json({**state(), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+        return h._json({**state(afar), "url": got["url"], "until": got["until"], "qr": qr.svg(got["url"])})
+    if p in ("/api/remote/ask", "/api/remote/ask-no", "/api/remote/ask-allow"):   # (from afar: with full rights, which core/remote asks again)
+        by = afar["id"] if afar is not None else "pc"
+        where = f"on {afar['name']}" if afar is not None else "at the PC"
+        if p == "/api/remote/ask-no":
+            n = remote.refuse_asks(by)
+            doctor_log(f"Remote: It isn't me, pressed {where}: {n} browser{'s' if n != 1 else ''} dropped, and none may ask until that is allowed again.")
+        elif p == "/api/remote/ask-allow":
+            remote.allow_asks(by)
+            doctor_log(f"Remote: new browsers may ask to be added again ({where}).")
+        else:
+            try:
+                got = remote.answer_ask(b.get("id"), b.get("number"), by)
+            except RemoteError as e:
+                if e.status == 403:
+                    doctor_log(f"Remote: a number typed {where} for a new browser wasn't taken: {e}")
+                raise
+            announce(got, f"was added as a device (its number was typed {where})")
+        return h._json(state(afar))
     if p == "/api/remote/cancel-invite":
         if afar is not None and not afar.get("owner"):
             raise RemoteError("Only the owner cancels an invite.", 403)
@@ -225,10 +262,10 @@ def _route(h, method: str, p: str):
             announce(afar, f"cancelled {n} invite{'s' if n != 1 else ''}")
         else:
             doctor_log(f"Remote: {n} invite{'s' if n != 1 else ''} cancelled at the PC.")
-        return h._json(state())
+        return h._json(state(afar))
     if p == "/api/remote/may-add":
         remote.set_may_add(str(b.get("sub") or ""), bool(b.get("on")))
         if afar is not None:
             announce(afar, "changed who may add their own devices")
-        return h._json(state())
+        return h._json(state(afar))
     raise LookupError("Not found")

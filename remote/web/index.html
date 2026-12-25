@@ -36,7 +36,17 @@
   </div>
   <div id="signed-in" hidden>
     <h2>Your PCs</h2>
+    <div id="asking" class="panel linking" role="status" hidden>
+      <h3>Add this browser</h3>
+      <p id="ask-say"></p>
+      <p class="ask-number" id="ask-number" hidden></p>
+      <p class="small" id="ask-how" hidden>Only type a number you can see on a screen in front of you. Nobody from UnderCover will ever ask you for one.</p>
+      <p class="small" id="ask-left"></p>
+      <p id="ask-open-say"></p>
+      <div class="go"><span id="ask-open" hidden><button class="btn primary" id="ask-open-go" type="button">Open it</button> <span class="small">once your other device says this browser was added</span></span><button class="btn" id="ask-over" type="button">Start over</button></div>
+    </div>
     <ul class="pcs" id="pcs"></ul>
+    <p class="small" id="own-none" hidden>Have UnderCover on a PC of your own? On that PC, open SafeHouse, then Settings, and choose <b>Link to Discord</b>. It then shows here.</p>
     <div id="no-pcs" class="panel" hidden>
       <p><b>No PCs on this browser yet.</b> On your PC, open UnderCover, go to SafeHouse, then Settings. Under UnderCover Remote, choose <b>Link to Discord</b>. If a friend shared theirs, open the link they sent you.</p>
       <p class="small">Don't have UnderCover yet? <a href="#install">Install it</a> on a Windows PC with a graphics card.</p>

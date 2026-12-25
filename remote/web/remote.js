@@ -82,7 +82,9 @@ function plain(err) {
 
 // ---- the screens
 
-const ui = { frame: null, current: null, saveTimer: null, wait: {} };   // wait: pcid -> {at, backoff}, a dark PC not asked again at once
+const ui = { frame: null, current: null, saveTimer: null, wait: {},   // wait: pcid -> {at, backoff}, a dark PC not asked again at once
+             mine: null, ask: null };   // mine: {who, at, pcs}, the account's own PCs as the relay listed them; ask: the one ask in hand
+const MINE_MS = 60000;
 
 async function renderList() {
   const who = auth.who();
@@ -101,7 +103,7 @@ async function renderList() {
   say($("who"), who.name || "your Discord account");
   const list = $("pcs");
   list.replaceChildren();
-  show("no-pcs", pcs.length === 0);
+  show("asking", !!ui.ask);
   for (const p of pcs) {
     const li = document.createElement("li");
     li.className = "pc";
@@ -128,10 +130,12 @@ async function renderList() {
     });
     const forget = document.createElement("button");
     forget.className = "btn";
-    forget.textContent = p.registered ? "Unlink from Discord" : "Forget on this browser";   // registered here: it unlinks at the relay too
+    const unlinks = p.registered && !!p.hash;   // linked from here, and this browser can show the relay the PC's word for it
+    forget.textContent = unlinks ? "Unlink from Discord" : "Forget on this browser";
     forget.addEventListener("click", async () => {
-      if (!p.registered) {
-        if (confirm("Forget this PC on this browser? To come back you'll need a new link from the PC.")) { await store.forgetPc(p.pcid); renderList(); }
+      if (!unlinks) {
+        const still = p.registered ? " It stays linked to your Discord account: unlink it at the PC, in SafeHouse, Settings." : "";
+        if (confirm("Forget this PC on this browser? To come back you'll need a new link from the PC." + still)) { await store.forgetPc(p.pcid); renderList(); }
         return;
       }
       // linked to the Discord account from here: unlinked at the relay too, so it doesn't keep one of the account's places
@@ -139,9 +143,12 @@ async function renderList() {
       try {
         const token = await auth.token();
         if (!token) throw new Error("You're signed out.");
-        await door.unregister(token, p.pcid);
+        await door.unregister(token, p.pcid, p.hash);
+        ui.mine = null;
       } catch (e) {
-        if (!confirm(`The relay couldn't unlink it (${e.message}) Forget it on this browser anyway?`)) return;
+        // refused: the relay takes no unlink from this browser (its hash isn't that PC's any more), so it is the PC's to do
+        const why = e.kind === "refused" ? "Unlink it at the PC: SafeHouse, Settings, UnderCover Remote." : `The relay couldn't unlink it. (${e.message})`;
+        if (!confirm(`${why} Forget it on this browser anyway?`)) return;
       }
       await store.forgetPc(p.pcid);
       renderList();
@@ -149,6 +156,137 @@ async function renderList() {
     more.append(sum, rename, forget);
     li.append(name, meta, open, more);
     list.appendChild(li);
+  }
+  // the account's own PCs that this browser isn't added to. Until the relay has answered (or couldn't), nothing is said
+  // of having none
+  const turn = ui.turn = {};
+  if (!pcs.length) show("no-pcs", false);
+  const mine = await myPcs(who);
+  if (ui.turn !== turn) return;   // (the list was drawn again meanwhile)
+  const others = mine.filter(m => !pcs.some(p => p.pcid === m.pcid));
+  for (const m of others) list.appendChild(notAdded(m));
+  document.body.classList.toggle("has-pcs", pcs.length + others.length > 0);
+  show("no-pcs", pcs.length + others.length === 0);
+  show("own-none", pcs.length > 0 && !others.length && !pcs.some(p => p.owner));   // only friends' PCs here
+}
+
+// The PCs this account linked, from the relay: asked at most once a minute. A list that can't be had is no list.
+async function myPcs(who) {
+  if (ui.mine && ui.mine.who === who.sub && Date.now() - ui.mine.at < MINE_MS) return ui.mine.pcs;
+  let pcs = [];
+  try { const token = await auth.token(); if (token) pcs = await door.pcs(token); } catch { /* the list goes without */ }
+  ui.mine = { who: who.sub, at: Date.now(), pcs };
+  return pcs;
+}
+
+function notAdded(m) {
+  const li = document.createElement("li");
+  li.className = "pc not-added";
+  const name = document.createElement("b"), meta = document.createElement("span");
+  name.textContent = m.on ? "Your PC (online)" : "Your PC (offline)";
+  meta.className = "pc-meta";
+  meta.textContent = "This browser isn't added yet." + (!m.on ? " Start UnderCover on that PC, then look here again."
+    : m.key ? "" : " Update UnderCover on that PC, or choose Link to Discord there.");
+  li.append(name, meta);
+  if (m.on && m.key && !ui.ask) {   // (one ask at a time: Start over ends it)
+    const b = document.createElement("button");
+    b.className = "btn primary";
+    b.textContent = "Ask to add this browser";
+    b.addEventListener("click", () => askPc(m));
+    li.append(b);
+  }
+  return li;
+}
+
+// ---- asking to be added (the maintainers' notes, Remote, Approving a new browser). The PC's key came from the relay, so it
+// is only a hint: it stays in ui.ask, never in the store, until the owner has typed the number on a device that is in,
+// that device has said so, and the person here presses Open it. Every ask and every open is a press: nothing is tried again.
+
+function endAsk() {
+  if (ui.ask) clearInterval(ui.ask.tick);
+  ui.ask = null;
+  say($("ask-number"), "");
+  show("asking", false);
+}
+
+function askSays(text, number = null) {
+  say($("ask-say"), text);
+  say($("ask-open-say"), "");
+  say($("ask-number"), number ? `${number.slice(0, 3)} ${number.slice(3)}` : "");
+  show("ask-number", !!number);
+  show("ask-how", !!number);
+  show("ask-open", !!number);
+  if (!number) say($("ask-left"), "");
+}
+
+async function askPc(m) {
+  endAsk();   // (an earlier number leaves the screen before anything else)
+  const a = ui.ask = { pcid: m.pcid, key: m.key, tick: null, until: 0 };
+  show("asking", true);
+  askSays("Asking your PC…");
+  renderList();
+  $("asking").scrollIntoView({ block: "nearest" });
+  let s = null;
+  try {
+    const token = await auth.token();
+    if (!token) throw new Error("You're signed out. Sign in and ask again.");
+    const device = await store.deviceKey();
+    const proof = await door.assertion(token, m.pcid, device.pub);
+    const got = await connect(m.pcid, m.key);
+    s = got.s;
+    if (ui.ask !== a) return s.close();   // (Start over was pressed meanwhile: nothing is asked)
+    if (!got.hello.enrol) throw new Error("That PC says it has this browser already. Remove it there first (SafeHouse, Settings, UnderCover Remote), then ask again.");
+    if (!got.hello.ask) throw new Error("That PC isn't taking new browsers this way right now. On the PC, open SafeHouse, Settings, UnderCover Remote.");
+    const { number, left } = await s.ask({ proof, name: deviceName() });
+    if (ui.ask !== a) return;
+    a.until = Date.now() + left * 1000;
+    askSays("On your PC, or on a device you've already added, open UnderCover and type this number:", number);
+    const count = () => {
+      const t = Math.ceil((a.until - Date.now()) / 1000);
+      if (t <= 0) { clearInterval(a.tick); a.key = null; return askSays("That number has run out. Start over to ask again."); }
+      say($("ask-left"), `Good for another ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}.`);
+    };
+    count();
+    a.tick = setInterval(count, 1000);
+  } catch (e) {
+    if (s) s.close();
+    if (ui.ask === a) { a.key = null; askSays(`This browser wasn't added. ${plain(e)}`); }
+  }
+}
+
+const NOT_REACHED = ["offline", "door", "down", "slow", "timeout"];   // the relay's or the network's endings before any handshake
+async function openAsked() {
+  const a = ui.ask;
+  if (!a || !a.key || a.opening) return;
+  a.opening = true;
+  $("ask-open-go").disabled = true;
+  say($("ask-open-say"), "");
+  let s = null;
+  try {
+    const got = await connect(a.pcid, a.key);
+    s = got.s;
+    if (ui.ask !== a) return s.close();
+    if (got.hello.enrol) {   // (the number on the screen still stands for this key and no other)
+      s.close();
+      say($("ask-open-say"), "Not added yet. Type the number there first, then press Open it.");
+      return;
+    }
+    if (!got.hello.owner) throw new Error("That PC answered as somebody else's.");
+    const pc = await store.savePc({ pcid: a.pcid, key: a.key, pcName: got.hello.pc, person: got.hello.person, owner: true, seen: Date.now() });
+    endAsk();
+    s = null;   // openPc owns the session now
+    await openPc(pc, { s: got.s, hello: got.hello });
+  } catch (e) {
+    if (s) s.close();
+    if (ui.ask !== a || !a.key) return;
+    // nothing answered with the hinted key: the number still stands for it, so Open it may be pressed again within its time
+    if (NOT_REACHED.includes(e.kind)) return say($("ask-open-say"), `It didn't open. ${plain(e)} The number still counts: press Open it again in a moment.`);
+    clearInterval(a.tick);
+    a.key = null;
+    askSays(`It didn't open. ${plain(e)} Start over to ask again.`);
+  } finally {
+    a.opening = false;
+    $("ask-open-go").disabled = false;
   }
 }
 
@@ -289,7 +427,8 @@ async function finishLink(link) {
     let hello = got.hello;
     if (hello.enrol) hello = await got.s.enrol({ code: link.code, proof, name: deviceName() });
     const pc = await store.savePc({ pcid: link.pcid, key: link.key, label: (had && had.label) || "", pcName: hello.pc, person: hello.person, owner: hello.owner, seen: Date.now(),
-                                    registered: !!link.hash || !!(had && had.registered) });
+                                    registered: !!link.hash || !!(had && had.registered), hash: link.hash || (had && had.hash) || null });
+    ui.mine = null;
     ui.current = null;
     const ready = { s: got.s, hello };
     got = null;   // openPc owns the session now
@@ -315,11 +454,15 @@ async function start() {
   try { justSignedIn = (await auth.finish()) !== null; } catch (e) { say($("auth-error"), e.message); show("auth-error", true); }
 
   $("sign-in").addEventListener("click", () => { sessionStorage.removeItem(LINK_GO); auth.signIn("/"); });
-  $("sign-out").addEventListener("click", async () => { await auth.signOut(); renderList(); });
+  $("sign-out").addEventListener("click", async () => { endAsk(); ui.mine = null; await auth.signOut(); renderList(); });
+  $("ask-open-go").addEventListener("click", openAsked);
+  $("ask-over").addEventListener("click", () => { endAsk(); ui.mine = null; renderList(); });
   $("forget-browser").addEventListener("click", async () => {
     if (!confirm("Forget this browser? Its key and every PC it knows are removed here, and the PCs you linked to Discord from here are unlinked. The PCs still list this browser until you remove it there.")) return;
+    endAsk();
+    ui.mine = null;
     const token = await auth.token().catch(() => null);
-    if (token) for (const p of await store.pcs()) if (p.registered) await door.unregister(token, p.pcid).catch(() => {});   // best effort
+    if (token) for (const p of await store.pcs()) if (p.registered && p.hash) await door.unregister(token, p.pcid, p.hash).catch(() => {});   // best effort
     await store.forgetAll();
     await auth.signOut();
     sessionStorage.removeItem(LINK_KEY);
