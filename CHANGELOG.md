@@ -3,6 +3,22 @@
 What changed in UnderCover, by release. The headings summarise; the detail is in the git history, under the names
 in brackets.
 
+## 1.3.1 (2026-12-25)
+
+**From guest to owner** (guestowner)
+- A guest sees whose PC they're on, with a link to get their own UnderCover, and after a few finished covers or speech
+  one quiet offer to install it, asked once.
+- A guest's SafeHouse counts only what they made.
+
+**Adding a browser** (newbrowser)
+- Signed in with Discord on a browser you haven't added, you see your PCs and add the browser by typing the six-digit
+  number it shows on a device you've already added.
+
+**Steadier** (guestpath, relaycap)
+- A guest's own files open when UnderCover's folders are set through a shortcut path (a short name, a junction or a
+  linked drive).
+- The relay is sturdier against misuse.
+
 ## 1.3.0 (2026-12-26)
 
 **UnderCover Remote** (remote1 to remote3, relayhome, relaylive, relayopen, remotelive, keypin, remotewatch, pushshell,
