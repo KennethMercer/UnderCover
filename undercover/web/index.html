@@ -131,6 +131,15 @@
       </div>
     </form>
   </dialog>
+  <!-- A new browser asks to be added to this PC (UnderCover Remote; rooms.js newBrowsers): at the PC, and for the owner from afar -->
+  <div class="alert info" id="newbrowser" hidden role="status">
+    <div><b>A new browser asks to be added</b>
+      <p id="newbrowser-two" hidden>Two browsers asked. If you asked from only one, press It isn't me.</p>
+      <div id="newbrowser-list"></div>
+      <p id="newbrowser-say">Its screen shows a six-digit number. Type it here only if that browser is in front of you: it then opens this PC as you.</p>
+      <p id="newbrowser-wrong" role="alert" hidden></p></div>
+    <div class="alert-btns"><button class="btn" type="button" id="newbrowser-no">It isn't me</button></div>
+  </div>
   <div class="alert" id="err" hidden role="alert">
     <div><b id="err-title">Something went wrong</b><p id="err-msg"></p></div>
     <div class="alert-btns"><button class="btn primary" id="err-action" hidden></button><button class="icon-btn" id="err-x">Dismiss</button></div>
@@ -802,6 +811,8 @@
         <p class="meta" id="remote-out" hidden data-pc><span id="remote-out-left"></span> · <button class="linkbtn" id="remote-again" type="button">Make a new one</button></p>
         <div class="rn-list" id="remote-people" data-pc></div>
         <div class="row" id="remote-add-row" hidden data-pc><button class="btn" id="remote-add" type="button">Add a device</button></div>
+        <div class="setting" id="remote-closed-row" hidden data-find="new browser, ask, add, it isn't me, remote"><span><b>New browsers can't ask</b><small>You said It isn't me, so no browser can ask to be added. If you didn't ask that day, somebody may be signed in to your Discord: sign out everywhere there and change its password.</small></span>
+          <button class="btn" id="remote-allow" type="button">Let them ask again</button></div>
         <div class="setting" id="remote-rights-row" hidden data-pc data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
           <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
         <div class="setting" id="remote-name-row" hidden data-pc data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>

@@ -1109,8 +1109,13 @@ sharing with friends.
   library), and the browser keeps a device key that can't be exported, the PCs it is linked to and each PC's saved
   page settings in IndexedDB. A PC's link address carries its id, its public key and a one-time code in the fragment,
   which no server sees; the shell registers the PC, gets the relay's assertion for its device key, opens a session and
-  enrols. Only the link's own Continue carries it out, and forgetting a PC this browser registered unlinks it at the
-  relay too. No cookies anywhere.
+  enrols. Only the link's own Continue carries it out. The browser that registered a PC keeps the hash of the PC's
+  secret from that link beside it and shows it to the relay to unlink the PC; one without it can only forget the PC
+  here, and says that unlinking is done at the PC. No cookies anywhere.
+- **The account's own PCs.** The list also asks the relay (`POST /relay/pcs`, at most once a minute) which PCs this
+  login linked, with whether each is online and its public key, and shows the ones this browser isn't added to as
+  "Your PC (online). This browser isn't added yet". Never a friend's. That key is the relay's word and so only a hint:
+  it is held in memory for one ask and kept with the browser's PCs only after the ask below has ended well.
 - **The session protocol** (`remote/web/session.js`): after the handshake, every sealed message is one frame
   (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one),
   then HTTP-shaped streams (request, body, end, answer, cancel, credit) with a window each way, so neither end holds
@@ -1118,6 +1123,20 @@ sharing with friends.
   connection, so what is queued can't grow faster than the connection carries it. A device is asked after by a short
   id: there is one device per id, and every later question names the key the session proved.
   `tests/session_frames.json` holds the frames as bytes for both ends.
+- **A new browser asks to be added** (`core/remote.py` `new_ask`, `answer_ask`; `ASK`, `ASKED` in both ends). A browser
+  that is signed in as the owner and has no code can ask, and the owner adds it by typing the six-digit number it
+  shows, at the PC or on a device of theirs with full rights. HELLO to an unknown device carries `ask`, the hash of 32
+  random bytes the PC has drawn; the browser sends `ASK {proof, name, r}` with the relay's assertion and 32 random
+  bytes of its own; the PC answers `ASKED {r, left}` with the bytes it committed to and ends the session. Both ends
+  work out the number from the handshake's hash and the two random parts (`tests/ask_number.json`). A relay that put
+  itself in the middle with a key of its own holds two different handshakes, and neither side's part can be chosen
+  after seeing the other's, so its two numbers agree once in a million tries. What keeps the tries few: two asks wait
+  at once, six are taken an hour, a wrong number three times ends an ask, each lasts ten minutes, and the browser
+  sends an ask, and later opens the PC, only on a person's press, never again by itself. The PC never says or
+  offers the number: its screens show the name the browser gives itself, as its own words, and the time. It isn't me
+  drops every ask and takes no more until the owner allows it again. An asker is told nothing about the PC, and asking
+  is offered only while the PC has an owner. Answering takes full rights where Add a device doesn't: a device code is
+  a 128-bit secret carried from a device that is in, while an ask starts at a browser whose only claim is a login.
 - **Pushed status** (`core/remotelink.py`: `WATCH`, `STATE`, `Link._tell`): the page asks `/api/status` and `/api/jobs`
   every few seconds, and across the relay each of those would cost two messages. So HELLO offers `"watch"` (the longest
   the PC stays silent, in seconds), the shell sends `WATCH {on, hidden}` on stream 0, and the PC then sends `STATE` on
@@ -1263,6 +1282,9 @@ release never reads that key and pins only the live one.
   (`{n, since, last}`: how many since UnderCover started, when that was, and the newest); a phone's and a visitor's don't. The tray icon
   (`trayicon.afar_notice`) and the PC's page in any room (`rooms.js` `afarSaid`) say each new one once, the newest
   with how many more; neither says anything old at its first look, and the page never covers a real error.
+  `new_browsers` in the same status (the PC's page, and the owner's from afar with full rights; null for anyone else)
+  lists the browsers waiting to be added, and `rooms.js` `newBrowsers` shows them in any room with a field for each
+  number and It isn't me. Every ask, answer and refusal is a line in the Doctor's log.
 - **A page opened from afar** gets `client: "remote"` from `/api/status`: `[data-pc]` controls are hidden as on a
   phone, and so are a phone's own (`[data-phone]`). The owner on a device of theirs has `body[data-owner]`: Remote's
   card then shows its status, Guests and what was done from afar, and nothing else of it. Inviting from there needs full

@@ -527,6 +527,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .alert b { display: block; }
 .alert-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .alert.info::before { background: var(--accent); }
+/* a new browser asks to be added (UnderCover Remote): its name for itself, and the number it shows typed here */
+#newbrowser .sys { margin: 8px 0; flex-wrap: wrap; }
+#newbrowser input { width: 9.5em; font-variant-numeric: tabular-nums; letter-spacing: .08em; }
+#newbrowser #newbrowser-wrong { color: var(--err); }
 .alert p { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
 /* on a phone the message takes the full width and its actions go under it (a one-sentence error ran to six lines beside them) */
 @media (max-width: 480px) { .alert { grid-template-columns: 4px 1fr; row-gap: 6px; } .alert > .alert-btns { grid-column: 2; justify-content: flex-start; }

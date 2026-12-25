@@ -26369,7 +26369,7 @@ def u_remote_link():
     # the frames in the clear, as the shell builds them (tests/session_frames.json): the same bytes here, every type one
     # this end knows, and each WATCH in it one this end takes
     vec = json.loads((ROOT / "tests" / "session_frames.json").read_text(encoding="utf-8"))
-    known = {L.HELLO, L.ENROL, L.ERROR, L.READY, L.REQ, L.BODY, L.END, L.RES, L.CANCEL, L.CREDIT, L.WATCH, L.STATE}
+    known = {L.HELLO, L.ENROL, L.ERROR, L.READY, L.ASK, L.ASKED, L.REQ, L.BODY, L.END, L.RES, L.CANCEL, L.CREDIT, L.WATCH, L.STATE}
     assert set(vec["types"]) <= known and {f["type"] for f in vec["frames"]} <= set(vec["types"]), vec["types"]
 
     class _NoLink:
@@ -28139,6 +28139,25 @@ def a_remote():
         assert status == 200 and json.loads(body)["items"] == [], (status, body)
         status, _, body = b.answer(b.request("POST", "/api/trash/empty", b"{}"))
         assert status == 403 and api("/api/trash") == {"items": [], "size": 0}
+        # another browser of the owner's asks to be added: the PC's page and the owner's session hear of it, and its number,
+        # typed on that device, adds it
+        assert api("/api/status")["new_browsers"] == []
+        new, part = _FakeBrowser(relay, 3, parts["pcid"], parts["public"]), os.urandom(32)
+        commit = json.loads(new.open(own=True)[2])["ask"]
+        new.send(L.ASK, 0, json.dumps({"proof": _remote_proof(sign, parts["pcid"], new.public, SUB, "The Owner"), "name": "Chrome on Windows", "r": remote.b64u(part)}).encode())
+        kind, _, payload = new.frame()
+        theirs = remote.unb64u(json.loads(payload)["r"])
+        assert kind == L.ASKED and remote.b64u(remote.ask_commit(theirs)) == commit
+        number = remote.ask_number(new.hash, part, theirs)
+        for waits in (api("/api/status")["new_browsers"], json.loads(b.get("/api/status")[2])["new_browsers"], api("/api/remote")["asks"]):
+            assert len(waits) == 1 and set(waits[0]) == {"id", "name", "at", "until"} and waits[0]["name"] == "Chrome on Windows", waits
+        ask_id = waits[0]["id"]
+        status, _, body = b.post("/api/remote/ask", {"id": ask_id, "number": f"{(int(number) + 1) % 1000000:06d}"})
+        assert status == 403 and "isn't the number" in json.loads(body)["error"], (status, body)
+        status, _, body = b.post("/api/remote/ask", {"id": ask_id, "number": number[:3] + " " + number[3:]})
+        assert status == 200 and json.loads(body)["asks"] == [] and [d["name"] for d in json.loads(body)["people"][0]["devices"]] == ["Test phone", "Chrome on Windows"], (status, body)
+        assert "its number was typed on Test phone" in api("/api/status")["from_afar"]["last"]["what"]
+        assert api("/api/remote/ask-no", {})["asks_closed"] is True and api("/api/remote/ask-allow", {})["asks_closed"] is False
         # said on the PC
         st = api("/api/remote")
         assert st["linked"] and st["people"][0]["label"] == "The Owner" and st["link"]["state"] == "connected" and len(st["link"]["sessions"]) == 1, st
@@ -28301,7 +28320,41 @@ def u_remote_card():
     ok("... and it is said after, with how many more", /asked for Restart\. And 1 more/.test($("#err-msg").textContent));
     afarSaid(did(5, "came back", 9));
     ok("a restarted UnderCover's count starts over", /came back\. And 4 more/.test($("#err-msg").textContent));
+    // a new browser asks to be added: said in any room, its name for itself as text, the number typed and never shown
+    const waiting = { id: "a1", name: evil, at: now, until: now + 600 }, second = { ...waiting, id: "a2", name: "Safari" }, sent = [];
+    $("#err").hidden = true;
+    newBrowsers(null);
+    ok("nobody asks: no card", gone($("#newbrowser")));
+    newBrowsers([waiting]);
+    const field = () => $('#newbrowser-list [data-ask-number="a1"]'), add = () => $('#newbrowser-list [data-ask="a1"]');
+    ok("an ask is said in any room, as text", !gone($("#newbrowser")) && !$("#newbrowser img") && $("#newbrowser-list").textContent.includes("It calls itself <img src=x") && gone($("#newbrowser-two")) && field().value === "");
+    field().value = "123"; newBrowsers([waiting, second]);
+    ok("two asks say so, and what was typed stays", !gone($("#newbrowser-two")) && field().value === "123" && $$("#newbrowser-list input").length === 2);
+    newBrowsers([waiting]);
+    field().value = "000 000";
+    api = async (p, o) => { sent.push([p, o && o.json]); if (p === "/api/remote/ask") throw new Error("That isn't the number."); return { ...base, linked: true, asks: [waiting] }; };
+    add().click(); await wait(50);
+    ok("a wrong number is said in the card, which stays", JSON.stringify(sent.find(x => x[0] === "/api/remote/ask")) === '["/api/remote/ask",{"id":"a1","number":"000 000"}]' && !gone($("#newbrowser-wrong")) && $("#newbrowser-wrong").textContent === "That isn't the number." && !gone($("#newbrowser")) && !add().disabled);
+    api = async p => { if (p === "/api/remote/ask") throw new Error("Not that either."); return { ...base, linked: true, asks: [] }; };
+    add().click(); await wait(50);
+    ok("the last try: the card goes, and why is said", gone($("#newbrowser")) && !gone($("#err")) && $("#err-msg").textContent === "Not that either.");
+    $("#err").hidden = true; newBrowsers([waiting]);
+    api = async () => ({ ...base, linked: true, asks: [] });
+    field().value = "1"; add().click(); await wait(50);
+    ok("the right one: the card goes, and what to press next", gone($("#newbrowser")) && /is added\. Press Open it/.test($("#err-msg").textContent) && !$("#err img"));
+    $("#err").hidden = true; newBrowsers([waiting]); sent.length = 0;
+    api = async p => { sent.push(p); return { ...base, linked: true, asks: [], asks_closed: true }; };
+    $("#newbrowser-no").click(); await wait(20);
+    ok("It isn't me asks first", !sent.includes("/api/remote/ask-no"));
+    await wait(CONFIRM_MS + 60);
+    $("#newbrowser-no").click(); await wait(50);
+    ok("It isn't me: dropped, and what to do about Discord", sent.includes("/api/remote/ask-no") && gone($("#newbrowser")) && /change its password/.test($("#err-msg").textContent));
+    api = wasApi;
     afarSaid(null); afarSaid({}); $("#err").hidden = true; showRoom("settings");
+    show({ ...linked, asks_closed: true });
+    ok("closed: Settings says so, with Let them ask again", !gone($("#remote-closed-row")) && !gone($("#remote-allow")));
+    show(linked);
+    ok("... and nothing of it while open", gone($("#remote-closed-row")));
     show({ ...linked, unreadable: true });
     ok("an unreadable record: no buttons, and why", gone($("#remote-box")) && gone($("#remote-link")) && gone($("#remote-on")) && /can't be read/.test($("#set-remote-say").textContent));
     show(linked);

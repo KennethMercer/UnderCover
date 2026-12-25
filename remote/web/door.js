@@ -51,7 +51,26 @@ export async function ticket(token, pcid) {
 }
 
 export async function register(token, pcid, secretHash) { await post("/register", { token, pcid, secret_hash: secretHash }); }
-export async function unregister(token, pcid) { await post("/unregister", { token, pcid }); }
+// secretHash: what the PC's Link said of its secret, kept by the browser that opened it (store.js): a login alone unlinks nothing
+export async function unregister(token, pcid, secretHash) { await post("/unregister", { token, pcid, secret_hash: secretHash }); }
+
+// The PCs this account has linked (never a friend's): [{pcid, on, seen, key}]. seen: ms, to the day, 0 for never. key: the
+// PC's public key as the relay heard it, a HINT only: it is kept nowhere until the number has shown it is the PC's (remote.js).
+export async function pcs(token) {
+  const d = await post("/pcs", { token });
+  if (!Array.isArray(d.pcs)) throw new DoorError(SAY.bad, "bad");
+  const out = [];
+  for (const p of d.pcs.slice(0, 16)) {
+    if (!p || typeof p !== "object" || !/^[0-9a-f]{32}$/.test(p.pcid || "") || out.some(o => o.pcid === p.pcid)) continue;
+    let key = null;
+    if (typeof p.key === "string" && /^[A-Za-z0-9_-]{43}$/.test(p.key)) {
+      key = Uint8Array.from(atob(p.key.replace(/-/g, "+").replace(/_/g, "/") + "="), c => c.charCodeAt(0));
+      if (key.length !== 32 || key.every(b => b === 0)) key = null;
+    }
+    out.push({ pcid: p.pcid, on: p.on === true, seen: Number.isFinite(p.seen) && p.seen > 0 ? p.seen : 0, key });
+  }
+  return out;
+}
 
 // The relay vouches that this Discord account holds this device key, for this PC, for five minutes. cnf is the key's
 // SHA-256, as the PC checks it (core/remote.verify_assertion), never the key itself.

@@ -133,6 +133,15 @@ button.btn { border: 0; cursor: pointer; font: 600 16px var(--display); }
 .pc-more summary:hover { color: var(--fg); }
 .pc-more .btn { min-height: 38px; margin: 4px 8px 8px 0; padding: 0 14px; font-size: 14.5px; background: none; box-shadow: inset 0 0 0 1px var(--line); }
 .pc-more .btn:hover { background: var(--panel-2); }
+.not-added { box-shadow: inset 0 0 0 1px var(--line); background: none; padding-bottom: 16px; }
+/* asking to be added: the number to type on a device that is in */
+#asking { margin-bottom: 14px; }
+#asking h3 { margin-top: 0; }
+#asking .go { align-items: center; margin-top: 14px; }
+#ask-open:not([hidden]) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.ask-number { font: 700 44px/1.1 var(--mono, monospace); letter-spacing: .06em; margin: 6px 0 12px; }
+.ask-number[hidden] { display: none; }
+#own-none { max-width: 760px; }
 #no-pcs { max-width: 680px; border-left: 3px solid var(--accent); }
 .account { margin: 0; }
 body.has-pcs .hero { display: none; }

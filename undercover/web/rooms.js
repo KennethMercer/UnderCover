@@ -618,6 +618,7 @@ function renderRemote() {
     await removeDevice(b.dataset.remove, devices.find(d => d.id === b.dataset.remove)?.name);
   }));
   $("#remote-add-row").hidden = !s.linked || !!out;
+  $("#remote-closed-row").hidden = !s.linked || !s.asks_closed || (OWNER_AFAR() && !s.full_rights);   // (answering, and this, take full rights from afar)
   $("#remote-rights-row").hidden = !s.linked;
   $("#remote-rights").setAttribute("aria-checked", String(!!s.full_rights));
   $("#remote-name-row").hidden = !s.linked;
@@ -686,6 +687,47 @@ function afarSaid(fa) {
     guest ? { label: "Remove", run: () => removeGuest(guest, fa.last.who) } : null, true);
   if (R.room === "settings") loadRemote();
 }
+// New browsers that ask to be added (the status's new_browsers; core/remote.new_ask), said in any room until answered or
+// run out. The number is typed, never shown or offered here: only the browser it stands on can give it.
+function newBrowsers(list) {
+  list = Array.isArray(list) ? list : [];
+  const box = $("#newbrowser"), ids = list.map(a => a.id).join(" ");
+  if (box.dataset.ids !== ids) { box.dataset.ids = ids; $("#newbrowser-wrong").hidden = true; }
+  $("#newbrowser-two").hidden = list.length < 2;
+  const typed = $$("#newbrowser-list input").map(i => ({ id: i.dataset.askNumber, v: i.value, on: document.activeElement === i }));   // (a second ask leaves what's typed for the first)
+  if (phoneDraw("newbrowser-list", list.map(a => `
+    <div class="sys"><span><b>It calls itself ${esc(a.name)}</b>${facts([`Asked at ${new Date(a.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`])}</span>
+      <span class="acts"><input type="text" inputmode="numeric" autocomplete="off" maxlength="9" placeholder="Its number" aria-label="The number ${esc(a.name)} shows" data-ask-number="${esc(a.id)}"><button class="btn primary" type="button" data-ask="${esc(a.id)}">Add it</button></span></div>`).join(""))) {
+    $$("#newbrowser-list [data-ask]").forEach(b => { b.onclick = () => answerAsk(b.dataset.ask, list.find(a => a.id === b.dataset.ask).name); });
+    typed.forEach(t => { const i = $(`#newbrowser-list [data-ask-number="${t.id}"]`); if (i) { i.value = t.v; if (t.on) i.focus(); } });
+    $$("#newbrowser-list [data-ask-number]").forEach(i => { i.onkeydown = e => { if (e.key === "Enter") $(`#newbrowser-list [data-ask="${i.dataset.askNumber}"]`).click(); }; });
+  }
+  box.hidden = !list.length;
+}
+async function answerAsk(id, name) {
+  const field = $(`#newbrowser-list [data-ask-number="${id}"]`), b = $(`#newbrowser-list [data-ask="${id}"]`), wrong = $("#newbrowser-wrong");
+  if (b.disabled) return;
+  b.disabled = true; wrong.hidden = true;
+  try {
+    asksAnswered(await api("/api/remote/ask", { json: { id, number: field.value } }));
+    showError(`${name} is added. Press Open it on that browser.`, "UnderCover Remote", null, true);
+  } catch (e) {
+    // (the ask may be over with this: then its row goes, and what was said moves to the page's own line)
+    const st = await api("/api/remote").catch(() => null);
+    if (st) asksAnswered(st);
+    if (!st || (st.asks || []).some(a => a.id === id)) { wrong.textContent = e.message; wrong.hidden = false; field.select(); }
+    else showError(e.message, "That browser wasn't added");
+  } finally { b.disabled = false; }
+}
+function asksAnswered(st) {
+  newBrowsers(st.asks);
+  if (R.room === "settings") loadRemote(st); else RM.st = st;
+}
+confirmClick($("#newbrowser-no"), "Drop it? Click again", async () => {
+  asksAnswered(await api("/api/remote/ask-no", { json: {} }));
+  showError("No browser was added, and none can ask until you allow it in Settings. If you didn't ask, somebody may be signed in to your Discord: sign out everywhere there and change its password.",
+    "UnderCover Remote", { label: "Got it", run: () => { $("#err").hidden = true; } }, true);
+});
 // A device was removed: what came in through it is still in. It may have been lost, and the invite or the new device
 // somebody else's doing, so each guest and each device is named, with Remove when there is just one.
 function stillIn(st, id, name) {
@@ -743,6 +785,7 @@ $("#remote-invite-copy").onclick = async () => {
   setTimeout(() => { delete b.dataset.said; b.textContent = copyWord(); }, 3000);
 };
 $("#remote-on").onclick = remoteDo("/api/remote", { on: true }, "Couldn't turn Remote on");
+$("#remote-allow").onclick = remoteDo("/api/remote/ask-allow", {}, "Couldn't allow it");
 $("#remote-name").onchange = () => remoteDo("/api/remote/name", { name: $("#remote-name").value }, "Couldn't name this PC")();
 $("#remote-site").onchange = () => remoteDo("/api/remote/site", { site: $("#remote-site").value }, "Couldn't change the site")();
 $("#remote-rights").onclick = () => remoteDo("/api/remote/rights", { on: $("#remote-rights").getAttribute("aria-checked") !== "true" }, "Couldn't change full rights")();

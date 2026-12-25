@@ -13,6 +13,7 @@ import * as cfg from "../worker/config.js";
 import { Ledger, dayEnds } from "../worker/ledger.js";
 import { Relay, glue } from "../worker/relay.js";
 import * as door from "../worker/door.js";
+import * as session from "../web/session.js";
 import { SHELL_CHECKS } from "./shell-tests.js";
 
 const enc = new TextEncoder();
@@ -857,6 +858,65 @@ async function relayChecks() {
 
 // A guest's page budget: a vouch with "left": M lets M messages from the page through; the next one ends it as if the
 // PC had dropped it (the PC told), with nothing passed on and nothing spent. No "left" is no limit.
+// a new browser asks to be added (web/session.js), through the real Relay: the PC's handshake and HELLO in one message and
+// its answer in another are the two it may send about a page it hasn't let in, and the largest ASK fits the page's bytes
+async function askBudget() {
+  const k = await relayKit(), pc = await k.pc();
+  const pcKey = await noise.generateKey(), device = await noise.generateKey(), part = rand(32), proofKey = await auth.signer(await signingKit());
+  const proof = await auth.sign(proofKey, "uc-enrol", { sub: SUB(1), name: "\u6f22".repeat(200), aud: PC(1), cnf: auth.b64u(rand(32)), iat: 1800000000, exp: 1800000120 });
+  const plain = (type, o) => { const p = enc.encode(JSON.stringify(o)), out = new Uint8Array(5 + p.length); out[0] = type; out.set(p, 5); return out; };
+  let c = null, bytes = 0, up = 0, down = 0, hash = null, t = null;
+  // the PC's end, as core/remotelink.py sends it
+  const toPc = async raw => {
+    const s = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0, false);
+    for (const m of wire.unpack(raw.slice(4))) {
+      if (!t) {
+        const hs = await noise.Handshake.create({ initiator: false, s: pcKey, prologue: noise.prologue(PC(1)) });
+        await hs.readMessage(m);
+        const m2 = await hs.writeMessage();
+        hash = hs.handshakeHash;
+        t = new noise.Transport(...await hs.split());
+        const hello = await t.seal(plain(session.HELLO, { v: 1, enrol: true, ask: await session.askCommit(part) }));
+        down++;
+        await k.relay.webSocketMessage(pc, withS(s, wire.pack([m2, hello])).buffer);
+      } else {
+        const p = await t.open(m);
+        ok(p[0] === session.ASK, "an ASK");
+        const sent = JSON.parse(new TextDecoder().decode(p.slice(5)));
+        t.theirs = Uint8Array.from(atob(sent.r.replace(/-/g, "+").replace(/_/g, "/") + "="), x => x.charCodeAt(0));
+        down++;
+        await k.relay.webSocketMessage(pc, withS(s, wire.pack([await t.seal(plain(session.ASKED, { r: auth.b64u(part), left: 600 }))])).buffer);
+        await k.relay.webSocketMessage(pc, JSON.stringify({ t: "drop", s }));
+      }
+    }
+  };
+  class ThroughRelay {   // the page's socket: what it sends goes to the Relay, what the Relay sends or ends comes back
+    constructor() { this.start(); }
+    async start() {
+      c = await k.visitor(SUB(1));
+      const send = c.send.bind(c), close = c.close.bind(c);
+      c.send = x => { send(x); this.onmessage({ data: x.slice().buffer }); };
+      c.close = (code, reason) => { close(code, reason); this.onclose({ code, reason }); };
+      this.onopen();
+    }
+    send(data) {
+      const b = new Uint8Array(data);
+      up++; bytes += b.length;
+      this.q = (this.q || Promise.resolve()).then(async () => { const n = pc.data().length; await k.relay.webSocketMessage(c, b.slice().buffer); for (const m of pc.data().slice(n)) await toPc(m); });
+    }
+    close() {}
+  }
+  const s = session.Session.open({ relay: "wss://r/relay", pcid: PC(1), ticket: "t", pcKey: pcKey.pub, device, WebSocketImpl: ThroughRelay });
+  eq(await s.hello, { enrol: true, ask: true });
+  const got = await s.ask({ proof, name: "\u6f22".repeat(40) });
+  eq(got.number, await session.askNumber(hash, t.theirs, part), "one number at both ends");
+  eq([up, down], [2, 2], "messages each way");
+  ok(up <= cfg.PRE_MSGS && down <= cfg.PRE_PC_MSGS && bytes <= cfg.PRE_BYTES, `${bytes} bytes from the page`);
+  ok(c.closed, "and the page's place is free again");
+  eq(pc.closed, null, "the PC stays");
+  return `${up} messages and ${bytes} of ${cfg.PRE_BYTES} bytes from the page, ${down} from the PC`;
+}
+
 async function budgetChecks() {
   const k = await relayKit();
   const p = await k.pc();
@@ -1299,6 +1359,7 @@ const CHECKS = [
   ["the Relay: waiting sessions, counted messages, sleep, endings", relayChecks],
   ["the Relay and the Ledger: the owner, the PC's people and strangers wait apart", laneChecks],
   ["the Relay: a guest page's budget from its vouch", budgetChecks],
+  ["the Relay: a new browser asks to be added within a waiting page's allowance (web/session.js)", askBudget],
   ["the door (worker/door.js): what gets a ticket, what may connect", doorChecks],
   ...SHELL_CHECKS,
 ];

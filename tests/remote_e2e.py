@@ -50,7 +50,8 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from undercover.core import noise, relaywire, wsclient   # noqa: E402
+from undercover.core import noise, relaywire, remote, wsclient   # noqa: E402
+from undercover.core.remotelink import ASK, ASKED   # noqa: E402
 
 WEB = ROOT / "remote" / "web"
 SITE_HOST = "goundercover.app"
@@ -174,6 +175,10 @@ class World:
         self.verbose = False
         self.offline = 0         # (--shots) the next sockets the relay closes with 4001, the PC offline
         self.hold_hello = 0.0    # (--shots) seconds the PC waits before its HELLO
+        self.mine: dict | None = None   # this account's PC as /relay/pcs lists it ({on, key}); None: it lists none
+        self.takes_asks = True   # HELLO offers an ask to a browser the PC doesn't know
+        self.drop_asks = 0       # the next asks the relay drops before the PC's answer
+        self.asks: list[tuple[bytes, str]] = []   # (device key, the number the PC waits for)
         self.readies = 0         # READY frames seen (a known device sends one after HELLO)
 
     def note(self, text: str):
@@ -402,20 +407,22 @@ class PcSession:
             with self.lock:
                 self.conn.send(relaywire.pack([m2]))
                 self.t = noise.Transport(*self.hs.split())
+            self.hash = self.hs.handshake_hash
             self.hs = None
             self.record["device_key"] = self.key
             if self.key in w.devices:
                 return self._open()
             self.state = "enrol"
             self.record["enrol_asked"] = True
-            return self.send(HELLO, 0, jbytes({"v": 1, "enrol": True}))
+            self.part = secrets.token_bytes(32)
+            return self.send(HELLO, 0, jbytes({"v": 1, "enrol": True, **({"ask": b64u(remote.ask_commit(self.part))} if w.takes_asks else {})}))
         plain = self.t.open(msg)
         if len(plain) < HEAD:
             return self.close()
         kind, sid = struct.unpack(">BI", plain[:HEAD])
         body = plain[HEAD:]
         if self.state == "enrol":
-            return self._enrol(body) if kind == ENROL and sid == 0 else self.close()
+            return self._enrol(body) if kind == ENROL and sid == 0 else self._ask(body) if kind == ASK and sid == 0 else self.close()
         if kind == READY and sid == 0 and not body:   # a known device's first sealed frame
             w.readies += 1
             return
@@ -452,6 +459,21 @@ class PcSession:
         else:
             w.errors.append(f"an unknown frame {kind:#x}")
             self.close()
+
+    def _ask(self, body: bytes):
+        w = self.w
+        b = json.loads(body.decode("utf-8"))
+        cnf = b64u(hashlib.sha256(self.key).digest())
+        if not w.takes_asks or not any(c == cnf and a == b.get("proof") for c, a in w.asserts):
+            w.errors.append(f"an ASK refused: {str(b)[:200]}")
+            return self.close(error="That proof of who you are wasn't accepted.")
+        w.asks.append((self.key, remote.ask_number(self.hash, remote.unb64u(b["r"]), self.part)))
+        self.record["asked"] = True
+        if w.drop_asks > 0:
+            w.drop_asks -= 1
+            return self.close()
+        self.send(ASKED, 0, jbytes({"r": b64u(self.part), "left": 600}))
+        self.close()
 
     def _enrol(self, body: bytes):
         w = self.w
@@ -736,6 +758,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(200, {"ticket": t})
         if not known:
             return self._json(403, {"error": "refused"})
+        if path == "/relay/pcs":
+            return self._json(200, {"pcs": [] if w.mine is None else [{"pcid": w.pcid, "on": True, "seen": 0, "key": b64u(w.pc_pub), **w.mine}]})
         if b.get("pcid") != w.pcid:
             return self._json(400, {"error": "bad"})
         if path == "/relay/register":
@@ -744,6 +768,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             w.registered.append(b["pcid"])
             return self._json(200, {"ok": True})
         if path == "/relay/unregister":
+            if b.get("secret_hash") != w.secret_hash:   # (a login alone unlinks nothing)
+                return self._json(403, {"error": "refused"})
             w.unregistered.append(b["pcid"])
             return self._json(200, {"ok": True})
         if path == "/relay/assert":
@@ -1245,6 +1271,67 @@ def forget(run: Run, page: Page, w: World):
     run.ok(w.unregistered == [w.pcid], "Forget unlinked the PC this browser had linked to Discord", w.unregistered)
 
 
+def new_browser(run: Run, page: Page, w: World):
+    """A browser that is signed in and not added (this one, after Forget): its owner's PC is listed, it asks, the owner
+    types the number on a device that is in (here: the check does it at the stand-in PC), and it opens on a press."""
+    row = "(() => { const li = document.querySelector('#pcs .not-added'); return li ? [li.querySelector('b').textContent, li.querySelector('.pc-meta').textContent, !!li.querySelector('button')] : null; })()"
+    said = "document.getElementById('ask-say').textContent"
+    home = lambda: page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
+    press = "document.querySelector('#pcs .not-added button').click()"
+    n = len(w.sessions)
+    for mine, want, button in (({"on": False}, "Start UnderCover on that PC", False), ({"key": None}, "Update UnderCover on that PC", False), ({}, "isn't added yet", True)):
+        w.mine = mine
+        home()
+        page.until(f"!!{row}", "the account's own PC is listed")
+        got = page.js(row)
+        run.ok(got[0] == ("Your PC (online)" if mine.get("on", True) else "Your PC (offline)") and want in got[1] and got[2] is button,
+               f"the PC that isn't added is listed ({'online' if mine.get('on', True) else 'offline'}{', no key' if 'key' in mine else ''})", got)
+        run.ok(page.js(SHOWN.format("no-pcs")) is False, "... and nothing says there are no PCs")
+    run.ok(len(w.sessions) == n and not w.asks, "listing it connects to nothing and asks nothing")
+    # the PC says it knows this browser: the key is only a hint, so that opens nothing and keeps nothing
+    page.js(press)
+    page.until(f"{said}.includes('has this browser already')", "a hello instead of an ask opens nothing")
+    run.ok(not w.asks and page.js("document.querySelectorAll('#pcs .not-added').length") == 1 and not page.js("document.body.classList.contains('in-pc')"),
+           "a PC known only by the relay's word is not opened or kept")
+    w.devices.clear()
+    # asks are closed on the PC
+    again = "document.getElementById('ask-over').click()"
+    w.takes_asks = False
+    page.js(again)
+    page.until("document.getElementById('asking').hidden && !!document.querySelector('#pcs .not-added button:not([disabled])')", "Start over")
+    page.js(press)
+    page.until(f"{said}.includes(\"isn't taking new browsers\")", "a PC that takes no asks says so")
+    w.takes_asks = True
+    # dropped on the way: said, and not asked again by itself
+    w.drop_asks = 1
+    page.js(again)
+    page.until("!!document.querySelector('#pcs .not-added button:not([disabled])')", "Start over")
+    page.js(press)
+    page.until(f"{said}.startsWith(\"This browser wasn't added\")", "a dropped ask is said")
+    n = len(w.sessions)
+    time.sleep(2.0)
+    run.ok(len(w.asks) == 1 and len(w.sessions) == n and page.js(SHOWN.format("ask-number")) is False, "it is not asked again without a press, and no number shows", len(w.asks))
+    # the number, and both ways it isn't opened yet
+    page.js(again)
+    page.until("!!document.querySelector('#pcs .not-added button:not([disabled])')", "Start over")
+    page.js(press)
+    page.until(SHOWN.format("ask-number"), "the number")
+    key, number = w.asks[-1]
+    run.ok(page.js("document.getElementById('ask-number').textContent") == f"{number[:3]} {number[3:]}", "the browser shows the number the PC waits for")
+    page.js("document.getElementById('ask-open-go').click()")
+    page.until("document.getElementById('ask-left').textContent.startsWith('Not added yet')", "Open it too early says so")
+    w.devices[key] = "Chrome"   # (typed on a device that is in)
+    n = len(w.sessions)
+    time.sleep(2.0)
+    run.ok(len(w.sessions) == n and page.js("document.querySelectorAll('#pcs .not-added').length") == 1, "added at the PC, it still waits for a press here, and keeps nothing")
+    page.js("document.getElementById('ask-open-go').click()")
+    page.until("document.body.classList.contains('in-pc') && document.getElementById('pc-state').textContent === 'Connected'", "Open it opens the PC", timeout=30, stop=SHELL_STATE)
+    home()
+    page.until("document.querySelectorAll('#pcs .pc').length === 1", "the list")
+    got = page.js("[document.querySelector('#pcs .pc b').textContent, document.querySelector('#pcs .pc .pc-meta').textContent, document.querySelectorAll('#pcs .not-added').length]")
+    run.ok(got[0] == "\u201cTESTPC\u201d" and "Yours" in got[1] and got[2] == 0, "from now on it is one of this browser's PCs", got)
+
+
 def second_visit(run: Run, page: Page, w: World):
     enrolled = sum(1 for s in w.sessions if s["enrolled"])
     n = len(w.sessions)
@@ -1362,6 +1449,16 @@ def stills(page: Page, w: World, folder: Path):
     page.cdp.call("Page.reload", session=page.s)
     page.until(SHOWN.format("no-pcs"), "no PCs")
     shoot(page, folder, "no-pcs")
+    # 11 the account's own PC, on a browser that isn't added; then the number it shows
+    w.mine = {}
+    w.devices.clear()
+    page.cdp.call("Page.reload", session=page.s)
+    page.until("!!document.querySelector('#pcs .not-added button')", "the PC that isn't added")
+    shoot(page, folder, "not-added")
+    page.js("document.querySelector('#pcs .not-added button').click()")
+    page.until(SHOWN.format("ask-number"), "the number")
+    shoot(page, folder, "asking")
+    w.mine = None
     # 10 the same page somewhere else (a copy without our headers): it says where it works
     page.cdp.call("Page.navigate", {"url": f"https://{OFF_HOST}/undercover/"}, session=page.s)
     page.until(SHOWN.format("offsite"), "the offsite note")
@@ -1412,6 +1509,7 @@ def main(argv=None) -> int:
             first_visit(run, page, w, a.shots, frame_checks=(WEB / "shim.js").is_file())
             second_visit(run, page, w)
             forget(run, page, w)
+            new_browser(run, page, w)
             run.ok(not w.errors, "the stand-in PC saw no protocol errors", w.errors)
         except KeyboardInterrupt:
             return 0
