@@ -1,0 +1,141 @@
+# The Windows installer, built from this repository on GitHub's runner by the same installer\build.ps1 as a local build.
+# Every input is in git or fetched against a SHA-256 kept in git or here: Inno Setup at one pinned version (its hash and
+# its publisher's signature checked), the build's few Python packages from the installer's own hashed list, and the
+# demo voice's model files checked against their manifest. The run's artifact is the unsigned exe and its SHA-256, and
+# the hash is printed in the log; nothing secret is used here (a release is signed off this machine). Two builds of the
+# same packed files make the same bytes (build.ps1 -Reproducible: every packed file dated by the last commit that changed
+# any of them), so a local build can be checked against this one. Run by hand or by pushing a v* tag, never by a pull
+# request. Each action is pinned by its full commit SHA (the tag in the comment, checked with git
+# ls-remote).
+name: installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Inno Setup 6.7.3 (the maintainers' local builds use the same): GitHub's digest of the release asset, and the
+  # Authenticode publisher its files are signed by
+  INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+  INNO_SHA256: 9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732
+  INNO_SIGNER: "CN=Pyrsys B.V., O=Pyrsys B.V., S=Noord-Holland, C=NL"
+  # the demo voice's model files (too large for git; undercover/assets/demo-voice/agent-smoke/manifest.json pins them)
+  DEMO_VOICE_URL: https://github.com/KennethMercer/UnderCover/releases/download/demo-voice-2026-10-13
+
+jobs:
+  build:
+    if: github.repository == 'KennethMercer/UnderCover'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Line endings as a Windows checkout has them (the packed files are the working copies)
+        shell: pwsh
+        run: git config --global core.autocrlf true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # (the whole history: -Reproducible dates the files by the last commit that changed them)
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97   # v7.0.0
+        with:
+          python-version: "3.12.10"
+
+      - name: A tag is the version it names
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $ver = (Get-Content undercover\VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_NAME -cne "v$ver") { throw "the tag $env:GITHUB_REF_NAME isn't v$ver (undercover\VERSION)" }
+
+      - name: The build's Python (its packages from the installer's pinned, hashed list)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # what the build's steps import: the add-ons and models registries (requests, numpy) and nothing heavier
+          $want = 'requests', 'urllib3', 'idna', 'charset-normalizer', 'certifi', 'numpy'
+          $keep = $false; $pins = @(); $found = @()
+          foreach ($l in Get-Content installer\requirements\common.txt) {
+            if ($l -match '^([A-Za-z0-9_.\-]+)==') { $keep = $want -contains $Matches[1].ToLower(); if ($keep) { $found += $Matches[1].ToLower() } }
+            elseif ($l -notmatch '^\s') { $keep = $false }
+            if ($keep) { $pins += $l }
+          }
+          $missing = $want | Where-Object { $found -notcontains $_ }
+          if ($missing) { throw "not in installer\requirements\common.txt: $missing" }
+          $pins | Set-Content "$env:RUNNER_TEMP\build-req.txt"
+          python -m venv "$env:RUNNER_TEMP\buildpy"
+          & "$env:RUNNER_TEMP\buildpy\Scripts\python.exe" -m pip install --no-deps --require-hashes -c installer\constraints.txt -r "$env:RUNNER_TEMP\build-req.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: The demo voice's model files, checked against its manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'undercover\assets\demo-voice\agent-smoke'
+          $manifest = Get-Content "$dir\manifest.json" -Raw | ConvertFrom-Json
+          foreach ($name in 'model.pth', 'model.index') {
+            $pin = $manifest.files.$name
+            Invoke-WebRequest "$env:DEMO_VOICE_URL/$name" -OutFile "$dir\$name"
+            $got = (Get-FileHash "$dir\$name" -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $pin.sha256 -or (Get-Item "$dir\$name").Length -ne $pin.size) { throw "$name isn't the one manifest.json pins ($got)" }
+            Write-Host "$name $got"
+          }
+
+      - name: Inno Setup, the pinned version, checked
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest $env:INNO_URL -OutFile $exe
+          $got = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:INNO_SHA256) { throw "Inno Setup's download isn't the pinned one ($got)" }
+          $sig = Get-AuthenticodeSignature $exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -cne $env:INNO_SIGNER) { throw "Inno Setup's signature: $($sig.Status), $($sig.SignerCertificate.Subject)" }
+          $dir = "$env:RUNNER_TEMP\inno"
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', '/NOICONS', "/DIR=`"$dir`"", "/LOG=`"$env:RUNNER_TEMP\inno-install.log`"" -Wait -PassThru
+          if ($p.ExitCode) { throw "Inno Setup's install failed ($($p.ExitCode))" }
+          $sig = Get-AuthenticodeSignature "$dir\ISCC.exe"
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -cne $env:INNO_SIGNER) { throw "ISCC.exe's signature: $($sig.Status)" }
+
+      - name: Build (installer\build.ps1, as a local build runs it)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\installer\build.ps1 -Python "$env:RUNNER_TEMP\buildpy\Scripts\python.exe" -Iscc "$env:RUNNER_TEMP\inno\ISCC.exe" -Reproducible
+
+      - name: What was built is what is in git (the generated lists included)
+        shell: pwsh
+        run: |
+          $changed = git status --porcelain --untracked-files=all
+          if ($changed) { $changed; throw "the build changed or added files in the checkout: the commit's own lists are out of date" }
+
+      - name: SHA-256
+        id: hash
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = (Get-Content undercover\VERSION -Raw).Trim()
+          $exe = Get-Item "installer\dist\UnderCover-Setup-$ver.exe"
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$sha *$($exe.Name)" | Set-Content -Encoding ascii "installer\dist\$($exe.Name).sha256"
+          Write-Host "SHA-256 $sha  $($exe.Name)  $($exe.Length) bytes  commit $env:GITHUB_SHA"
+          "SHA-256 ``$sha`` $($exe.Name) ($($exe.Length) bytes), commit $env:GITHUB_SHA" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "name=UnderCover-Setup-$ver" | Add-Content $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.hash.outputs.name }}
+          path: |
+            installer/dist/UnderCover-Setup-*.exe
+            installer/dist/UnderCover-Setup-*.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
