@@ -5923,8 +5923,12 @@ def u_layout():
     if not files:
         return "not a git checkout: skipped"
     top = sorted({f.split("/")[0] for f in files})
-    assert top == [".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "docs", "installer", "remote", "scripts", "tests",
+    assert top == [".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "docs", "installer", "remote", "scripts", "tests",
                    "undercover"], top   # (remote/: UnderCover Remote's browser and relay code, 2026-12)
+    # .gitattributes (1.3.0): the site's signed release file and its signature keep their exact bytes through git
+    signed = ["remote/web/release.json", "remote/web/release.json.sig"]
+    said = subprocess.run(["git", "check-attr", "text", "--", *signed], cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout.splitlines()
+    assert said == [f"{f}: text: unset" for f in signed], said
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
     assert sorted(f for f in files if f.startswith("tests/")) == ["tests/enrol_cross.json", "tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
@@ -9502,8 +9506,8 @@ def isolated_data():
     # pause test saw the user's never-ask list), and a test's set_values must not leak into the checks after it
     saved = (copy.deepcopy(config.CONFIG), config.CONFIG_FILE, storage.ALLOWED_ROOTS)
     with tempfile.TemporaryDirectory(prefix="uc-smoke-") as td:
-        t = Path(td)
-        app = t / "app"
+        t = Path(td).resolve()   # (by its real path: GitHub's runner names its temp folder C:\Users\RUNNER~1\..., and a
+        app = t / "app"          # file's real path is never inside a folder spelled that way; sandbox_server does the same)
         keys = {"models_dir": "models", "cache_dir": "cache", "output_dir": "output", "logs_dir": "logs", "uploads_dir": "uploads"}
         cfg = t / "config.toml"   # a minimal config of its own: never a copy of the real one (it holds the real paths)
         cfg.write_text("[paths]\n" + "".join(f"{k} = '{app / v}'\n" for k, v in keys.items())
@@ -21485,7 +21489,7 @@ def u_share_marks():
     guest = lambda pid: SimpleNamespace(remote=False, device=None, afar={"label": "Robin", "name": "Phone", "owner": False, "pid": pid})
     owner_afar = SimpleNamespace(remote=False, device=None, afar={"label": "Test Owner", "name": "Phone", "owner": True, "full": True, "pid": None})
     before = getattr(jobs.ORIGIN, "h", None)
-    with isolated_data():
+    with isolated_data(), _audio_reads():
         try:
             # where a mark comes from
             jobs.ORIGIN.h = None
@@ -21856,7 +21860,7 @@ def u_guest_reach():
         assert guest.may(theirs, ROBIN) and not guest.may(theirs, DANA) and not guest.may(mine, ROBIN) and guest.visible([mine, theirs], ROBIN) == [theirs]
         assert guest.holds({"holders": ["pc", ROBIN]}, ROBIN) and not guest.holds({"holders": ["pc", ROBIN]}, DANA) and not guest.holds({}, ROBIN)
         assert not guest.holds({"holders": ROBIN}, ROBIN) and not guest.holds({"holders": [[ROBIN], 5, None]}, ROBIN) and not guest.holds(None, ROBIN)
-        with isolated_data():
+        with isolated_data(), _audio_reads():
             n = [0]
 
             def cover(who, tag):
@@ -22291,7 +22295,7 @@ def u_guest_bounds():
         guest.spend(ROBIN, {"searches": 1}, now=t + 10 * guest.HOUR)
         assert set(guest._SPENT) == {(ROBIN, "searches")}, "what aged out is still held"
         # everything of a guest's on the disk
-        with isolated_data():
+        with isolated_data(), _audio_reads():
             n = [0]
 
             def cover(who, tag):
@@ -22609,7 +22613,7 @@ def _guest_gate():
        "voice on the PC by a list of keys, without where it came from, the owner's thumbs or its training; SpeakEasy's voices, Readers, plan and estimate by "
        "their keys, a text too long refused before anything is planned, and the engine's own refusal said only when it names nothing of the PC's")
 def u_guest_reads():
-    with isolated_data():
+    with isolated_data(), _audio_reads():
         return _guest_reads()
 
 
@@ -25009,7 +25013,7 @@ def u_remote_shares():
        "only if they hold it, under their own name for it and with nobody else's; the Library's lists and header count their things and say nothing "
        "of the PC; the covers page starts from the shipped values; a live event carries no log, settings or result")
 def u_guest_views():
-    with isolated_data():   # (it finishes jobs: a finished job writes its time record under cache_dir)
+    with isolated_data(), _audio_reads():   # (it finishes jobs: a finished job writes its time record under cache_dir)
         return _guest_views()
 
 
