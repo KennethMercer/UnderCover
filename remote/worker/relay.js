@@ -18,6 +18,8 @@
 //     PC's owner, an account the PC knows, a stranger), each with PRE_PER_PC places and PRE_PER_IP of them from one
 //     address, so strangers waiting can't keep the owner or the PC's people out. The "open" note tells the PC the
 //     lane ({"t":"open","s":N} and "own": true or "known": true), for its own waiting places;
+//   - the PC's public key, as its own connection says it ({"t":"key","k":"<base64url>"}), goes to the Ledger once per
+//     connection, for a new browser of its owner's to take as a hint (the Ledger's pcs); any other spelling is ignored;
 //   - the Ledger is told promptly what it needs to keep the day fair: the PC's vouches (every REPORT_AFTER of them,
 //     and as the PC goes), that the PC has gone (so the next visitors are told "offline" by the Ledger, cheaply), and
 //     any visitor it had let through that this object turned away (so that visitor's prepaid cost comes back).
@@ -25,13 +27,14 @@
 // Everything this object must remember between messages lives on the sockets themselves (their attachments), so it
 // can sleep (WebSocket Hibernation) between messages at no cost and lose nothing. When the PC's connection ends,
 // what it had paid for and not used is kept ("left") for its next connection.
-//   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen }   (own: the owner's account; vouched: {sub: n};
-//                        gen: the Ledger's number for this connection of the PC)
-//   a visitor's socket:  { r: "c", s, sub, ip, l, auth, t0, pm, pb, pp, u [, left, sent] }   (l: its lane, own, known or
-//                        pre; left/sent: only when its vouch carried "left"; sent counts what was passed on, while u
-//                        is zeroed each time it is told)
+//   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen [, k] }   (own: the owner's account; vouched:
+//                        {sub: n}; gen: the Ledger's number for this connection of the PC; k: its key note was told)
+//   a visitor's socket:  { r: "c", s, sub, ip, n, l, auth, t0, pm, pb, pp, u [, left, sent] }   (n: 16 hex of its wide
+//                        address's hash, for the owner's count; l: its lane, own, known or pre; left/sent: only when
+//                        its vouch carried "left"; sent counts what was passed on, while u is zeroed each time it is told)
 
 import { CLOSE, BLOCK, MAX_RELAY, MAX_NOTE, PRE_MSGS, PRE_PC_MSGS, PRE_BYTES, PRE_SECONDS, PRE_PER_IP, PRE_PER_PC, SESSIONS, REPORT_AFTER } from "./config.js";
+import { KEY } from "./ledger.js";
 
 const REASON = {
   [CLOSE.replaced]: "another connection took over", [CLOSE.offline]: "the PC went dark", [CLOSE.preauth]: "not let in",
@@ -69,6 +72,7 @@ const total = m => Object.values(m || {}).reduce((a, n) => a + n, 0);
 const figure = v => Number.isInteger(v) && v >= 0 ? v : 0;
 const LANES = ["own", "known", "pre"];
 const laneOf = a => LANES.includes(a && a.l) ? a.l : "pre";   // (a socket from before lanes: a stranger)
+const netOf = v => /^[0-9a-f]{16}$/.test(v || "") ? v : "-";   // (none given: the Ledger's "-")
 
 export class Relay {
   constructor(state, env, clock = () => Date.now()) {
@@ -82,7 +86,7 @@ export class Relay {
   // The door has checked the ticket and says who this is in X-UC-* headers of its own (for a PC, sub is its owner).
   async fetch(request) {
     const h = request.headers;
-    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "", gen: Number(h.get("X-UC-Gen")) || 0, lane: laneOf({ l: h.get("X-UC-Lane") }) };
+    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "", net: netOf(h.get("X-UC-Net")), gen: Number(h.get("X-UC-Gen")) || 0, lane: laneOf({ l: h.get("X-UC-Lane") }) };
     if (who.role === "kick") {   // the PC was unlinked: its connection and its sessions end now
       this.closeAll(CLOSE.unknown, false);
       await this.keeping;
@@ -172,7 +176,7 @@ export class Relay {
     pa.next = s >= 0xFFFFFFFF ? 1 : s + 1;
     pc.serializeAttachment(pa);
     this.ctx.acceptWebSocket(ws, ["c", "s" + s]);
-    ws.serializeAttachment({ r: "c", s, sub: who.sub, ip: who.ip, l: who.lane, auth: false, t0: now, pm: 0, pb: 0, pp: 0, u: 0 });
+    ws.serializeAttachment({ r: "c", s, sub: who.sub, ip: who.ip, n: netOf(who.net), l: who.lane, auth: false, t0: now, pm: 0, pb: 0, pp: 0, u: 0 });
     note(pc, who.lane === "own" ? { t: "open", s, own: true } : who.lane === "known" ? { t: "open", s, known: true } : { t: "open", s });
   }
 
@@ -302,11 +306,12 @@ export class Relay {
 
   // The PC's own word about a session: {"t":"auth","s":N} vouches for it (with "left": M, a budget of M messages from
   // the page; a second vouch changes nothing), {"t":"left","s":N,"left":M} sets a let-in page's budget again (M the
-  // whole count it may reach), {"t":"drop","s":N} ends it.
+  // whole count it may reach), {"t":"drop","s":N} ends it. {"t":"key","k":K} is about the PC itself (keyNote).
   async fromPcNote(pc, text) {
     if (text.length > MAX_NOTE) return this.end(pc, 1009);
     let n;
     try { n = JSON.parse(text); } catch { n = null; }
+    if (n && n.t === "key") return (await this.spend()) ? this.keyNote(pc, n.k) : undefined;
     const c = n && Number.isInteger(n.s) ? this.session(n.s) : null;
     const a = c ? att(c) : null;
     if (a && !a.auth) {   // about a waiting session: paid for as it connected
@@ -331,10 +336,24 @@ export class Relay {
       if ("left" in n) { a.left = figure(n.left); a.sent = 0; }
       c.serializeAttachment(a);
       const pa = att(pc);
-      pa.vouched = merge(pa.vouched, { [(laneOf(a) === "known" ? "k:" : "") + a.sub]: 1 });   // (a known one's cost is the PC's already)
+      // (a known one's cost is the PC's already; the owner's own gives its address's unvouched place back)
+      const lane = laneOf(a);
+      pa.vouched = merge(pa.vouched, { [lane === "known" ? "k:" + a.sub : lane === "own" ? a.sub + "@" + netOf(a.n) : a.sub]: 1 });
       pc.serializeAttachment(pa);
       if (total(pa.vouched) >= REPORT_AFTER) await this.report(pc);
     }
+  }
+
+  // The PC's public key, from its own connection: told to the Ledger the first time this connection says it (a repeat
+  // is ignored, so a PC can't make the Ledger busy), in the one spelling only. The Ledger keeps it if the connection
+  // is still the PC's current one; no answer and it can be said again.
+  async keyNote(pc, k) {
+    const pa = att(pc);
+    if (!pa || pa.done || pa.k || typeof k !== "string" || !KEY.test(k)) return;
+    pa.k = true;
+    pc.serializeAttachment(pa);
+    const got = await this.tell({ op: "key", pcid: pa.pcid, owner: pa.own, gen: pa.gen || 0, k });
+    if (!got) { const now = att(pc); if (now && !now.done) { now.k = false; pc.serializeAttachment(now); } }
   }
 
   async webSocketClose(ws, code) {
