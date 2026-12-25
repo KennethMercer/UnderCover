@@ -305,6 +305,7 @@ function seStart(job, plan, estimate, resumed = false) {
         $("#se-dl-note").textContent = `saved as “${ev.result.file}” (SafeHouse → Speech)`;
         $("#se-track").classList.add("done");
         seKeepShow();
+        if (typeof guestDone === "function") guestDone($("#se-now"));   // (guest.js)
         seLoadRecent();
       } else if (ev.state === "done") {   // made, and only that got through (the stream was lost): it's in the list
         $("#se-progress").textContent = "done: it's under Recent";
