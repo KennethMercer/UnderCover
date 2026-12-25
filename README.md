@@ -33,8 +33,9 @@ which you switch on from the top bar.
 ## Installing
 
 1. Run `UnderCover-Setup-1.3.0.exe`. It installs for your Windows user only, in `%LOCALAPPDATA%\UnderCover`, and does
-   not need administrator rights. The installer is not signed, so Windows may show a warning; choose More info and
-   then Run anyway.
+   not need administrator rights. The installer doesn't carry a Windows publisher signature yet, so Windows may show a
+   warning; choose More info and then Run anyway. Updates from inside UnderCover are different: the app installs one
+   only if it's signed with UnderCover's own release key.
    To check the download first, run `Get-FileHash` on it in PowerShell and compare the SHA-256 with the one on the
    release page.
 2. Choose where your files are kept. The defaults are fine. Optional add-ons are off. Ticking one accepts its licence,
