@@ -230,12 +230,12 @@ async function post(request, env, path, ip, now) {
   return reply(200, { ok: true });
 }
 
-// A login's own PCs (one Ledger call, charged to the account and held to LOOKS_PER_HOUR). Only from the shell.
+// A login's own PCs (one Ledger call, charged to its PCs' share and held to LOOKS_PER_HOUR). Only from the shell.
 async function pcs(env, b, origin, now) {
   if (!b) return reply(400, BAD);
   if (!SITES.includes(origin)) return reply(403, REFUSED);
   const who = await verifyLogin(b.token, jwks, now);
-  const no = closed(now, "resting", "sub:" + who.sub, "looks:" + who.sub);
+  const no = closed(now, "resting", "pc:" + who.sub, "looks:" + who.sub);
   if (no) return refusal(no);
   const got = await ledger(env, { op: "pcs", sub: who.sub }, who.sub);
   if (!got.ok || !Array.isArray(got.pcs)) return refusal(got);

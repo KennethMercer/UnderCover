@@ -310,10 +310,12 @@ export class Ledger {
 
   // An account's own PCs, for a browser of theirs that isn't added to them yet: [{pcid, on, seen, key}], seen when it
   // was last seen, in ms cut to its UTC day (0: never), key null when its connection hasn't said one (an older app).
-  // Charged to the account, and LOOKS_PER_HOUR of them an hour.
+  // LOOKS_PER_HOUR of them an hour, charged to the account's PCs' share, not its share as a visitor (which its login
+  // can spend anywhere: that mustn't keep a new browser of the owner's from its PCs).
   async pcs(d, { sub }) {
     if (!SUB.test(sub || "")) return BAD;
-    if (add(d.sub, sub, 1) > PER_SUB) return this.rest("sub");
+    if ((d.own[sub] || 0) + 1 > PER_PC) return this.rest("pc");
+    add(d.own, sub, 1);
     const now = this.clock(), hour = Math.floor(now / HOUR), e = d.looks[sub];
     const n = Array.isArray(e) && e[0] === hour ? e[1] : 0;
     if (n >= LOOKS_PER_HOUR) return this.rest("looks", hourEnds(now));

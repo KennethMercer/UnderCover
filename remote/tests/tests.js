@@ -678,7 +678,7 @@ async function pcsChecks() {
   await v.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   let n = 0, r;
   while ((r = await v.ask({ op: "pcs", sub: SUB(1) })).ok) n++;
-  eq([n, r.why, r.until, v.day().sub[SUB(1)]], [cfg.LOOKS_PER_HOUR, "looks", hourEnds(DEC20), 1 + cfg.LOOKS_PER_HOUR + 1]);
+  eq([n, r.why, r.until, v.day().sub[SUB(1)], v.day().own[SUB(1)]], [cfg.LOOKS_PER_HOUR, "looks", hourEnds(DEC20), 1, cfg.LOOKS_PER_HOUR + 1]);   // (charged to its PCs' share, the refused one too)
   v.clock.now = hourEnds(DEC20);
   eq((await v.ask({ op: "pcs", sub: SUB(1) })).ok, true);
 
@@ -1493,7 +1493,12 @@ async function ownerShareChecks() {
   w.setDay({ ...w.day(), sub: { [SUB(1)]: cfg.PER_SUB, [SUB(2)]: cfg.PER_SUB } });
   eq([await visit(SUB(1)), await visit(SUB(1), PC(1), "e".repeat(64))], [{ ok: true, lane: "own" }, { ok: true, lane: "own" }]);
   eq([(await visit(SUB(1), PC(3))).why, (await visit(SUB(2))).why], ["sub", "sub"]);
-  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(2), hash: HASH(2) })).why, "sub");   // (what else its login does waits)
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(2), hash: HASH(2) })).why, "sub");   // (what else its login does waits...)
+  const own = w.day().own[SUB(1)];
+  eq([(await w.ask({ op: "pcs", sub: SUB(1) })).pcs.length, w.day().own[SUB(1)] - own], [1, 1]);   // (...but its PCs' list: the PCs' share's)
+  w.setDay({ ...w.day(), own: { ...w.day().own, [SUB(1)]: cfg.PER_PC } });
+  eq((await w.ask({ op: "pcs", sub: SUB(1) })).why, "pc");
+  w.setDay({ ...w.day(), own: { ...w.day().own, [SUB(1)]: own + 1 } });
   // ...and its sessions there aren't ended: a grant blocks other accounts only
   eq((await w.ask({ op: "grant", pcid: PC(1), owner: SUB(1), subs: { [SUB(1)]: 5, [SUB(2)]: 5 } })).blocked, [SUB(2)]);
   eq([w.day().sub[SUB(1)], w.day().sub[SUB(2)]], [cfg.PER_SUB + 4, cfg.PER_SUB + 6]);   // (its own messages at its PC: the PCs' share's, not its own)
