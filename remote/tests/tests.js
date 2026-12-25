@@ -1496,6 +1496,7 @@ async function ownerShareChecks() {
   eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(2), hash: HASH(2) })).why, "sub");   // (what else its login does waits)
   // ...and its sessions there aren't ended: a grant blocks other accounts only
   eq((await w.ask({ op: "grant", pcid: PC(1), owner: SUB(1), subs: { [SUB(1)]: 5, [SUB(2)]: 5 } })).blocked, [SUB(2)]);
+  eq([w.day().sub[SUB(1)], w.day().sub[SUB(2)]], [cfg.PER_SUB + 4, cfg.PER_SUB + 6]);   // (its own messages at its PC: the PCs' share's, not its own)
   eq((await w.ask({ op: "grant", pcid: PC(3), owner: SUB(3), subs: { [SUB(1)]: 5 } })).blocked, [SUB(1)]);   // (as a visitor elsewhere it is)
   return "the owner at their own PC: not refused for the account's share, nor ended by a grant; made-up pcids per address";
 }

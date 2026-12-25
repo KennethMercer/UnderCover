@@ -216,7 +216,8 @@ export class Ledger {
   // known at this PC from today. The owner's own sessions (prepaid from its share) only give their connections back to
   // that address's OWN_WAIT_PER_SUB. Nonsense is ignored.
   async settle(d, owner, pcid, subs, vouched) {
-    for (const [sub, n] of counts(subs)) if (SUB.test(sub) && Number.isInteger(n) && n > 0 && n <= BLOCK) add(d.sub, sub, n);
+    // (the owner's own messages at their PC are paid from the PCs' share, by the grants: not their share as a visitor)
+    for (const [sub, n] of counts(subs)) if (sub !== owner && SUB.test(sub) && Number.isInteger(n) && n > 0 && n <= BLOCK) add(d.sub, sub, n);
     const learnt = [];
     for (const [key, n] of counts(vouched)) {
       const known = key.startsWith("k:"), [sub, net = null] = (known ? key.slice(2) : key).split("@");
