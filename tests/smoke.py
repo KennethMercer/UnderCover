@@ -6001,9 +6001,9 @@ def u_layout():
     assert said == [f"{f}: text: unset" for f in signed], said
     assert sorted(f for f in files if f.startswith("docs/")) == ["docs/ARCHITECTURE.md", "docs/MASTERPLAN.md", "docs/THEMES.md"]
     # layout2 (user, 2026-10-17: "do it"): the tests and what they need in tests/, the things you run in scripts/
-    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/enrol_cross.json", "tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
+    assert sorted(f for f in files if f.startswith("tests/")) == ["tests/ask_number.json", "tests/enrol_cross.json", "tests/fake_tailscale.py", "tests/installer_e2e.ps1", "tests/noise_cross.json", "tests/noise_vectors.json",
                                                                   "tests/remote_e2e.py", "tests/session_frames.json", "tests/smoke.py"]
-    # (installer_e2e: the installer's release check; noise_*, session_frames, enrol_cross: Remote's test vectors; remote_e2e: Remote's shell end to end)
+    # (installer_e2e: the installer's release check; noise_*, session_frames, enrol_cross, ask_number: Remote's test vectors; remote_e2e: Remote's shell end to end)
     assert sorted(f for f in files if f.startswith("scripts/")) == ["scripts/UnderCover.bat", "scripts/check_env.py", "scripts/cover.bat",
                                                                     "scripts/make_demo_voice.py", "scripts/reader_prints.py"]
     for f in ("installer/constraints.txt", "undercover/config.default.toml"):

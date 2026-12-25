@@ -209,6 +209,7 @@ function endAsk() {
 
 function askSays(text, number = null) {
   say($("ask-say"), text);
+  say($("ask-open-say"), "");
   say($("ask-number"), number ? `${number.slice(0, 3)} ${number.slice(3)}` : "");
   show("ask-number", !!number);
   show("ask-how", !!number);
@@ -231,6 +232,7 @@ async function askPc(m) {
     const proof = await door.assertion(token, m.pcid, device.pub);
     const got = await connect(m.pcid, m.key);
     s = got.s;
+    if (ui.ask !== a) return s.close();   // (Start over was pressed meanwhile: nothing is asked)
     if (!got.hello.enrol) throw new Error("That PC says it has this browser already. Remove it there first (SafeHouse, Settings, UnderCover Remote), then ask again.");
     if (!got.hello.ask) throw new Error("That PC isn't taking new browsers this way right now. On the PC, open SafeHouse, Settings, UnderCover Remote.");
     const { number, left } = await s.ask({ proof, name: deviceName() });
@@ -250,11 +252,13 @@ async function askPc(m) {
   }
 }
 
+const NOT_REACHED = ["offline", "door", "down", "slow", "timeout"];   // the relay's or the network's endings before any handshake
 async function openAsked() {
   const a = ui.ask;
   if (!a || !a.key || a.opening) return;
   a.opening = true;
   $("ask-open-go").disabled = true;
+  say($("ask-open-say"), "");
   let s = null;
   try {
     const got = await connect(a.pcid, a.key);
@@ -262,7 +266,7 @@ async function openAsked() {
     if (ui.ask !== a) return s.close();
     if (got.hello.enrol) {   // (the number on the screen still stands for this key and no other)
       s.close();
-      say($("ask-left"), "Not added yet. Type the number there first, then press Open it.");
+      say($("ask-open-say"), "Not added yet. Type the number there first, then press Open it.");
       return;
     }
     if (!got.hello.owner) throw new Error("That PC answered as somebody else's.");
@@ -272,7 +276,12 @@ async function openAsked() {
     await openPc(pc, { s: got.s, hello: got.hello });
   } catch (e) {
     if (s) s.close();
-    if (ui.ask === a) { clearInterval(a.tick); a.key = null; askSays(`It didn't open. ${plain(e)} Start over to ask again.`); }
+    if (ui.ask !== a || !a.key) return;
+    // nothing answered with the hinted key: the number still stands for it, so Open it may be pressed again within its time
+    if (NOT_REACHED.includes(e.kind)) return say($("ask-open-say"), `It didn't open. ${plain(e)} The number still counts: press Open it again in a moment.`);
+    clearInterval(a.tick);
+    a.key = null;
+    askSays(`It didn't open. ${plain(e)} Start over to ask again.`);
   } finally {
     a.opening = false;
     $("ask-open-go").disabled = false;

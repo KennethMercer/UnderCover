@@ -1311,6 +1311,16 @@ def new_browser(run: Run, page: Page, w: World):
     n = len(w.sessions)
     time.sleep(2.0)
     run.ok(len(w.asks) == 1 and len(w.sessions) == n and page.js(SHOWN.format("ask-number")) is False, "it is not asked again without a press, and no number shows", len(w.asks))
+    # Start over while it is still connecting: nothing is asked
+    w.takes_asks, held = True, len(w.sessions)
+    page.js(again)
+    page.until("!!document.querySelector('#pcs .not-added button:not([disabled])')", "Start over")
+    page.js(press + "; " + again)
+    end = time.monotonic() + 10
+    while len(w.sessions) == held and time.monotonic() < end:
+        time.sleep(0.1)
+    time.sleep(1.0)
+    run.ok(len(w.asks) == 1, "an ask given up on while connecting is never sent", len(w.asks))
     # the number, and both ways it isn't opened yet
     page.js(again)
     page.until("!!document.querySelector('#pcs .not-added button:not([disabled])')", "Start over")
@@ -1319,11 +1329,18 @@ def new_browser(run: Run, page: Page, w: World):
     key, number = w.asks[-1]
     run.ok(page.js("document.getElementById('ask-number').textContent") == f"{number[:3]} {number[3:]}", "the browser shows the number the PC waits for")
     page.js("document.getElementById('ask-open-go').click()")
-    page.until("document.getElementById('ask-left').textContent.startsWith('Not added yet')", "Open it too early says so")
+    page.until("document.getElementById('ask-open-say').textContent.startsWith('Not added yet')", "Open it too early says so")
+    time.sleep(1.3)
+    run.ok(page.js("document.getElementById('ask-open-say').textContent").startswith("Not added yet") and "Good for another" in page.js("document.getElementById('ask-left').textContent"),
+           "... and it stays while the time counts on")
     w.devices[key] = "Chrome"   # (typed on a device that is in)
     n = len(w.sessions)
     time.sleep(2.0)
     run.ok(len(w.sessions) == n and page.js("document.querySelectorAll('#pcs .not-added').length") == 1, "added at the PC, it still waits for a press here, and keeps nothing")
+    w.offline = 1   # (the PC's connection is down for a moment: the number still stands, and Open it may be pressed again)
+    page.js("document.getElementById('ask-open-go').click()")
+    page.until("document.getElementById('ask-open-say').textContent.startsWith(\"It didn't open\")", "a PC that can't be reached is said")
+    run.ok(page.js("!document.getElementById('ask-open').hidden && !document.getElementById('ask-open-go').disabled"), "a lost connection leaves Open it to press again")
     page.js("document.getElementById('ask-open-go').click()")
     page.until("document.body.classList.contains('in-pc') && document.getElementById('pc-state').textContent === 'Connected'", "Open it opens the PC", timeout=30, stop=SHELL_STATE)
     home()

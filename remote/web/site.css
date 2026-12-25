@@ -141,6 +141,7 @@ button.btn { border: 0; cursor: pointer; font: 600 16px var(--display); }
 #ask-open:not([hidden]) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .ask-number { font: 700 44px/1.1 var(--mono, monospace); letter-spacing: .06em; margin: 6px 0 12px; }
 .ask-number[hidden] { display: none; }
+#ask-open-say:empty { display: none; }
 #own-none { max-width: 760px; }
 #no-pcs { max-width: 680px; border-left: 3px solid var(--accent); }
 .account { margin: 0; }
