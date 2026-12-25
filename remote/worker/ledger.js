@@ -8,7 +8,9 @@
 //   anon   tries at a PC's secret that opened nothing (a wrong secret, or a PC nobody has registered yet);
 //   own    per account, what its PCs have cost (all of an account's PCs share one share);
 //   sub    per account, what it has cost as a visitor;
-//   wait   per account, its connections that reached a PC which hasn't vouched for them (yet).
+//   wait   per account, its connections that reached a PC which hasn't vouched for them (yet);
+//   ownwait  per account, the same at its own PCs (OWN_WAIT_PER_SUB), so its login alone can't spend its PCs' share;
+//   looks  per account, its lists of its own PCs this hour ([hour, n], LOOKS_PER_HOUR).
 // Every call is charged to someone: an account (as a visitor or as an owner) or one of the two ceilings, and each
 // has a limit. Every answer that refuses says why; the ones that last a while carry the time they end ("until"),
 // and the door stops asking until then.
@@ -20,18 +22,21 @@
 //     learnt from its vouches, at most KNOWN_PER_PC of them), and a stranger. Only strangers are counted in "pre",
 //     per PC: strangers at one PC can spend that PC's PRE_PC_DAY and nothing else, and never keep its owner or the
 //     people it knows out (they are charged to the PC's share, as its vouches would have charged them);
-//   - an account has WAIT_PER_SUB connections a day that no PC vouches for; past that only that account waits;
+//   - an account has WAIT_PER_SUB connections a day that no PC vouches for; past that only that account waits. At its
+//     own PCs it has OWN_WAIT_PER_SUB of them, apart (each given back by its vouch), and past that it waits there;
 //   - Relays report vouches promptly (every REPORT_AFTER, and when the PC goes), so "pre" empties as people get in.
 // Tries at a PC's secret are also counted per address: a few wrong ones an hour at a registered PC, and room for a PC
 // waiting to be linked (it asks every few seconds until its owner registers it).
 //
 // Stored: "day" (the counts), "ips" (the day's tries per address, by a short hash of it), "pc:<pcid>" ({sub, hash,
-// at, on, seen, gen, known}; known: {tag: day}, tag a short hash of the pcid and the account, never the account) and
-// "sub:<sub>" (that account's pcids). No tokens, no keys, no content.
+// at, on, seen, gen, known, key}; known: {tag: day}, tag a short hash of the pcid and the account, never the account;
+// key: the PC's public key as its own connection said it, a public value that a new browser takes only as a hint its
+// PC's number checks) and "sub:<sub>" (that account's pcids). No tokens, no secret keys, no content.
 
-import { DAY, PER_PC, PER_SUB, PRE_PC_DAY, KNOWN_PER_PC, KNOWN_DAYS, ANON_DAY, WAIT_PER_SUB, BLOCK, PCS_PER_SUB, CLIENT_COST, PC_COST, WRONG_PER_IP_HOUR, EARLY_PER_IP_HOUR, EARLY_PER_IP_DAY } from "./config.js";
+import { DAY, PER_PC, PER_SUB, PRE_PC_DAY, KNOWN_PER_PC, KNOWN_DAYS, ANON_DAY, WAIT_PER_SUB, OWN_WAIT_PER_SUB, LOOKS_PER_HOUR, BLOCK, PCS_PER_SUB, CLIENT_COST, PC_COST, WRONG_PER_IP_HOUR, EARLY_PER_IP_HOUR, EARLY_PER_IP_DAY } from "./config.js";
 
 const PCID = /^[0-9a-f]{32}$/, HASH = /^[0-9a-f]{64}$/, SUB = /^[0-9a-f-]{36}$/, IP = /^[0-9a-f]{16,64}$/;
+export const KEY = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;   // 32 bytes in base64url, no padding, the one spelling
 const BAD = { ok: false, why: "bad" };
 const HOUR = 3600e3, DAYMS = 86400e3;
 
@@ -39,7 +44,7 @@ export function dayOf(now) { return new Date(now).toISOString().slice(0, 10); }
 export function dayEnds(now) { const d = new Date(now); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1); }
 export function hourEnds(now) { return (Math.floor(now / HOUR) + 1) * HOUR; }
 
-const blank = date => ({ date, total: 0, pre: 0, prepc: {}, anon: 0, own: {}, sub: {}, wait: {} });
+const blank = date => ({ date, total: 0, pre: 0, prepc: {}, anon: 0, own: {}, sub: {}, wait: {}, ownwait: {}, looks: {} });
 const add = (map, key, n) => { map[key] = (map[key] || 0) + n; return map[key]; };
 const counts = x => Object.entries(x && typeof x === "object" && !Array.isArray(x) ? x : {});
 // What a PC's "known" list holds for an account: 16 hex of SHA-256 over the pcid and the account.
@@ -60,7 +65,7 @@ export class Ledger {
     let ask;
     try { ask = await request.json(); } catch { ask = null; }
     const op = ask && typeof ask === "object" ? ask.op : null;
-    const fn = { connect: this.connect, pcCheck: this.pcCheck, grant: this.grant, report: this.report, away: this.away, register: this.register, unregister: this.unregister }[op];
+    const fn = { connect: this.connect, pcCheck: this.pcCheck, grant: this.grant, report: this.report, away: this.away, register: this.register, unregister: this.unregister, pcs: this.pcs, key: this.key }[op];
     const d = await this.load();
     d.total++;   // this call is a Durable Object request, whatever the answer
     // A report or a turned-away visitor only settles and gives back (nothing new gets in), so they are taken even when
@@ -89,7 +94,9 @@ export class Ledger {
   // accounts can't keep an owner from their own PC; an account the PC knows is charged to the PC's share too (what
   // its vouch would have moved there), and to its own waits; only a stranger is counted in that PC's "pre". The
   // answer's lane (own, known, pre) goes to the Relay, which keeps their waiting places apart. A PC's must still be
-  // registered with the secret its pass was made for, and is charged to its owner.
+  // registered with the secret its pass was made for, and is charged to its owner. The owner's own connections that
+  // no PC has vouched for are held to OWN_WAIT_PER_SUB a day, apart from everyone else's (a vouch gives one back):
+  // their login alone can list their PCs, so this is all someone signed in to their Discord can spend there.
   async connect(d, { role, pcid, sub, hash }) {
     if (!SUB.test(sub || "") || !PCID.test(pcid || "")) return BAD;
     if (role === "c") {
@@ -99,10 +106,12 @@ export class Ledger {
       if (!row.on) return { ok: false, why: "offline", seen: row.seen || 0 };
       const more = CLIENT_COST - 1;
       if (row.sub === sub) {   // the owner, at their own PC
+        if ((d.ownwait[sub] || 0) >= OWN_WAIT_PER_SUB) return this.rest("wait");
         if (d.total + more > DAY) return this.rest("resting");
         if ((d.own[sub] || 0) + more > PER_PC) return this.rest("pc");
         d.total += more;
         add(d.own, sub, more);
+        add(d.ownwait, sub, 1);
         return { ok: true, lane: "own" };
       }
       const known = await this.knows(row, pcid, sub);
@@ -192,13 +201,18 @@ export class Ledger {
   // What a Relay says happened since it last told: the messages each account sent (subs), and the sessions its PC
   // vouched for, per account (vouched: a stranger's as its account, "k:" and the account for one that came in as
   // known). A stranger's cost moves from "pre" to the PC's account (a known one's is there already); both stop
-  // counting against the visitor's WAIT_PER_SUB, and both are known at this PC from today. Nonsense is ignored.
+  // counting against the visitor's WAIT_PER_SUB, and both are known at this PC from today. The owner's own sessions
+  // (prepaid from its share) only give their connections back to its OWN_WAIT_PER_SUB. Nonsense is ignored.
   async settle(d, owner, pcid, subs, vouched) {
     for (const [sub, n] of counts(subs)) if (SUB.test(sub) && Number.isInteger(n) && n > 0 && n <= BLOCK) add(d.sub, sub, n);
     const learnt = [];
     for (const [key, n] of counts(vouched)) {
       const known = key.startsWith("k:"), sub = known ? key.slice(2) : key;
-      if (!SUB.test(sub) || !Number.isInteger(n) || n <= 0 || n > BLOCK || sub === owner) continue;   // (the owner prepaid from its share)
+      if (!SUB.test(sub) || !Number.isInteger(n) || n <= 0 || n > BLOCK) continue;
+      if (sub === owner) {   // (prepaid from its share: only its unvouched count comes down)
+        if (!known && (d.ownwait[sub] = Math.max(0, (d.ownwait[sub] || 0) - n)) === 0) delete d.ownwait[sub];
+        continue;
+      }
       if (!known) {
         const moved = Math.min(d.pre, d.prepc[pcid] || 0, n * CLIENT_COST);
         const left = (d.prepc[pcid] || 0) - moved;
@@ -240,7 +254,8 @@ export class Ledger {
   // A Relay turned away a visitor this Ledger let through (its PC had gone without a word, or too many were waiting
   // there): what the visitor prepaid is given back, so it cost its account the three calls it made (this one
   // included) and nothing to "pre". The owner's prepaid share goes back to the PC's share, and so does a known
-  // visitor's (lane: what the Ledger answered it at connect, carried by the Relay).
+  // visitor's (lane: what the Ledger answered it at connect, carried by the Relay). An owner's unvouched count is not
+  // given back: a connection turned away there (its own lane's places all taken) would otherwise cost nothing to repeat.
   async away(d, { pcid, sub, offline = false, gen = 0, lane = "pre" }) {
     if (!PCID.test(pcid || "") || !SUB.test(sub || "")) return BAD;
     const back = CLIENT_COST - 2, row = await this.storage.get("pc:" + pcid);
@@ -262,8 +277,8 @@ export class Ledger {
   }
 
   // The owner's login registers a PC (at most PCS_PER_SUB to an account). Registering it again with the same account
-  // replaces its secret (a connection already up stays up); another account's pcid is refused. A new PC is offline
-  // until it connects.
+  // replaces its secret (a connection already up stays up) and forgets its key until its next connection says it
+  // again; another account's pcid is refused. A new PC is offline until it connects.
   async register(d, { sub, pcid, hash }) {
     if (!SUB.test(sub || "") || !PCID.test(pcid || "") || !HASH.test(hash || "")) return BAD;
     if (add(d.sub, sub, 1) > PER_SUB) return this.rest("sub");
@@ -273,6 +288,36 @@ export class Ledger {
     if (!row && mine.length >= PCS_PER_SUB) return { ok: false, why: "many" };
     await this.storage.put("pc:" + pcid, { sub, hash, at: this.clock(), on: row ? !!row.on : false, seen: row ? row.seen || 0 : 0, gen: row ? row.gen || 0 : 0, ...(row && row.known ? { known: row.known } : {}) });   // (its people stay known)
     if (!mine.includes(pcid)) await this.storage.put("sub:" + sub, [...mine, pcid]);
+    return { ok: true };
+  }
+
+  // An account's own PCs, for a browser of theirs that isn't added to them yet: [{pcid, on, seen, key}], seen to the
+  // day and only while the PC is offline, key null when its connection hasn't said one (an older app). Charged to the
+  // account, and LOOKS_PER_HOUR of them an hour.
+  async pcs(d, { sub }) {
+    if (!SUB.test(sub || "")) return BAD;
+    if (add(d.sub, sub, 1) > PER_SUB) return this.rest("sub");
+    const now = this.clock(), hour = Math.floor(now / HOUR), e = d.looks[sub];
+    const n = Array.isArray(e) && e[0] === hour ? e[1] : 0;
+    if (n >= LOOKS_PER_HOUR) return this.rest("looks", hourEnds(now));
+    d.looks[sub] = [hour, n + 1];
+    const pcs = [];
+    for (const pcid of (await this.storage.get("sub:" + sub)) || []) {
+      const row = PCID.test(pcid) ? await this.storage.get("pc:" + pcid) : null;
+      if (!row || row.sub !== sub) continue;
+      pcs.push({ pcid, on: !!row.on, seen: !row.on && row.seen > 0 ? dayOf(row.seen) : null, key: KEY.test(row.key || "") ? row.key : null });
+    }
+    return { ok: true, pcs };
+  }
+
+  // A PC's connection says its public key (its Relay tells, once per connection). Only the PC's current connection
+  // (gen) under its owner; written only when it changes. Charged to the owner.
+  async key(d, { pcid, owner, gen = 0, k }) {
+    if (!PCID.test(pcid || "") || !SUB.test(owner || "") || !KEY.test(k || "")) return BAD;
+    add(d.own, owner, 1);
+    const row = await this.storage.get("pc:" + pcid);
+    if (!row || row.sub !== owner || (row.gen || 0) !== gen) return { ok: false, why: "unknown" };
+    if (row.key !== k) await this.storage.put("pc:" + pcid, { ...row, key: k });
     return { ok: true };
   }
 

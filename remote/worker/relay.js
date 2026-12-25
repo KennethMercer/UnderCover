@@ -18,6 +18,8 @@
 //     PC's owner, an account the PC knows, a stranger), each with PRE_PER_PC places and PRE_PER_IP of them from one
 //     address, so strangers waiting can't keep the owner or the PC's people out. The "open" note tells the PC the
 //     lane ({"t":"open","s":N} and "own": true or "known": true), for its own waiting places;
+//   - the PC's public key, as its own connection says it ({"t":"key","k":"<base64url>"}), goes to the Ledger once per
+//     connection, for a new browser of its owner's to take as a hint (the Ledger's pcs); any other spelling is ignored;
 //   - the Ledger is told promptly what it needs to keep the day fair: the PC's vouches (every REPORT_AFTER of them,
 //     and as the PC goes), that the PC has gone (so the next visitors are told "offline" by the Ledger, cheaply), and
 //     any visitor it had let through that this object turned away (so that visitor's prepaid cost comes back).
@@ -25,13 +27,14 @@
 // Everything this object must remember between messages lives on the sockets themselves (their attachments), so it
 // can sleep (WebSocket Hibernation) between messages at no cost and lose nothing. When the PC's connection ends,
 // what it had paid for and not used is kept ("left") for its next connection.
-//   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen }   (own: the owner's account; vouched: {sub: n};
-//                        gen: the Ledger's number for this connection of the PC)
+//   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen [, k] }   (own: the owner's account; vouched:
+//                        {sub: n}; gen: the Ledger's number for this connection of the PC; k: its key note was told)
 //   a visitor's socket:  { r: "c", s, sub, ip, l, auth, t0, pm, pb, pp, u [, left, sent] }   (l: its lane, own, known or
 //                        pre; left/sent: only when its vouch carried "left"; sent counts what was passed on, while u
 //                        is zeroed each time it is told)
 
 import { CLOSE, BLOCK, MAX_RELAY, MAX_NOTE, PRE_MSGS, PRE_PC_MSGS, PRE_BYTES, PRE_SECONDS, PRE_PER_IP, PRE_PER_PC, SESSIONS, REPORT_AFTER } from "./config.js";
+import { KEY } from "./ledger.js";
 
 const REASON = {
   [CLOSE.replaced]: "another connection took over", [CLOSE.offline]: "the PC went dark", [CLOSE.preauth]: "not let in",
@@ -302,11 +305,12 @@ export class Relay {
 
   // The PC's own word about a session: {"t":"auth","s":N} vouches for it (with "left": M, a budget of M messages from
   // the page; a second vouch changes nothing), {"t":"left","s":N,"left":M} sets a let-in page's budget again (M the
-  // whole count it may reach), {"t":"drop","s":N} ends it.
+  // whole count it may reach), {"t":"drop","s":N} ends it. {"t":"key","k":K} is about the PC itself (keyNote).
   async fromPcNote(pc, text) {
     if (text.length > MAX_NOTE) return this.end(pc, 1009);
     let n;
     try { n = JSON.parse(text); } catch { n = null; }
+    if (n && n.t === "key") return (await this.spend()) ? this.keyNote(pc, n.k) : undefined;
     const c = n && Number.isInteger(n.s) ? this.session(n.s) : null;
     const a = c ? att(c) : null;
     if (a && !a.auth) {   // about a waiting session: paid for as it connected
@@ -335,6 +339,18 @@ export class Relay {
       pc.serializeAttachment(pa);
       if (total(pa.vouched) >= REPORT_AFTER) await this.report(pc);
     }
+  }
+
+  // The PC's public key, from its own connection: told to the Ledger the first time this connection says it (a repeat
+  // is ignored, so a PC can't make the Ledger busy), in the one spelling only. The Ledger keeps it if the connection
+  // is still the PC's current one; no answer and it can be said again.
+  async keyNote(pc, k) {
+    const pa = att(pc);
+    if (!pa || pa.done || pa.k || typeof k !== "string" || !KEY.test(k)) return;
+    pa.k = true;
+    pc.serializeAttachment(pa);
+    const got = await this.tell({ op: "key", pcid: pa.pcid, owner: pa.own, gen: pa.gen || 0, k });
+    if (!got) { const now = att(pc); if (now && !now.done) { now.k = false; pc.serializeAttachment(now); } }
   }
 
   async webSocketClose(ws, code) {

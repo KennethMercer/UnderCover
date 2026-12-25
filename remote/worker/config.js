@@ -26,6 +26,11 @@ export const KNOWN_PER_PC = 32;   // accounts a PC has let in that the Ledger re
 export const KNOWN_DAYS = 30;     // ...for this long after the PC last let them in
 export const ANON_DAY = 1500;      // tries at a PC's secret that opened nothing (the one thing here that needs no login)
 export const WAIT_PER_SUB = 30;    // one account's connections that reached a PC and weren't vouched for (yet), a day
+// ...and an owner's at their own PCs, counted apart: a login alone can learn its PCs' pcids (/relay/pcs), so someone
+// signed in to the owner's Discord could otherwise spend the PCs' whole share on connections each PC refuses. A vouch
+// gives its connection back, so the owner's own devices never come near it.
+export const OWN_WAIT_PER_SUB = 30;
+export const LOOKS_PER_HOUR = 30;  // one account's lists of its own PCs (/relay/pcs), an hour
 export const REPORT_AFTER = 4;     // a Relay tells the Ledger its PC's vouches once this many are untold (and as the PC goes)
 // Tries at a PC's secret from one address (an IPv6 address counts as its /48 here): a wrong secret at a registered PC, and a
 // PC nobody has registered yet (a PC waiting for its owner to link it asks every few seconds, for up to ten minutes).

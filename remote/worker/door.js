@@ -14,6 +14,8 @@
 //   POST /relay/register {token, pcid, secret_hash}   the owner's login registers their PC
 //   POST /relay/unregister {token, pcid} | {pcid, secret}
 //   POST /relay/assert   {token, pcid, cnf}   an enrolment assertion: this login, for that PC and that device key only
+//   POST /relay/pcs      {token}           this login's own PCs -> {pcs: [{pcid, on, seen, key}]} (the Ledger's pcs), for a
+//                                          browser of theirs that isn't added yet; LOOKS_PER_HOUR an hour
 //   GET  /relay/c/<pcid>   WebSocket, Sec-WebSocket-Protocol: undercover.v1, ticket.<ticket>   (a visitor)
 //   GET  /relay/pc/<pcid>  WebSocket, the same                                                 (the PC)
 //
@@ -35,9 +37,9 @@ const BAD = { error: "bad" }, REFUSED = { error: "refused" };
 
 export const jwks = new Jwks(async () => (await fetch(JWKS_URL, { headers: { Accept: "application/json" } })).json());
 const seen = new Map();          // address -> [window start, count], in this isolate
-// What the Ledger said is used up -> until when: "resting", "anon", "sub:<sub>", "pc:<sub>", "ip:<address hash>", and
-// per visitor and PC "pre:<sub>:<pcid>" and "wait:<sub>:<pcid>" (the Ledger never says those to a PC's own owner, so a
-// refusal elsewhere never keeps an owner from their own PC).
+// What the Ledger said is used up -> until when: "resting", "anon", "sub:<sub>", "pc:<sub>", "looks:<sub>", "ip:<address
+// hash>", and per visitor and PC "pre:<sub>:<pcid>" and "wait:<sub>:<pcid>" (an owner hears "wait" only for its own
+// unvouched connections at that PC, so a refusal elsewhere never keeps an owner from their own PC).
 const shut = new Map();
 let key = null;
 
@@ -112,7 +114,7 @@ async function ledger(env, ask, who = "", ip = "") {
   if (!got) return { ok: false, why: "resting" };
   if (!got.ok && got.until) {
     const pair = ask.sub + ":" + ask.pcid;
-    const name = { resting: "resting", pre: "pre:" + pair, anon: "anon", sub: "sub:" + who, pc: "pc:" + who, wait: "wait:" + pair, slow: ip && "ip:" + ip }[got.why];
+    const name = { resting: "resting", pre: "pre:" + pair, anon: "anon", sub: "sub:" + who, pc: "pc:" + who, wait: "wait:" + pair, looks: "looks:" + who, slow: ip && "ip:" + ip }[got.why];
     if (name) { if (shut.size > 5000) shut.clear(); shut.set(name, got.until); }
   }
   return got;
@@ -121,7 +123,7 @@ async function ledger(env, ask, who = "", ip = "") {
 function refusal(no) {
   if (["resting", "anon"].includes(no.why)) return reply(503, { error: "resting", until: no.until });
   // (pre: this PC's strangers have had their day, which the page says as an account's unvouched tries do)
-  if (["sub", "pc", "wait", "pre", "ip", "slow"].includes(no.why)) return reply(503, { error: { ip: "slow", pre: "wait" }[no.why] || no.why, until: no.until });
+  if (["sub", "pc", "wait", "pre", "ip", "slow", "looks"].includes(no.why)) return reply(503, { error: { ip: "slow", pre: "wait", looks: "slow" }[no.why] || no.why, until: no.until });
   if (no.why === "unknown") return reply(403, REFUSED);
   if (no.why === "taken" || no.why === "many") return reply(409, { error: no.why });
   return reply(400, BAD);
@@ -165,6 +167,7 @@ async function post(request, env, path, ip, now) {
   const origin = request.headers.get("Origin");
   if (origin !== null && !SITES.includes(origin)) return reply(403, REFUSED);   // a browser, but not the shell
   const b = await body(request);
+  if (path === "/relay/pcs") return await pcs(env, b, origin, now);
   if (!b || !PCID.test(b.pcid || "")) return reply(400, BAD);
   key = key || await signer(env.ENROL_SIGNING_KEY);
   const exp = Math.floor(now / 1000) + TICKET_SECONDS, at = await sha256hex(ip);
@@ -221,6 +224,18 @@ async function post(request, env, path, ip, now) {
   if (!got.ok) return refusal(got);
   if (ask.op === "unregister") await kick(env, b.pcid);
   return reply(200, { ok: true });
+}
+
+// A login's own PCs (one Ledger call, charged to the account and held to LOOKS_PER_HOUR). Only from the shell.
+async function pcs(env, b, origin, now) {
+  if (!b) return reply(400, BAD);
+  if (!SITES.includes(origin)) return reply(403, REFUSED);
+  const who = await verifyLogin(b.token, jwks, now);
+  const no = closed(now, "resting", "sub:" + who.sub, "looks:" + who.sub);
+  if (no) return refusal(no);
+  const got = await ledger(env, { op: "pcs", sub: who.sub }, who.sub);
+  if (!got.ok || !Array.isArray(got.pcs)) return refusal(got);
+  return reply(200, { pcs: got.pcs });
 }
 
 // A PC that was just unlinked: its Relay closes its connection and its sessions (the Ledger counted this request).

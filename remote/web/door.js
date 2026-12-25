@@ -50,6 +50,16 @@ export async function ticket(token, pcid) {
   return d.ticket;
 }
 
+// This account's own PCs, as the relay lists them, for a browser that isn't added to them yet: [{pcid, on, seen, key}].
+// Read strictly: anything that isn't one of those is left out. key is a hint only (the PC's number checks it).
+const PCID = /^[0-9a-f]{32}$/, DAYSTR = /^\d{4}-\d{2}-\d{2}$/, KEY = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+export async function pcs(token) {
+  const d = await post("/pcs", { token });
+  if (!Array.isArray(d.pcs)) throw new DoorError(SAY.bad, "bad");
+  return d.pcs.slice(0, 8).filter(p => p && typeof p === "object" && PCID.test(p.pcid) && typeof p.on === "boolean")
+    .map(p => ({ pcid: p.pcid, on: p.on, seen: typeof p.seen === "string" && DAYSTR.test(p.seen) ? p.seen : null, key: typeof p.key === "string" && KEY.test(p.key) ? p.key : null }));
+}
+
 export async function register(token, pcid, secretHash) { await post("/register", { token, pcid, secret_hash: secretHash }); }
 export async function unregister(token, pcid) { await post("/unregister", { token, pcid }); }
 
