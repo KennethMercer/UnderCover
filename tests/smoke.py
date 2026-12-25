@@ -5869,27 +5869,39 @@ def u_tls_roots():
     return f"{len(have)} roots ({len(want)} from certifi, Root E46 among them); verified; every HTTPS fetch through it"
 
 
-@check("the tests on GitHub (1.1): one workflow, .github/workflows/tests.yml, read-only, every action pinned by its full commit SHA, no pull_request_target and no secrets; it installs only from the installer's pinned, hashed lists (--require-hashes, --no-deps) and runs the unit checks")
-def u_ci_workflow():
+def _workflow(name: str):
+    """A workflow under .github/workflows held to the rules both share: read-only, no secrets or event text, no
+    pull_request_target or workflow_run, GitHub-hosted runners pinned by image (never self-hosted: a fork's code would
+    run on a machine of ours), nothing allowed to fail quietly, the checkout keeps no credentials, every pip install
+    hashed. Returns (text, parsed, its `on`, its steps)."""
     import re
     import yaml
-    wf_dir = ROOT / ".github" / "workflows"
-    assert sorted(p.name for p in wf_dir.iterdir()) == ["tests.yml"], sorted(p.name for p in wf_dir.iterdir())
-    text = (wf_dir / "tests.yml").read_text(encoding="utf-8")
+    text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
     wf = yaml.safe_load(text)
     on = wf.get("on", wf.get(True))   # (YAML reads a bare `on:` key as True)
-    assert set(on) == {"push", "pull_request"} and "pull_request_target" not in text and "workflow_run" not in text, on
-    assert wf["permissions"] == {"contents": "read"}, wf["permissions"]
-    assert not re.search(r"\$\{\{\s*(secrets|github\.event)", text), "the workflow reads secrets or event text"
-    # every job: read-only at most, on a GitHub-hosted runner pinned by its image (never self-hosted: a fork's code
-    # would run on a machine of ours), and nothing allowed to fail quietly
-    for name, job in wf["jobs"].items():
-        assert job.get("permissions") in (None, {"contents": "read"}, {}), (name, job.get("permissions"))
+    assert "pull_request_target" not in text and "workflow_run" not in text, (name, on)
+    assert wf["permissions"] == {"contents": "read"}, (name, wf["permissions"])
+    assert not re.search(r"\$\{\{\s*(secrets|github\.event)", text), f"{name} reads secrets or event text"
+    for job_name, job in wf["jobs"].items():
+        assert job.get("permissions") in (None, {"contents": "read"}, {}), (name, job_name, job.get("permissions"))
         runs_on = job.get("runs-on")
-        assert isinstance(runs_on, str) and re.fullmatch(r"(windows|ubuntu|macos)-\d[\w.]*", runs_on), (name, runs_on)
-        assert "continue-on-error" not in job and not any("continue-on-error" in s for s in job["steps"]), name
-    assert "self-hosted" not in text and "continue-on-error" not in text
+        assert isinstance(runs_on, str) and re.fullmatch(r"(windows|ubuntu|macos)-\d[\w.]*", runs_on), (name, job_name, runs_on)
+        assert "continue-on-error" not in job and not any("continue-on-error" in s for s in job["steps"]), (name, job_name)
+    assert "self-hosted" not in text and "continue-on-error" not in text, name
     steps = [s for job in wf["jobs"].values() for s in job["steps"]]
+    assert next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))["with"]["persist-credentials"] is False, name
+    installs = [ln.strip() for s in steps for ln in s.get("run", "").splitlines() if "pip install" in ln]
+    assert all("--require-hashes" in ln and "--no-deps" in ln for ln in installs), (name, installs)
+    return text, wf, on, steps
+
+
+@check("the workflows on GitHub (1.1, 1.3.x): tests.yml and installer.yml, read-only, every action pinned by its full commit SHA, no pull_request_target and no secrets; tests.yml installs only from the installer's pinned, hashed lists (--require-hashes, --no-deps) and runs the unit checks")
+def u_ci_workflow():
+    import re
+    wf_dir = ROOT / ".github" / "workflows"
+    assert sorted(p.name for p in wf_dir.iterdir()) == ["installer.yml", "tests.yml"], sorted(p.name for p in wf_dir.iterdir())
+    text, wf, on, steps = _workflow("tests.yml")
+    assert set(on) == {"push", "pull_request"}, on
     uses = [s["uses"] for s in steps if "uses" in s]
     assert uses and all(re.fullmatch(r"actions/(checkout|setup-python|cache/restore|cache/save)@[0-9a-f]{40}", u) for u in uses), uses
     # the shared wheel cache is written only by a push to main; everything else only reads it
@@ -5898,7 +5910,6 @@ def u_ci_workflow():
     assert saves and all(s.get("if") == save_if for s in saves), saves   # (the whole condition: nothing ORed in)
     assert not any(s.get("uses", "").startswith("actions/cache@") for s in steps), "the combined cache action writes on every run"
     assert "badge.svg" not in (ROOT / "README.md").read_text(encoding="utf-8"), "the README loads a badge from github.com"
-    assert next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))["with"]["persist-credentials"] is False
     runs = "\n".join(s.get("run", "") for s in steps)
     installs = [ln.strip() for ln in runs.splitlines() if "pip install" in ln]
     assert installs and all("--require-hashes" in ln and "--no-deps" in ln for ln in installs), installs
@@ -5913,6 +5924,63 @@ def u_ci_workflow():
     assert len(lines) == 3 and all(re.match(r"torch(audio|vision)?==[\d.]+\+cpu ", ln) and re.search(r"--hash=sha256:[0-9a-f]{64}", ln)
                                    for ln in lines), lines
     return f"{len(uses)} actions pinned by SHA, read-only, {len(installs)} hashed installs (PyTorch's CPU index only), unit checks"
+
+
+@check("the installer built on GitHub (1.3.x, .github/workflows/installer.yml): by hand or on a v* tag only, never a pull request, and only in this repository; actions pinned by SHA and no cache; Inno Setup's download checked against its pinned SHA-256 and its publisher's signature before it runs; the demo voice's files against their manifest; the build's packages from the installer's hashed list; installer\\build.ps1 -Reproducible builds it (every packed file dated by their last commit, from the whole history), the checkout must come out unchanged, and the exe goes up with its SHA-256")
+def u_installer_workflow():
+    import re
+    text, wf, on, steps = _workflow("installer.yml")
+    assert set(on) == {"workflow_dispatch", "push"} and on["push"] == {"tags": ["v*"]} and not on["workflow_dispatch"], on
+    (job,) = wf["jobs"].values()
+    assert job["if"] == "github.repository == 'KennethMercer/UnderCover'", job.get("if")
+    uses = [s["uses"] for s in steps if "uses" in s]
+    assert all(re.fullmatch(r"actions/(checkout|setup-python|upload-artifact)@[0-9a-f]{40}", u) for u in uses), uses
+    assert len(uses) == 3, "a release build reads no shared cache (one a pull request's run could have written)"
+    env = wf["env"]
+    assert re.fullmatch(r"https://github\.com/jrsoftware/issrc/releases/download/is-(\d+)_(\d+)_(\d+)/innosetup-\1\.\2\.\3\.exe", env["INNO_URL"]), env["INNO_URL"]
+    assert re.fullmatch(r"[0-9a-f]{64}", env["INNO_SHA256"]) and env["INNO_SIGNER"].startswith("CN="), env
+    assert re.fullmatch(r"https://github\.com/KennethMercer/UnderCover/releases/download/[\w.\-]+", env["DEMO_VOICE_URL"]), env["DEMO_VOICE_URL"]
+    # every download is checked before anything uses it: its SHA-256 (and Inno Setup's signature) before it runs
+    fetching = [s for s in steps if "Invoke-WebRequest" in s.get("run", "")]
+    assert len(fetching) == 2 and all("Get-FileHash" in s["run"] and "throw" in s["run"] for s in fetching), [s.get("name") for s in fetching]
+    inno = next(s["run"] for s in fetching if "INNO_URL" in s["run"])
+    first = lambda what: inno.index(what)
+    assert first("Get-FileHash") < first("Start-Process") and first("Get-AuthenticodeSignature") < first("Start-Process")
+    assert "$env:INNO_SHA256" in inno and "$env:INNO_SIGNER" in inno
+    voice = next(s["run"] for s in fetching if "DEMO_VOICE_URL" in s["run"])
+    assert "manifest.json" in voice and ".sha256" in voice and ".size" in voice, voice
+    # the build's Python: only names the installer's hashed list pins
+    pyrun = next(s["run"] for s in steps if "pip install" in s.get("run", ""))
+    want = re.findall(r"'([\w.\-]+)'", re.search(r"\$want = (.+)", pyrun).group(1))
+    common = (ROOT / "installer" / "requirements" / "common.txt").read_text(encoding="utf-8")
+    assert want and all(re.search(rf"^{re.escape(n)}==[\w.]+ \\\r?\n\s+--hash=sha256:[0-9a-f]{{64}}", common, re.M | re.I) for n in want), want
+    assert "-c installer\\constraints.txt" in pyrun and "requirements\\common.txt" in pyrun, pyrun
+    # the build: the same script as a local build, reproducible; then nothing in the checkout may differ
+    names = [s.get("name", "") for s in steps]
+    build = next(i for i, s in enumerate(steps) if "build.ps1" in s.get("run", ""))
+    assert re.search(r"installer\\build\.ps1 -Python .+ -Iscc \"\$env:RUNNER_TEMP\\inno\\ISCC\.exe\" -Reproducible$", steps[build]["run"].strip()), steps[build]["run"]
+    checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))
+    assert checkout["with"]["fetch-depth"] == 0, "a shallow checkout dates every file by its one commit"
+    assert "git status --porcelain --untracked-files=all" in steps[build + 1]["run"] and "throw" in steps[build + 1]["run"], names
+    up = steps[-1]
+    assert up["uses"].startswith("actions/upload-artifact@") and up["with"]["if-no-files-found"] == "error", up
+    assert up["with"]["path"].split() == ["installer/dist/UnderCover-Setup-*.exe", "installer/dist/UnderCover-Setup-*.exe.sha256"], up["with"]["path"]
+    hashing = steps[-2]["run"]
+    assert "Get-FileHash" in hashing and "Write-Host" in hashing and "GITHUB_STEP_SUMMARY" in hashing, hashing
+    # a tag is the version it names (read from the runner's own variable, never pasted into the script)
+    tagged = next(s for s in steps if s.get("if") == "github.ref_type == 'tag'")
+    assert "$env:GITHUB_REF_NAME -cne \"v$ver\"" in tagged["run"], tagged["run"]
+    # build.ps1 takes what CI passes; -Reproducible dates every packed file by their last commit, committed files only
+    ps = (ROOT / "installer" / "build.ps1").read_text(encoding="utf-8")
+    assert re.search(r"param\(\s*\[string\]\$Python = '',\s*\[string\]\$Iscc = '',\s*\[switch\]\$Reproducible\s*\)", ps), "build.ps1's parameters"
+    packed = re.search(r"\$packedPaths = @\((.+)\)", ps).group(1)
+    iss = (ROOT / "installer" / "UnderCover.iss").read_text(encoding="utf-8")
+    sources = re.findall(r'^Source: "([^"]+)"', iss, re.M)
+    tops = {s.split("\\")[1] if s.startswith("..\\") else "installer" for s in sources}
+    assert tops == {p.strip(" '") for p in packed.split(",")}, (tops, packed)   # every [Files] source is dated, and nothing else
+    assert "git -C $root log -1 --format=%ct -- @packedPaths" in ps and ps.count("status --porcelain --untracked-files=all -- @packedPaths") == 2, "-Reproducible's date and its two clean-checkout checks"
+    assert "$f.LastWriteTimeUtc = $when" in ps and ps.index("$f.LastWriteTimeUtc = $when") < ps.index("& $iscc"), "the files' dates are set after ISCC runs"
+    return f"{len(uses)} actions pinned by SHA, no cache; 2 downloads checked; {len(want)} hashed packages; build.ps1 -Reproducible"
 
 
 @check("the product repo's root (layout + layout2, user 2026-10-17: 'shouldn't root be basically the readme, changelog, and project folder', 'do it'): README, CHANGELOG, .gitignore, docs/MASTERPLAN.md and the undercover / installer / scripts / tests folders; every reference to a moved file follows; the user's config.toml is ignored")
@@ -28095,7 +28163,7 @@ def main():
     busy = _users_server_training()   # what the user's own server is training (its changes aren't this run's)
     before = snapshot_real(dirs)   # the whole run is judged against this: the user's folders must come out the same
     print("unit checks")
-    for fn in (u_imports, u_checks_decorated, u_jobs_stay_in, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_worker_orphan, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
+    for fn in (u_imports, u_checks_decorated, u_jobs_stay_in, u_tls_roots, u_deps, u_fit, u_window, u_phone, u_stems, u_sources, u_speak, u_paused, u_vault, u_gamepause, u_gamedetect, u_sandbox_game, u_gpu_lock, u_da_mode, u_write_guard, u_demo_pause, u_demo_topup, u_cadence_starts, u_worker_orphan, u_listenback, u_listenback_extra, u_harden1, u_netguard, u_improve_pending, u_improved_keep, u_pending_guard, u_no_voice_deletes, u_export_lands, u_aside_list, u_remove_aside, u_duplicate_aside, u_move_rollback, u_aside_gaps, u_p7_1, u_cadence_chain, u_queue_pack, u_report_words, u_person_guess, u_cadence_elsewhere, u_example_names, u_launcher_said, u_song_used, u_tonight, u_p8_small, u_p9, u_start_time_sticks, u_start_at_hold, u_frozen_bar, u_frozen_recipe, u_improve_estimate, u_person_search, u_source_selected, u_reader_print, u_compare_priced, u_version, u_plankton_reads, u_phrase_list_trains, u_config_layers, u_ci_workflow, u_installer_workflow, u_layout, u_launcher_moved, u_character_check, u_prepare, u_prep_progress, u_retry_status, u_installer_python, u_installer_failure, u_installer_space, u_installer_quiet, u_installer_downloads, u_rcfix7, u_rcpolish1, u_rcpreview, u_rceta, u_rcfix10, u_meta_keys, u_v101, u_lowprofile, u_lowprofile_retry, u_lowprofile_hear, u_voicepack, u_pace, u_cfgbounds, u_voice_model_missing, u_uninstall_kept_paths, u_models_progress, u_model_download_said, u_frozen_files, u_frozen_singer, u_frozen_gate_project, u_queue_live, u_arm_paused, u_voice_ask, u_oneshot_rough, u_oneshot_path, u_duet_second_download, u_eta_narrow, u_speak_estimate, u_project_pause_holds, u_cadence_sample_range, u_stop_download, u_drawl, u_voice_name_guard, u_project_queue, u_to_queue, u_preview_fit, u_oneshot_options, u_estimates, u_listenback_fetch, u_lossless, u_smaller, u_shrink_export, u_tailnet, u_phone_away, u_cadence, u_eta, u_addons, u_xtts, u_ytdlp, u_ytdlp_upstream, u_storage, u_tailnet_guard, u_job_project, u_tailnet_pipe, u_link_leftovers, u_installer_pass12, u_config_hand_edited, u_vault_settings_both, u_vault_keep_both_copy, u_vault_replace_keeps_current, u_vault_restore_forgets_voice, u_cleanup_guard, u_tailnet_peers,
                u_rolloff_covers, u_rolloff_speech, u_stable_ids, u_migrate_ids,
                u_display_names, u_person, u_grammar, u_ambiguity, u_ask_flow, u_clipsound, u_keep_this_one, u_relocate_guard, u_pace_pitch, u_speak_hz, u_decode_bound, u_tags, u_hangfix, u_duets, u_duet_oneshot_names, u_oneshot_fit_words, u_duet_shape_words, u_duet_follow, u_duet_copy, u_edits, u_edit_price, u_characters, u_leadgate, u_yield, u_likeness_word, u_ear, u_golden, u_shape_keys,
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
