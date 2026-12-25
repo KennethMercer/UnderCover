@@ -2,6 +2,16 @@
   "about": "What's new: newest first. Whoever merges a change the user will notice adds one entry at the top: a new id, the date, a short title, 1 to 4 plain lines. The page shows the entries newer than the last one this browser saw (whatsnew.js); SafeHouse's System room lists them all.",
   "entries": [
     {
+      "id": "2026-12-26-v131",
+      "date": "2026-12-26",
+      "title": "UnderCover 1.3.1",
+      "lines": [
+        "On a browser you haven't added yet, sign in with Discord to see your PCs, then type the number shown on a device you've already added.",
+        "Guests see whose PC they're on, with a way to get their own UnderCover.",
+        "A guest's own files open even when your folders are set through a shortcut path."
+      ]
+    },
+    {
       "id": "2026-12-26-v130",
       "date": "2026-12-26",
       "title": "UnderCover 1.3",

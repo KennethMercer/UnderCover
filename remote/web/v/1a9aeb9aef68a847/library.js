@@ -41,6 +41,7 @@ async function loadSummary() {
   try { L.summary = await api("/api/library/summary"); }
   catch (e) { if (!L.summary) { $("#lib-total").textContent = ""; couldntRead($("#lib-free"), "the sizes", loadSummary); } return; }   // (never "…" for good)
   const s = L.summary, total = s.total || 1;
+  if (!s.categories) { $("#lib-total").textContent = $("#lib-free").textContent = ""; return renderKf(); }   // (a guest's: how many of each are theirs, nothing of the PC's disk)
   const order = ["covers", "speech", "songs", "stems", "voices", "training", "temporary", "app"];
   $("#lib-stack").innerHTML = order.map(k => `<i style="width:${(s.categories[k] / total * 100).toFixed(2)}%;background:var(--c-${k})" title="${CAT_LABELS[k]} ${gb(s.categories[k])}"></i>`).join("");
   $("#lib-legend").innerHTML = order.map(k => `<span><i class="sw" style="background:var(--c-${k})"></i>${CAT_LABELS[k]} <b>${gb(s.categories[k])}</b></span>`).join("");
@@ -100,6 +101,7 @@ const refreshAll = async keepSel => { await Promise.all([loadSummary(), loadCat(
 // outside designer's second pass). (The user, 2026-10-12: "Covers 1" under an empty Kept made no sense.)
 const kfNow = () => hasTray() ? L.kf : "kept";
 function tabCounts(kf) {
+  if (L.who) return { [L.cat]: (L.data[L.cat] || []).filter(x => isWhose(x) && (!hasTray() || x[kf])).length };   // one person's: only the kind on screen is read
   const t = L.summary?.tabs?.[kf];
   if (t) return t;
   const c = L.summary?.counts || {};   // a server from before the per-tab counts: totals, as before
@@ -121,8 +123,25 @@ function renderTools() {
     const keep = f.value;
     f.innerHTML = `<option value="">All voices</option>` + voices.map(v => `<option value="${esc(v)}"${v === keep ? " selected" : ""}>${esc(voiceDisplay(v))}</option>`).join("");
   } else f.hidden = true;
+  whoTools();
   renderKf();
 }
+// Whose (sharing): there once anything on screen is a guest's. "" everyone, "me" the owner's own, else a guest's id. The person
+// picked stays picked from kind to kind, as long as that kind has something of theirs; a kind with nobody's lets go of it.
+L.who = "";
+const hasWhose = () => ["covers", "speech", "songs"].includes(L.cat);
+const isWhose = x => !L.who || (L.who === "me" ? x.mine : (x.who || []).some(w => w.id === L.who));
+function whoTools() {
+  const f = $("#lib-who"), seen = new Map();
+  if (hasWhose()) for (const x of L.data[L.cat] || []) for (const w of x.who || []) seen.set(w.id, w);
+  const people = [...seen.values()].sort((a, b) => b.here - a.here || whoName(a).localeCompare(whoName(b)));
+  f.hidden = !people.length;
+  if (L.who && L.who !== "me" && !seen.has(L.who) || !people.length) L.who = "";
+  f.innerHTML = `<option value="">Everyone's</option><option value="me">Yours</option>` + people.map(w => `<option value="${esc(w.id)}">${esc(whoName(w))}</option>`).join("");
+  f.value = L.who;
+}
+const whoName = w => w.label ? `${w.label}${w.here ? "" : " (removed)"}` : whoWord(w);
+$("#lib-who").onchange = () => { L.who = $("#lib-who").value; L.sel = null; L.checked.clear(); renderKf(); renderList(); renderDetail(); };
 // Kept / Recent (phase 6): two tabs over the library. Only covers and speech have a recent tray; songs, voices and training
 // are always kept, so for them Recent is off and Kept counts everything.
 L.kf = store.get("uc-lib-kf", "kept");
@@ -146,7 +165,8 @@ function rows() {
   if (L.cat === "voices") list = list.filter(x => !x.waiting_beside);   // a retrained one waiting lives under its owner (renderList)
   const text = x => L.cat === "covers" ? `${x.title} ${x.voice} ${voiceDisplay(x.voice)} ${x.backing_voice || ""} ${voiceDisplay(x.backing_voice)} ${x.duet_voice || ""} ${voiceDisplay(x.duet_voice)}` : L.cat === "speech" ? `${x.title} ${x.text} ${x.voice} ${voiceDisplay(x.voice)}` : L.cat === "songs" ? `${x.title} ${x.source}`
     : L.cat === "voices" ? `${x.name} ${voiceDisplay(x.name)} ${x.source}` : `${x.person} ${x.name}`;
-  if (q) list = list.filter(x => text(x).toLowerCase().includes(q));
+  if (q) list = list.filter(x => `${text(x)} ${(x.who || []).map(w => w.label || "").join(" ")}`.toLowerCase().includes(q));
+  if (L.who) list = list.filter(isWhose);
   if (voice) list = list.filter(x => x.voice === voice);
   const kf = hasTray() ? L.kf : "";
   if (kf === "kept") list = list.filter(x => x.kept);
@@ -159,7 +179,9 @@ function rows() {
 }
 // kept covers and speech were sent to SafeHouse for good; "recent" ones are in the module's tray and roll off unless kept
 const keepTag = x => x.kept ? `<span class="tag ok" title="Sent to SafeHouse: kept for good">kept ✓</span>` : x.recent ? `<span class="tag" title="In the recent tray; rolls off when 15 newer ones are made">recent</span>` : "";
-const keepLine = x => x.kept ? `Kept in SafeHouse${x.kept_at ? ` since ${when(x.kept_at)}` : ""}.`
+const keepLine = x => isGuests(x) && x.recent && !x.kept ? (x.who.some(w => w.here) ? "In that guest's recent tray: it goes to the trash after 15 newer ones of theirs are made, unless you send it to SafeHouse."
+    : "Left by a guest who was removed: it stays until you delete it.")
+  : x.kept ? `Kept in SafeHouse${x.kept_at ? ` since ${when(x.kept_at)}` : ""}.`
   : x.recent ? "In the recent tray: it rolls off (is deleted) after 15 newer ones are made, unless you send it to SafeHouse." : "Not kept, and no longer in the recent tray.";
 const idOf = x => String(L.cat === "covers" || L.cat === "speech" || L.cat === "songs" ? x.id : x.name);
 
@@ -202,13 +224,13 @@ function renderList() {
     let title, sub, side;
     if (L.cat === "covers") {
       title = x.title; sub = facts([voiceDisplay(x.voice) + (x.duet_voice ? ` & ${voiceDisplay(x.duet_voice)}` : "") + (x.backing_voice ? ` + ${voiceDisplay(x.backing_voice)}` : ""),
-        x.options?.octave ? { t: `Octave ${x.options.octave > 0 ? "+" : ""}${x.options.octave}`, deep: true } : "", { t: upFirst(dayWord(x.created)), muted: true }, { t: dayTime(x.created), deep: true }]);
+        ...whoFacts(x), x.options?.octave ? { t: `Octave ${x.options.octave > 0 ? "+" : ""}${x.options.octave}`, deep: true } : "", { t: upFirst(dayWord(x.created)), muted: true }, { t: dayTime(x.created), deep: true }]);
       side = keepTag(x) + `<span class="mono">${x.duration ? fmtTime(x.duration) : ""}</span><span class="tag">${esc(x.format)}</span>`;
     } else if (L.cat === "speech") {
-      title = x.title; sub = facts([voiceDisplay(x.voice), `${paceWord(x)} pace`, { t: upFirst(dayWord(x.created)), muted: true }, { t: dayTime(x.created), deep: true }]);
+      title = x.title; sub = facts([voiceDisplay(x.voice), ...whoFacts(x), `${paceWord(x)} pace`, { t: upFirst(dayWord(x.created)), muted: true }, { t: dayTime(x.created), deep: true }]);
       side = keepTag(x) + `<span class="mono">${fmtTime(x.duration)}</span><span class="tag" data-deep>${esc(x.format)}</span>`;
     } else if (L.cat === "songs") {
-      title = x.title; sub = facts([songSource(x), countWord(x.covers, "cover"), x.used ? { t: `Used ${dayWord(x.used)}`, muted: true } : "",
+      title = x.title; sub = facts([songSource(x), ...whoFacts(x), countWord(x.covers, "cover"), x.used ? { t: `Used ${dayWord(x.used)}`, muted: true } : "",
         x.key ? { t: `Key ${x.key}`, deep: true } : ""]);
       side = (x.sample ? `<span class="tag ok" title="UnderCover's sample song">sample song</span>` : "") + (x.stems.length ? `<span class="tag ${x.stems_old_model ? "warn" : "ok"}">${x.stems_old_model ? "stems: older model" : "ready ✓"}</span>` : "") + `<span class="mono" data-deep>${gb(x.size + x.stems_size)}</span>`;
     } else if (L.cat === "voices") {
@@ -322,7 +344,7 @@ function coverDetail(d, c) {
   const settings = [o.octave ? `voice octave ${o.octave > 0 ? "+" : ""}${o.octave}` : "same octave", o.key ? `key ${o.key > 0 ? "+" : ""}${o.key}` : "key unchanged",
                     c.backing_voice ? `backing by ${voiceDisplay(c.backing_voice)}` : o.backing_voice ? "lead + backing converted" : o.karaoke ? "lead only" : "",
                     o.dereverb ? "de-reverb" : "", o.polish === false ? "" : "polish", o.quality ? `${o.quality} quality` : ""].filter(Boolean).join(" · ");
-  d.innerHTML = `<div class="dhead">${art(c.title, true)}<div style="min-width:0"><h3>${esc(c.title)}</h3>${facts([{ html: `Sung by <b>${vname(c.voice)}</b>${c.duet_voice ? ` &amp; <b>${vname(c.duet_voice)}</b>` : ""}${c.backing_voice ? ` + ${vname(c.backing_voice)}` : ""}` }, { t: upFirst(dayWord(c.created)), muted: true }, { t: dayTime(c.created), deep: true }])}</div></div>
+  d.innerHTML = `<div class="dhead">${art(c.title, true)}<div style="min-width:0"><h3>${esc(c.title)}</h3>${facts([{ html: `Sung by <b>${vname(c.voice)}</b>${c.duet_voice ? ` &amp; <b>${vname(c.duet_voice)}</b>` : ""}${c.backing_voice ? ` + ${vname(c.backing_voice)}` : ""}` }, ...whoFacts(c), { t: upFirst(dayWord(c.created)), muted: true }, { t: dayTime(c.created), deep: true }])}</div></div>
     ${playerHtml()}
     <div class="row"><span class="meta">Listen to</span><span class="lactions" id="lib-src"><button class="btn" data-src="url" aria-pressed="true">Cover</button>${c.original ? `<button class="btn" data-src="original">Original</button>` : ""}${c.vocal ? `<button class="btn" data-src="vocal">Vocal only</button>` : ""}</span></div>
     <dl class="kv"><dt data-deep>Settings</dt><dd data-deep>${esc(settings)}</dd>
@@ -355,7 +377,7 @@ function coverDetail(d, c) {
 }
 
 function speechDetail(d, x) {
-  d.innerHTML = `<div class="dhead">${art(x.title, true)}<div style="min-width:0"><h3>${esc(x.title)}</h3>${facts([{ html: `Spoken by <b>${vname(x.voice)}</b>` }, { t: upFirst(dayWord(x.created)), muted: true }, { t: dayTime(x.created), deep: true }])}</div></div>
+  d.innerHTML = `<div class="dhead">${art(x.title, true)}<div style="min-width:0"><h3>${esc(x.title)}</h3>${facts([{ html: `Spoken by <b>${vname(x.voice)}</b>` }, ...whoFacts(x), { t: upFirst(dayWord(x.created)), muted: true }, { t: dayTime(x.created), deep: true }])}</div></div>
     ${playerHtml()}
     <dl class="kv"><dt>Text</dt><dd class="lib-speech-text">${esc(x.text.length > 1200 ? x.text.slice(0, 1200) + "…" : x.text)}</dd>
       <dt data-deep>Settings</dt><dd data-deep>${esc([`${paceWord(x)} pace`, x.mode === "cadence" ? `their own cadence (${x.engine})` : `Reader ${x.reader}${x.reader_auto ? " (auto)" : ""}`, `pitch ${x.pitch > 0 ? "+" : ""}${x.pitch} st`].join(" · "))}</dd>
@@ -392,7 +414,7 @@ function shortUrl(url) {
 const songSource = s => s.sample ? "UnderCover's sample" : sourceWord(s.source);
 function songDetail(d, s) {
   const has = s.stems.length > 0;
-  d.innerHTML = `<div class="dhead">${art(s.title, true)}<div style="min-width:0"><h3>${esc(s.title)}</h3>${facts([songSource(s), s.duration ? fmtTime(s.duration) : "",
+  d.innerHTML = `<div class="dhead">${art(s.title, true)}<div style="min-width:0"><h3>${esc(s.title)}</h3>${facts([songSource(s), ...whoFacts(s), s.duration ? fmtTime(s.duration) : "",
       has ? { t: "Ready to cover", cls: "ready" } : "", s.sample_rate ? { t: `${(s.sample_rate / 1000).toFixed(1)} kHz ${s.channels === 1 ? "mono" : "stereo"}`, deep: true } : "",
       s.key ? { t: `Key ${s.key}`, deep: true } : ""])}</div></div>
     ${s.url ? playerHtml() : ""}
