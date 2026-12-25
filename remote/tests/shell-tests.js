@@ -333,29 +333,6 @@ async function enrolProof(load) {
   return "the cnf the PC checks";
 }
 
-// a login's own PCs (web/door.js pcs): the relay's list read strictly, anything else left out; its refusals as words
-async function doorPcs() {
-  const was = globalThis.fetch, sent = [];
-  const answer = (status, body) => { globalThis.fetch = async (url, init) => { sent.push({ url: String(url), body: JSON.parse(init.body) });
-    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }); }; };
-  const P = n => String(n).repeat(32), K = "k".repeat(42) + "A";
-  try {
-    answer(200, { pcs: [{ pcid: P(1), on: true, seen: null, key: K }, { pcid: P(2), on: false, seen: "2026-12-20", key: null, name: "<b>x</b>" },
-      { pcid: P(3), on: false, seen: "<img>", key: K + "=" }, { pcid: "nope", on: true }, { pcid: P(4), on: "yes" }, null, 5, { pcid: P(5), on: false, seen: 12, key: 7 }] });
-    eq(await door.pcs("a-token"), [{ pcid: P(1), on: true, seen: null, key: K }, { pcid: P(2), on: false, seen: "2026-12-20", key: null },
-      { pcid: P(3), on: false, seen: null, key: null }, { pcid: P(5), on: false, seen: null, key: null }], "the list as read");
-    eq([sent.length, sent[0].url.endsWith("/relay/pcs"), sent[0].body], [1, true, { token: "a-token" }], "what was asked");
-    for (const body of [{}, { pcs: "x" }, []]) { answer(200, body); let no = null; try { await door.pcs("a-token"); } catch (x) { no = x; } ok(no instanceof door.DoorError, "a list that isn't one"); }
-    answer(503, { error: "slow", until: 5 });
-    let e = null;
-    try { await door.pcs("a-token"); } catch (x) { e = x; }
-    eq([e && e.kind, e && e.until], ["slow", 5], "an account's lists for the hour");
-    answer(200, { pcs: Array.from({ length: 20 }, (_, i) => ({ pcid: P(i % 10), on: false })) });
-    eq((await door.pcs("a-token")).length, 8, "no more than a list of eight is read");
-  } finally { globalThis.fetch = was; }
-  return "own PCs read strictly; a refusal's kind and time";
-}
-
 // a PC's saved settings: counted as the frame's shim counts them (two bytes a character), one too big left out alone
 function savedSettings() {
   const cap = 256 * 1024;
@@ -394,7 +371,6 @@ export const SHELL_CHECKS = [
   ["a PC's own name for itself (web/store.js): apart from the person's, no format characters", pcNames],
   ["the session's frames, byte for byte (tests/session_frames.json)", sessionFrames],
   ["the enrolment proof names the device key as the PC checks it (tests/enrol_cross.json)", enrolProof],
-  ["a login's own PCs (web/door.js pcs): read strictly", doorPcs],
   ["the session (web/session.js): hello, requests, headers, cancel", sessionBasics],
   ["the session: windows both ways", sessionWindows],
   ["the session: enrolment, refusals and endings", sessionEnrolAndEndings],

@@ -1086,8 +1086,8 @@ sharing with friends.
   `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point. With `RELAY_OPEN`
   anything but "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: the first deploy published
   its key's list before anyone could connect, and the relay opened after that.
-  `POST /relay/pcs {token}` lists a login's own PCs (`[{pcid, on, seen, key}]`: `seen` to the day, only while the PC
-  is offline), for a browser of theirs that isn't added yet; 30 lists an hour per account. `key` is the PC's public
+  `POST /relay/pcs {token}` lists a login's own PCs (`[{pcid, on, seen, key}]`: `seen` cut to the UTC day), for a
+  browser of theirs that isn't added yet; 30 lists an hour per account. `key` is the PC's public
   key as the PC's own connection said it (`{"t":"key","k":…}` on its socket, told to the `Ledger` once per
   connection, written only when it changes, forgotten when the PC is linked again or unlinked). A public value, and only a hint:
   the number the PC and the new browser both work out checks it.
@@ -1105,8 +1105,9 @@ sharing with friends.
   for at most 32 accounts a PC), and a stranger. Only strangers are counted in that PC's ceiling; the owner and the
   people the PC knows are charged to the PC's share, and each kind has its own waiting places at the `Relay` (the
   "open" note tells the PC which, `own` or `known`), so strangers can't keep them out. The owner's own connections that
-  their PC doesn't vouch for have an allowance of their own (30 a day, each vouch giving one back), because a login alone
-  can list its PCs: someone signed in to the owner's Discord can spend that, not the PCs' share. Tries at a PC's secret are held per address
+  their PC doesn't vouch for have an allowance of their own, per address (30 a day from each, an IPv6 /48 counting as
+  one; each vouch gives one back), because a login alone can list its PCs: someone signed in to the owner's Discord can
+  spend that from where they are, not the PCs' share, and the owner's devices elsewhere aren't shut out. Tries at a PC's secret are held per address
   (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
   a WebSocket close code a browser can read, or a 503 with the time it ends, and the door stops asking until then.
   The limits are in `remote/worker/config.js`.

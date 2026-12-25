@@ -29,9 +29,9 @@
 // what it had paid for and not used is kept ("left") for its next connection.
 //   the PC's socket:     { r: "pc", pcid, own, allow, next, vouched, gen [, k] }   (own: the owner's account; vouched:
 //                        {sub: n}; gen: the Ledger's number for this connection of the PC; k: its key note was told)
-//   a visitor's socket:  { r: "c", s, sub, ip, l, auth, t0, pm, pb, pp, u [, left, sent] }   (l: its lane, own, known or
-//                        pre; left/sent: only when its vouch carried "left"; sent counts what was passed on, while u
-//                        is zeroed each time it is told)
+//   a visitor's socket:  { r: "c", s, sub, ip, n, l, auth, t0, pm, pb, pp, u [, left, sent] }   (n: 16 hex of its wide
+//                        address's hash, for the owner's count; l: its lane, own, known or pre; left/sent: only when
+//                        its vouch carried "left"; sent counts what was passed on, while u is zeroed each time it is told)
 
 import { CLOSE, BLOCK, MAX_RELAY, MAX_NOTE, PRE_MSGS, PRE_PC_MSGS, PRE_BYTES, PRE_SECONDS, PRE_PER_IP, PRE_PER_PC, SESSIONS, REPORT_AFTER } from "./config.js";
 import { KEY } from "./ledger.js";
@@ -72,6 +72,7 @@ const total = m => Object.values(m || {}).reduce((a, n) => a + n, 0);
 const figure = v => Number.isInteger(v) && v >= 0 ? v : 0;
 const LANES = ["own", "known", "pre"];
 const laneOf = a => LANES.includes(a && a.l) ? a.l : "pre";   // (a socket from before lanes: a stranger)
+const netOf = v => /^[0-9a-f]{16}$/.test(v || "") ? v : "-";   // (none given: the Ledger's "-")
 
 export class Relay {
   constructor(state, env, clock = () => Date.now()) {
@@ -85,7 +86,7 @@ export class Relay {
   // The door has checked the ticket and says who this is in X-UC-* headers of its own (for a PC, sub is its owner).
   async fetch(request) {
     const h = request.headers;
-    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "", gen: Number(h.get("X-UC-Gen")) || 0, lane: laneOf({ l: h.get("X-UC-Lane") }) };
+    const who = { role: h.get("X-UC-Role"), pcid: h.get("X-UC-Pcid") || "", sub: h.get("X-UC-Sub") || "", ip: h.get("X-UC-IP") || "", net: netOf(h.get("X-UC-Net")), gen: Number(h.get("X-UC-Gen")) || 0, lane: laneOf({ l: h.get("X-UC-Lane") }) };
     if (who.role === "kick") {   // the PC was unlinked: its connection and its sessions end now
       this.closeAll(CLOSE.unknown, false);
       await this.keeping;
@@ -175,7 +176,7 @@ export class Relay {
     pa.next = s >= 0xFFFFFFFF ? 1 : s + 1;
     pc.serializeAttachment(pa);
     this.ctx.acceptWebSocket(ws, ["c", "s" + s]);
-    ws.serializeAttachment({ r: "c", s, sub: who.sub, ip: who.ip, l: who.lane, auth: false, t0: now, pm: 0, pb: 0, pp: 0, u: 0 });
+    ws.serializeAttachment({ r: "c", s, sub: who.sub, ip: who.ip, n: netOf(who.net), l: who.lane, auth: false, t0: now, pm: 0, pb: 0, pp: 0, u: 0 });
     note(pc, who.lane === "own" ? { t: "open", s, own: true } : who.lane === "known" ? { t: "open", s, known: true } : { t: "open", s });
   }
 
@@ -335,7 +336,9 @@ export class Relay {
       if ("left" in n) { a.left = figure(n.left); a.sent = 0; }
       c.serializeAttachment(a);
       const pa = att(pc);
-      pa.vouched = merge(pa.vouched, { [(laneOf(a) === "known" ? "k:" : "") + a.sub]: 1 });   // (a known one's cost is the PC's already)
+      // (a known one's cost is the PC's already; the owner's own gives its address's unvouched place back)
+      const lane = laneOf(a);
+      pa.vouched = merge(pa.vouched, { [lane === "known" ? "k:" + a.sub : lane === "own" ? a.sub + "@" + netOf(a.n) : a.sub]: 1 });
       pc.serializeAttachment(pa);
       if (total(pa.vouched) >= REPORT_AFTER) await this.report(pc);
     }
