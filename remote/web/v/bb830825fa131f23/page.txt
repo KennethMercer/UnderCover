@@ -69,7 +69,7 @@
   <div class="workbar" id="workbar" hidden role="status" aria-live="polite">
     <span class="who" id="wb-who"></span>
     <div class="wb-main" id="wb-main" tabindex="0" role="link" aria-label="Open DoubleAgent"><span id="wb-text"></span><div class="bar" id="wb-bar" hidden><i></i></div></div>
-    <div class="wb-btns"><button class="linkbtn" id="wb-more" type="button" hidden></button><button class="btn" id="wb-pause" type="button">Pause</button><button class="btn primary" id="wb-resume" type="button" hidden>Resume</button><button class="linkbtn" id="wb-forget" type="button" hidden title="Forget the paused work instead of resuming it">Dismiss</button><button class="linkbtn" id="wb-open" type="button" title="Open SafeHouse's Running room">Running</button></div>
+    <div class="wb-btns"><button class="linkbtn" id="wb-up-notes" type="button" hidden>What's new</button><button class="btn primary" id="wb-up-go" type="button" hidden>Update</button><button class="linkbtn" id="wb-more" type="button" hidden></button><button class="btn" id="wb-pause" type="button">Pause</button><button class="btn primary" id="wb-resume" type="button" hidden>Resume</button><button class="linkbtn" id="wb-forget" type="button" hidden title="Forget the paused work instead of resuming it">Dismiss</button><button class="linkbtn" id="wb-open" type="button" title="Open SafeHouse's Running room">Running</button></div>
   </div>
 </div>
 
@@ -124,6 +124,15 @@
       </div>
     </form>
   </dialog>
+  <!-- A new browser asks to be added to this PC (UnderCover Remote; rooms.js newBrowsers): at the PC, and for the owner from afar -->
+  <div class="alert info" id="newbrowser" hidden role="status">
+    <div><b>A new browser asks to be added</b>
+      <p id="newbrowser-two" hidden>Two browsers asked. If you asked from only one, press It isn't me.</p>
+      <div id="newbrowser-list"></div>
+      <p id="newbrowser-say">Its screen shows a six-digit number. Type it here only if that browser is in front of you: it then opens this PC as you.</p>
+      <p id="newbrowser-wrong" role="alert" hidden></p></div>
+    <div class="alert-btns"><button class="btn" type="button" id="newbrowser-no">It isn't me</button></div>
+  </div>
   <div class="alert" id="err" hidden role="alert">
     <div><b id="err-title">Something went wrong</b><p id="err-msg"></p></div>
     <div class="alert-btns"><button class="btn primary" id="err-action" hidden></button><button class="icon-btn" id="err-x">Dismiss</button></div>
@@ -143,7 +152,7 @@
         <button class="btn primary go" id="os-go">Make it</button>
       </div>
       <div class="row spread os-sub">
-        <div class="ex" id="os-ex"><button type="button">Pink Pony Club as Plankton</button><button type="button">Freek-a-Leek as Obama</button><button type="button">Hello by Adele as Peter Griffin</button></div>
+        <div class="ex" id="os-ex" data-noguest><button type="button">Pink Pony Club as Plankton</button><button type="button">Freek-a-Leek as Obama</button><button type="button">Hello by Adele as Peter Griffin</button></div>
       </div>
       <!-- the plan line and the way to set it up by hand read as one line while idle; oneshot.js rewrites #os-plan, never its sibling -->
       <div class="os-line"><p class="meta" id="os-plan">Name a song and a voice, and UnderCover does the rest.</p>
@@ -155,7 +164,7 @@
     <div id="os-running" hidden>
       <div class="plan">
         <div class="pstep" data-s="song"><span class="k">1 · Song</span><b></b><small></small><div class="bar"><i></i></div></div>
-        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><div class="bar"><i></i></div></div>
+        <div class="pstep" data-s="voice"><span class="k">2 · Voice</span><b></b><small></small><button class="linkbtn os-steps" type="button" hidden>Steps ›</button><div class="bar"><i></i></div></div>
         <div class="pstep" data-s="cover"><span class="k">3 · Cover</span><b></b><small></small><div class="bar"><i></i></div></div>
       </div>
       <p class="meta" id="os-foot"></p>
@@ -209,7 +218,7 @@
             <div class="seg" id="fm-duet-way" role="group" aria-labelledby="fm-duet-way-l">
               <button type="button" data-v="turns">Take turns</button>
               <button type="button" data-v="lines" hidden>Line by line</button>
-              <!-- "I'll choose" (Deep Cover: draw the split on the song) comes back with its editor, after 1.2 -->
+              <!-- "I'll choose" lives on a made cover: Shape it's bands (Deep Cover, shape.js shBands) -->
             </div>
             <p class="meta" id="fm-duet-note"></p>
             <div class="strip" id="fm-duet-strip" aria-hidden="true" hidden></div>
@@ -354,7 +363,7 @@
   <div class="go">
     <div class="summary" id="summary">Drop a song and pick a voice.</div>
     <div class="go-btns">
-      <button class="btn" id="preview-btn" disabled data-deep>Preview</button>
+      <button class="btn" id="preview-btn" disabled data-deep data-noguest>Preview</button>
       <button class="convert" id="convert" disabled>Convert</button>
     </div>
   </div>
@@ -584,6 +593,7 @@
       <input type="file" id="lib-import-file" accept=".ucvoice" hidden>
       <select id="lib-sort" aria-label="Sort" data-deep></select>
       <select id="lib-filter" aria-label="Filter" hidden data-deep></select>
+      <select id="lib-who" aria-label="Whose" hidden></select>
     </div>
     <section class="lib">
       <div class="panel items" id="lib-list" aria-label="Items"></div>
@@ -617,6 +627,8 @@
       <div class="fopen" id="smaller" hidden><div class="vt-body" id="sm-body"></div></div>
       <button class="frow" type="button" data-open="aside" aria-expanded="false" data-find="set aside, moved, missing voices, restore, put back"><b>Set aside</b><span class="what" id="as-what">voices UnderCover moved out of the way</span><span class="num" id="as-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
       <div class="fopen" id="aside" hidden><div class="vt-body" id="as-body"></div></div>
+      <button class="frow" id="tr-row" type="button" data-open="trash" aria-expanded="false" data-find="trash, bin, deleted, restore, bring back, undo delete, recover, remote, from afar"><b>Trash</b><span class="what" id="tr-what">what's deleted from afar waits here, never gone for good</span><span class="num" id="tr-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
+      <div class="fopen" id="trash" hidden><div class="vt-body" id="tr-body"></div></div>
     </section>
     <section class="panel grp" id="st-keep"><h3 class="grp-h">Keep it safe</h3>
       <button class="frow" type="button" data-open="vault" aria-expanded="false" data-find="backup, back up, vault, copy, safe, another drive, external drive, restore, files"><b>Vault</b><span class="what">a copy of what can't be downloaded again, on another drive</span><span class="num" id="vt-say"></span><span class="chev" aria-hidden="true">&#8250;</span></button>
@@ -690,7 +702,10 @@
         <small id="lib-ytdlp-st"></small><span class="kv2" id="lib-ytdlp" data-deep></span>
         <label class="check" data-deep data-pc><input type="checkbox" id="lib-ytdlp-auto"><span>Update by itself when YouTube starts refusing videos</span></label></span>
         <button class="btn" id="lib-ytdlp-go" type="button" data-pc>Check for a fix</button></div>
-      <div class="sys" id="sys-about" data-find="version, about, update, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span></span>
+      <div class="sys" id="sys-about" data-find="version, about, update, updates, check for updates, new version, upgrade, release, logs"><span><b>UnderCover</b><small id="sys-version">…</small><span class="kv2" id="sys-about-deep" data-deep></span>
+        <small id="sys-update" aria-live="polite" hidden></small>
+        <span class="row sys-up" id="sys-update-acts" data-pc></span>
+        <label class="check" data-pc><input type="checkbox" id="sys-update-auto"><span>Check for updates once a day. One small request to UnderCover's site or GitHub, with nothing about you in it; nothing installs until you press Update.</span></label></span>
         <button class="linkbtn" id="sys-logs" type="button" data-deep data-pc>Open logs</button></div>
     </div>
     <section class="rn-sec" id="sys-news" data-find="changes, changelog, release notes, updates, new">
@@ -773,6 +788,55 @@
         <div class="setting" data-deep id="set-away-private-row" data-find="tailscale, vpn, private, serve, tailnet"><span><b>Private: my phone runs Tailscale</b><small>Only devices signed in to your Tailscale reach UnderCover, and nothing is on the public internet. The phone needs the Tailscale app, signed in to the same account. Off: a public link that only your connected phones can use, with nothing to install.</small></span>
           <button class="switch" id="set-away-private" type="button" role="switch" aria-checked="false" aria-label="Private: my phone runs Tailscale"></button></div>
         <p class="meta phone-foot"><button class="linkbtn" id="phone-off" type="button">Turn off the phone link</button><span id="phone-all-wrap" hidden> · <button class="linkbtn" id="phone-all" type="button">Remove all phones</button></span><span data-deep> · <button class="linkbtn" id="away-forget" type="button">Forget this PC's Tailscale sign-in</button></span></p>
+      </div>
+      <!-- UnderCover Remote (app/remote_api.state): this PC from any browser, through the host's relay, sealed end to
+           end. Hidden in a release that doesn't offer it (core/remote.OFFERED) -->
+      <div class="setting" id="set-remote-row" hidden data-afar-owner data-find="remote, discord, anywhere, browser, away, outside, friends, share, relay, link"><span><b>UnderCover Remote</b><small id="set-remote-say">Use this PC from any browser, anywhere: log in with Discord. Sealed end to end, so the site in the middle carries it and can't read it.</small></span>
+        <button class="btn" id="remote-link" type="button" data-pc>Link to Discord</button><button class="btn" id="remote-on" type="button" hidden data-pc>Turn on</button></div>
+      <div class="phone-box" id="remote-box" hidden data-afar-owner data-find-with="set-remote-row">
+        <p class="meta" id="remote-status" hidden></p>
+        <div class="phone-pairing" id="remote-linking" hidden data-pc>
+          <div class="phone-qr" id="remote-qr"></div>
+          <p id="remote-how"></p>
+          <div class="row"><a class="btn" id="remote-open" target="_blank" rel="noopener noreferrer">Open it in this browser</a></div>
+          <p class="meta" id="remote-left"></p>
+        </div>
+        <p class="meta" id="remote-out" hidden data-pc><span id="remote-out-left"></span> · <button class="linkbtn" id="remote-again" type="button">Make a new one</button></p>
+        <div class="rn-list" id="remote-people" data-pc></div>
+        <div class="row" id="remote-add-row" hidden data-pc><button class="btn" id="remote-add" type="button">Add a device</button></div>
+        <div class="setting" id="remote-closed-row" hidden data-find="new browser, ask, add, it isn't me, remote"><span><b>New browsers can't ask</b><small>You said It isn't me, so no browser can ask to be added. If you didn't ask that day, somebody may be signed in to your Discord: sign out everywhere there and change its password.</small></span>
+          <button class="btn" id="remote-allow" type="button">Let them ask again</button></div>
+        <div class="setting" id="remote-rights-row" hidden data-pc data-find="full rights, owner, remote, afar, away"><span><b>Full rights from afar</b><small>On: your own devices can do what you can do here, apart from deleting and a short list that stays at the PC. Off: they work like a connected phone.</small></span>
+          <button class="switch" id="remote-rights" type="button" role="switch" aria-checked="false" aria-label="Full rights from afar"></button></div>
+        <div class="setting" id="remote-name-row" hidden data-pc data-find="pc name, rename, remote, called"><span><b>This PC's name</b><small>What it's called on your devices' screens. Shown after their next connection.</small></span>
+          <input type="text" id="remote-name" maxlength="40" autocomplete="off" aria-label="This PC's name"></div>
+        <div class="setting" id="remote-site-row" hidden data-pc data-find="site, links, remote, relay, address"><span><b>Where links lead</b><small>This relay has more than one site. Links made on this PC open the one picked here.</small></span>
+          <select id="remote-site" class="select" aria-label="Where links lead"></select></div>
+        <!-- Guests (sharing; core/remote.SHARING): Invite someone, the invites still out, each guest with Remove -->
+        <div id="remote-guests" hidden>
+          <div class="setting" data-find="guests, invite, friends, share, sharing, remove, someone"><span><b>Guests</b><small>Let a friend use this PC from their own browser. They make covers and speech with every voice on this PC. They can't train, install or delete anything, and you can see and hear everything they make.</small></span>
+            <button class="btn" id="remote-invite" type="button">Invite someone</button></div>
+          <p class="meta" id="remote-invite-pc" hidden>Full rights from afar are off, so inviting is done at the PC.</p>
+          <div class="phone-pairing" id="remote-inviting" hidden>
+            <p><label for="remote-guest-name">What do you call them?</label></p>
+            <div class="row"><input type="text" id="remote-guest-name" maxlength="40" autocomplete="off"></div>
+            <p><label><input type="checkbox" id="remote-guest-make" checked disabled> They can make covers and speech with every voice on this PC.</label></p>
+            <p class="meta" id="remote-guest-cost">Songs they find on YouTube come in over this PC's internet connection, so YouTube sees your internet address, not theirs. Their covers and speech are made on this PC's graphics card.</p>
+            <div class="row"><button class="btn" id="remote-invite-make" type="button">Make their link</button><button class="linkbtn" id="remote-invite-no" type="button">Never mind</button></div>
+          </div>
+          <div class="phone-pairing" id="remote-invited" hidden>
+            <div class="phone-qr" id="remote-invite-qr"></div>
+            <p id="remote-invite-how"></p>
+            <div class="row"><input type="text" id="remote-invite-url" readonly aria-label="Their invite link"><button class="btn" id="remote-invite-copy" type="button">Copy link</button></div>
+            <p class="meta">Whoever opens it first and logs in with Discord becomes that guest, at once. You'll see here when they come in, with Remove.</p>
+          </div>
+          <div class="rn-list" id="remote-invites"></div>
+          <div class="rn-list" id="remote-guest-list"></div>
+          <p class="meta" id="remote-guest-say" hidden>Remove ends a guest's way in and stops their work at once. What they made stays on this PC, yours to keep or delete.</p>
+        </div>
+        <div class="rn-list" id="remote-notices"></div>
+        <p class="meta" id="remote-off-say" hidden data-pc>Turning Remote off lets nobody in. Work your guests already asked for still finishes; Remove stops a person's work at once.</p>
+        <p class="meta phone-foot" data-pc><button class="linkbtn" id="remote-off" type="button">Turn Remote off</button><span id="remote-unlink-wrap" hidden> · <button class="linkbtn" id="remote-unlink" type="button">Unlink this PC</button></span></p>
       </div>
       <div class="setting" data-phone data-find="away from home, away, remote, outside, mobile, android, iphone, tailscale, phone link, qr, pair, connect, link"><span><b>Your phone</b><small id="set-phone-me">This phone is connected. Phones are added and removed on the PC.</small></span></div>
     </div>
@@ -870,6 +934,9 @@
       <p class="meta" id="se-recent-note">The latest 15 stay here; older ones roll off unless sent to SafeHouse.</p>
     </section>
   </div>
+
+  <!-- a guest's only (body[data-guest]), under every page: whose PC they're on, and the way to their own (guest.js) -->
+  <p class="guest-foot" id="guest-foot"><span>You're a guest on <b id="guest-foot-pc">this PC</b>.</span><a class="linkbtn" id="guest-foot-go" href="https://goundercover.app/#install" target="_blank" rel="noopener">Get your own UnderCover ›</a></p>
 </div>
 
 <div class="scrim" id="q-scrim" hidden></div>
@@ -877,6 +944,22 @@
   <div class="row spread"><h2 id="qd-h">Running</h2><button class="linkbtn" id="qd-close" type="button">Close</button></div>
   <div class="glance" id="qd-glance"></div>
   <button class="btn" type="button" id="qd-open">Open in SafeHouse</button>
+</aside>
+<!-- drill into a running job (jobsheet.js): its steps, what the time is made of; Deep Cover: the engine and the log -->
+<div class="scrim" id="jd-scrim" hidden></div>
+<aside class="drawer jd" id="jd" hidden role="dialog" aria-modal="true" aria-labelledby="jd-h">
+  <span class="grab" aria-hidden="true"></span>
+  <div class="jd-head"><div data-jd id="jd-head"></div><button class="linkbtn" id="jd-close" type="button">Close</button></div>
+  <div class="jmix" data-jd id="jd-mix" aria-label="What the time left is made of"></div>
+  <ol class="jparts" data-jd id="jd-steps"></ol>
+  <div data-jd id="jd-acts"></div>
+  <section class="jd-deep" data-deep>
+    <h3><svg class="ico" aria-hidden="true"><use href="#g-deep"/></svg>Engine</h3>
+    <div data-jd id="jd-engine"></div>
+    <h3>Log</h3>
+    <pre class="jtail" data-jd id="jd-log" tabindex="0" aria-label="The job's log, newest first"></pre>
+    <div class="jd-acts"><button class="linkbtn" type="button" id="jd-copy">Copy the log</button></div>
+  </section>
 </aside>
 
 <script src="app.js"></script>
@@ -886,17 +969,21 @@
 <script src="oneshot.js"></script>
 <script src="library.js"></script>
 <script src="rooms.js"></script>
+<script src="update.js"></script>
 <script src="findset.js"></script>
 <script src="vault.js"></script>
 <script src="smaller.js"></script>
 <script src="aside.js"></script>
+<script src="trash.js"></script>
 <script src="themes.js"></script>
 <script src="work.js"></script>
+<script src="jobsheet.js"></script>
 <script src="lowprofile.js"></script>
 <script src="firstrun.js"></script>
 <script src="doubleagent.js"></script>
 <script src="speakeasy.js"></script>
 <script src="ear.js"></script>
+<script src="guest.js"></script>
 <script src="shell.js"></script>
 <script src="whatsnew.js"></script>
 <script src="winamp.js"></script>

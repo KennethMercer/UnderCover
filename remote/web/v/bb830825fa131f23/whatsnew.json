@@ -2,6 +2,37 @@
   "about": "What's new: newest first. Whoever merges a change the user will notice adds one entry at the top: a new id, the date, a short title, 1 to 4 plain lines. The page shows the entries newer than the last one this browser saw (whatsnew.js); SafeHouse's System room lists them all.",
   "entries": [
     {
+      "id": "2026-12-25-v131",
+      "date": "2026-12-25",
+      "title": "UnderCover 1.3.1",
+      "lines": [
+        "On a browser you haven't added yet, sign in with Discord to see your PCs, then type the number shown on a device you've already added.",
+        "Guests see whose PC they're on, with a way to get their own UnderCover.",
+        "A guest's own files open even when your folders are set through a shortcut path."
+      ]
+    },
+    {
+      "id": "2026-12-26-v130",
+      "date": "2026-12-26",
+      "title": "UnderCover 1.3",
+      "lines": [
+        "UnderCover Remote: use your PC from any browser, anywhere. Link to Discord in Settings, under Remote. The connection is sealed end to end.",
+        "Invite friends: they log in with Discord and make covers and speech with your voices. Their name shows on what they make, and Remove shuts them out.",
+        "UnderCover updates itself. The System room says when a release is ready, and Update puts the old version back if the new one fails its self-test.",
+        "Open a running job to see its steps, done, now and next, with their times. Shape it marks each duet section, and a tapped section shows its words."
+      ]
+    },
+    {
+      "id": "2026-12-20-v122",
+      "date": "2026-12-20",
+      "title": "UnderCover 1.2.2",
+      "lines": [
+        "Case File's headings, text and numbers are drawn in the fonts it was designed with. They had quietly fallen back to Windows' own fonts.",
+        "The WinAmp skin's display uses its real pixel font, a little larger so it stays easy to read.",
+        "Downloads from GitHub work again on PCs whose Windows doesn't yet trust GitHub's new certificate."
+      ]
+    },
+    {
       "id": "2026-12-20-v121",
       "date": "2026-12-20",
       "title": "UnderCover 1.2.1",

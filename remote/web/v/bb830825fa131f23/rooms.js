@@ -25,8 +25,8 @@ function showRoom(room) {
   if (room === "running") loadRunRoom();
   if (room === "addons") loadAddons();
   if (room === "storage") loadStorage();
-  if (room === "system") loadDoctor();
-  if (room === "settings") loadPhone();
+  if (room === "system") { loadDoctor(); if (typeof loadUpdate === "function") loadUpdate(); }
+  if (room === "settings") { loadPhone(); loadRemote(); }
   if (typeof findPlace === "function") findPlace();   // the one Find a setting box moves to this room, keeping what's typed (findset.js)
 }
 // on a phone the row scrolls: keep the open room in sight, again whenever a tab changes width (the font arriving, a count)
@@ -203,6 +203,7 @@ async function loadStorage() {
   if (typeof vaultLoad === "function") vaultLoad();   // the Vault section (vault.js)
   if (typeof smallerLoad === "function") smallerLoad();   // Make it smaller (smaller.js)
   if (typeof asideLoad === "function") asideLoad();   // voices set aside, with what they take (aside.js)
+  if (typeof trashLoad === "function") trashLoad();   // what was deleted from afar (trash.js)
 }
 
 // Storage's rows (consult 5): one row open at a time; its panel opens under it. Clean up's row loads its groups (library.js owns that click).
@@ -457,6 +458,9 @@ setTimeout(loadDoctor, 4000);   // once after the page opens, so a problem shows
 // and its one approval), then the card holds the phones asking in (Allow / No), the QR of the link's pair page (or a
 // typed code, on request) and the phones with Remove. It checks every few seconds while something can change on its own.
 const PH = { st: null, tick: null, poll: null, seen: null, drawn: {} };
+// a phone's page, or one opened from afar (UnderCover Remote): the PC's cards aren't theirs. Unknown until /api/status
+// has answered, and then it counts as the PC's (a stored room opens before that)
+const AWAY_PAGE = () => ["phone", "remote"].includes(document.body.dataset.client);
 const phoneDraw = (id, html) => { if (PH.drawn[id] === html) return false; PH.drawn[id] = html; $(`#${id}`).innerHTML = html; return true; };
 const PHONE_STEP = { fetching: "Getting the secure link (about 39 MB, once).", starting: "Starting the secure link…",
   "sign-in": "Sign in to Tailscale, the free service that carries the link. Pick one sign-in you don't use for Tailscale already, like a Google, Microsoft, Apple or GitHub account, and finish with that one. Switching partway through ends in Tailscale's “session expired”.",
@@ -465,7 +469,7 @@ const PHONE_STEP = { fetching: "Getting the secure link (about 39 MB, once).", s
 // a retried error in basic view: what it means, not the driver's words (those are Deep Cover's)
 const PHONE_NET = /dial tcp|no such host|getaddrinfo|connectex|connection (?:refused|reset)|network is unreachable|i\/o timeout|timed out|TLS handshake|\bEOF\b/i;
 async function loadPhone(after) {
-  if (document.body.dataset.client === "phone") return;
+  if (AWAY_PAGE()) return;
   try { PH.st = after || await api("/api/phone"); } catch (e) { $("#phone-step").hidden = false; $("#phone-step").textContent = e.message; return; }
   renderPhone();
 }
@@ -550,6 +554,243 @@ function renderPhone() {
   clearInterval(PH.poll);
   if (!ready || p || s.pending.length || s.lan) PH.poll = setInterval(() => { if (R.room === "settings" && !document.hidden) loadPhone(); }, 3000);
 }
+// UnderCover Remote's card (app/remote_api.state): the PC's, and from afar its Guests for the owner (body[data-owner], app.js),
+// with everything that stays at the PC marked data-pc. Link to Discord makes a link that works once, for ten
+// minutes: opened on a device and logged in with Discord, it makes that device this PC's owner's. The card then holds
+// the devices with Remove, Add a device, the owner's full rights from afar, and what was done from afar.
+const RM = { st: null, url: null, tick: null, poll: null, seen: null, said: null, invite: null };
+const REMOTE_HOST = s => (s.site || s.host.site || "").replace(/^https?:\/\//, "");
+const OWNER_AFAR = () => document.body.hasAttribute("data-owner");
+async function loadRemote(after) {
+  if (AWAY_PAGE() && !OWNER_AFAR()) return;
+  try { RM.st = after || await api("/api/remote"); } catch (e) { return; }   // (an older server: no card)
+  if (RM.st.url) RM.url = { url: RM.st.url, qr: RM.st.qr, until: RM.st.until, add: !!RM.add };
+  renderRemote();
+}
+function renderRemote() {
+  const s = RM.st, now = Date.now() / 1000;
+  const own = s.codes.filter(c => c.kind !== "invite");   // (an invite is a guest's link, out for a day: it has its own place below)
+  const out = own.filter(c => c.until > now).sort((a, b) => b.until - a.until)[0];
+  if (RM.url && !own.some(c => c.until === RM.url.until && c.until > now)) RM.url = null;   // its own code was used, or ran out
+  $("#set-remote-row").hidden = !s.offered;
+  $("#set-remote-say").textContent = s.unreadable ? "Remote's record (remote.json) can't be read, so Remote is off. Nothing was changed in it."
+    : OWNER_AFAR() ? "Invite a friend to this PC, or show a guest out. The rest of Remote's settings are on the PC."
+    : `Use this PC from any browser, anywhere: log in with Discord at ${REMOTE_HOST(s)}. Sealed end to end, so the site in the middle carries it and can't read it.`;
+  $("#remote-link").hidden = s.linked || !!out || s.unreadable;
+  const open = s.offered && !s.unreadable && (s.linked || !!out);
+  $("#remote-on").hidden = !open || s.on;
+  $("#remote-box").hidden = !open;
+  clearInterval(RM.tick); clearInterval(RM.poll);
+  if (!open) return;
+  // where the connection stands
+  const live = s.link.sessions.length;
+  const say = !s.on ? "Remote is off: nothing connects out, and nobody gets in."
+    : s.link.state === "connected" ? (s.linked ? (live ? `${live} ${live === 1 ? "device is" : "devices are"} in right now.` : "Ready. Nobody is in right now.") : "")
+    : s.link.text || "Connecting…";
+  $("#remote-status").hidden = !say; $("#remote-status").textContent = say;
+  // a link that is out: its QR and address while this page still has them (they are shown once), else only its time
+  $("#remote-linking").hidden = !RM.url || !s.on; $("#remote-out").hidden = !out || (!!RM.url && s.on);   // (off: nothing would answer the link)
+  if (RM.url) {
+    phoneDraw("remote-qr", RM.url.qr);   // an SVG made by the server (core/qr.py)
+    $("#remote-open").href = RM.url.url;
+    $("#remote-how").textContent = RM.url.add ? "Open this on the new device and log in with the same Discord account. Point a phone's camera at it, or:"
+      : "Open this on the device you want to use and log in with Discord. That device becomes yours on this PC. Point a phone's camera at it, or:";
+  }
+  if (out) {
+    const left = () => {
+      const t = Math.ceil(out.until - Date.now() / 1000);   // (rounded up: at 0 the code is past, here and at the server)
+      if (t <= 0) { clearInterval(RM.tick); RM.url = null; return loadRemote(); }
+      $("#remote-left").textContent = `Works once, for another ${mmss(t)}. Anyone with this link can take that place, so don't pass it on.`;
+      $("#remote-out-left").textContent = `A link is out for another ${mmss(t)}.`;
+    };
+    left(); RM.tick = setInterval(left, 1000);
+  }
+  // the people and their devices: Remove ends a device's way in at once
+  const devices = s.people.flatMap(p => p.devices.map(d => ({ ...d, person: p })));
+  const was = RM.seen; RM.seen = new Set(devices.map(d => d.id));
+  const fresh = was ? devices.find(d => !was.has(d.id)) : null;
+  if (fresh) showError(`${fresh.name} is linked.`, "UnderCover Remote", null, true);
+  const drew = phoneDraw("remote-people", devices.map(d => `
+    <div class="sys" data-device="${esc(d.id)}"><span><b>${esc(d.name)}</b>${facts([d.person.owner ? `${d.person.label} (you)` : d.person.label,   // (facts escapes)
+      `Linked ${dayWord(d.added)}`, d.used > d.added + 60 ? `Last used ${dayWord(d.used)}` : ""].filter(Boolean))}</span>
+      <span class="acts"><button class="btn" type="button" data-remove="${esc(d.id)}">Remove</button></span></div>`).join(""));
+  if (drew) $$("#remote-people [data-remove]").forEach(b => confirmClick(b, "Remove? Click again", async () => {
+    await removeDevice(b.dataset.remove, devices.find(d => d.id === b.dataset.remove)?.name);
+  }));
+  $("#remote-add-row").hidden = !s.linked || !!out;
+  $("#remote-closed-row").hidden = !s.linked || !s.asks_closed || (OWNER_AFAR() && !s.full_rights);   // (answering, and this, take full rights from afar)
+  $("#remote-rights-row").hidden = !s.linked;
+  $("#remote-rights").setAttribute("aria-checked", String(!!s.full_rights));
+  $("#remote-name-row").hidden = !s.linked;
+  if (document.activeElement !== $("#remote-name")) $("#remote-name").value = s.name || "";
+  // a relay with several sites: which one this PC's links open (one site: nothing to pick)
+  const sites = s.sites || [];
+  $("#remote-site-row").hidden = sites.length < 2;
+  if (sites.length > 1 && document.activeElement !== $("#remote-site")) {
+    $("#remote-site").innerHTML = sites.map(u => `<option value="${esc(u)}">${esc(u.replace(/^https?:\/\//, ""))}</option>`).join("");
+    $("#remote-site").value = s.site;
+  }
+  // guests (sharing): Invite someone, the invites still out, and each guest with Remove
+  const sharing = !!s.sharing && s.linked, guests = sharing ? s.people.filter(p => !p.owner) : [];
+  $("#remote-guests").hidden = !sharing;
+  if (sharing) {
+    const invites = s.codes.filter(c => c.kind === "invite" && c.until > now).sort((a, b) => a.until - b.until);
+    if (RM.invite && !invites.some(c => c.until === RM.invite.until)) RM.invite = null;   // used, cancelled or ran out: its address leaves the page
+    const noRights = OWNER_AFAR() && !s.full_rights;   // (inviting from afar needs full rights; Cancel and Remove don't: app/phone_api.ROUTES)
+    $("#remote-invite").hidden = !s.on || noRights;   // (off: a link made now would be shown to nobody, and nothing would answer it)
+    $("#remote-invite-pc").hidden = !s.on || !noRights;
+    if (!s.on || noRights) $("#remote-inviting").hidden = true;
+    const copy = $("#remote-invite-copy");
+    if (!copy.dataset.said) copy.textContent = copyWord();
+    $("#remote-invited").hidden = !RM.invite || !s.on;
+    if (RM.invite) {
+      phoneDraw("remote-invite-qr", RM.invite.qr);   // an SVG made by the server (core/qr.py)
+      $("#remote-invite-url").value = RM.invite.url;
+      $("#remote-invite-how").textContent = `${RM.invite.label}'s link. Good for one person, for a day. Send it to them yourself.`;
+    }
+    const until = t => new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    if (phoneDraw("remote-invites", invites.map(c => `
+      <div class="sys"><span><b>${esc(c.label)}</b>${facts(["Invited", `Their link works once, until ${until(c.until)}`])}</span>
+        <span class="acts"><button class="btn" type="button" data-cancel="${esc(c.id)}">Cancel</button></span></div>`).join("")))
+      $$("#remote-invites [data-cancel]").forEach(b => { b.onclick = remoteDo("/api/remote/cancel-invite", { id: b.dataset.cancel }, "Couldn't cancel it"); });
+    if (phoneDraw("remote-guest-list", guests.map(p => `
+      <div class="sys" data-guest="${esc(p.sub)}"><span><b>${esc(p.label)}</b>${facts(["Guest", p.account ? `Their account calls itself ${p.account}` : "",
+        `${p.devices.length} ${p.devices.length === 1 ? "device" : "devices"}`, p.invited_by && p.invited_by !== "pc" && !devices.some(d => d.id === p.invited_by) ? "Invited from a device you've removed" : ""].filter(Boolean))}</span>
+        <span class="acts"><button class="btn" type="button" data-remove-person="${esc(p.sub)}">Remove</button></span></div>`).join("")))
+      $$("#remote-guest-list [data-remove-person]").forEach(b => confirmClick(b, "Remove? Click again", () => removeGuest(b.dataset.removePerson, guests.find(p => p.sub === b.dataset.removePerson)?.label)));
+    $("#remote-guest-say").hidden = !guests.length;
+  }
+  $("#remote-off-say").hidden = !s.on || !guests.length;
+  // what was done from afar with the owner's full rights (since UnderCover started; the Doctor's log keeps the rest).
+  // A guest who came in has Remove beside the line, while they are still a person here
+  if (phoneDraw("remote-notices", s.notices.slice(-5).reverse().map(n => `
+    <div class="sys"><span><b>From afar</b><small class="meta">${esc(n.who)}${n.device ? ` (${esc(n.device)})` : ""} ${esc(n.what)} · ${new Date(n.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</small></span>${
+      n.guest && guests.some(p => p.sub === n.guest) ? `<span class="acts"><button class="btn" type="button" data-shown-out="${esc(n.guest)}">Remove</button></span>` : ""}</div>`).join("")))
+    $$("#remote-notices [data-shown-out]").forEach(b => { b.onclick = () => removeGuest(b.dataset.shownOut, guests.find(p => p.sub === b.dataset.shownOut)?.label); });
+  $("#remote-off").hidden = !s.on;
+  $("#remote-unlink-wrap").hidden = !s.linked;
+  if (s.on) RM.poll = setInterval(() => { if (R.room === "settings" && !document.hidden) loadRemote(); }, out ? 3000 : 15000);
+}
+// Something done from afar is said on the PC's page in whatever room it is (the status poll carries the count and the
+// newest; app/remote_api.said). The first look says nothing old; a real error on screen isn't covered, it waits.
+function afarSaid(fa) {
+  if (!fa || typeof fa.n !== "number") return;
+  const was = RM.said, now = { since: fa.since, n: fa.n };
+  if (!was) { RM.said = now; return; }
+  const fresh = was.since === now.since && now.n >= was.n ? now.n - was.n : now.n;   // (another run: UnderCover restarted)
+  if (fresh <= 0 || !fa.last) { RM.said = now; return; }
+  if (!$("#err").hidden && !$("#err").classList.contains("info")) return;
+  RM.said = now;
+  // a guest who just came in: the notice stays up, with Remove (no question is asked before they are in: this is the way out)
+  const guest = typeof fa.last.guest === "string" && fa.last.guest ? fa.last.guest : null;
+  showError(`${fa.last.who} (${fa.last.device}) ${fa.last.what}.${fresh > 1 ? ` And ${fresh - 1} more: Settings lists them.` : ""}`, guest ? "A guest came in" : "From afar",
+    guest ? { label: "Remove", run: () => removeGuest(guest, fa.last.who) } : null, true);
+  if (R.room === "settings") loadRemote();
+}
+// New browsers that ask to be added (the status's new_browsers; core/remote.new_ask), said in any room until answered or
+// run out. The number is typed, never shown or offered here: only the browser it stands on can give it.
+function newBrowsers(list) {
+  list = Array.isArray(list) ? list : [];
+  const box = $("#newbrowser"), ids = list.map(a => a.id).join(" ");
+  if (box.dataset.ids !== ids) { box.dataset.ids = ids; $("#newbrowser-wrong").hidden = true; }
+  $("#newbrowser-two").hidden = list.length < 2;
+  const typed = $$("#newbrowser-list input").map(i => ({ id: i.dataset.askNumber, v: i.value, on: document.activeElement === i }));   // (a second ask leaves what's typed for the first)
+  if (phoneDraw("newbrowser-list", list.map(a => `
+    <div class="sys"><span><b>It calls itself ${esc(a.name)}</b>${facts([`Asked at ${new Date(a.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`])}</span>
+      <span class="acts"><input type="text" inputmode="numeric" autocomplete="off" maxlength="9" placeholder="Its number" aria-label="The number ${esc(a.name)} shows" data-ask-number="${esc(a.id)}"><button class="btn primary" type="button" data-ask="${esc(a.id)}">Add it</button></span></div>`).join(""))) {
+    $$("#newbrowser-list [data-ask]").forEach(b => { b.onclick = () => answerAsk(b.dataset.ask, list.find(a => a.id === b.dataset.ask).name); });
+    typed.forEach(t => { const i = $(`#newbrowser-list [data-ask-number="${t.id}"]`); if (i) { i.value = t.v; if (t.on) i.focus(); } });
+    $$("#newbrowser-list [data-ask-number]").forEach(i => { i.onkeydown = e => { if (e.key === "Enter") $(`#newbrowser-list [data-ask="${i.dataset.askNumber}"]`).click(); }; });
+  }
+  box.hidden = !list.length;
+}
+async function answerAsk(id, name) {
+  const field = $(`#newbrowser-list [data-ask-number="${id}"]`), b = $(`#newbrowser-list [data-ask="${id}"]`), wrong = $("#newbrowser-wrong");
+  if (b.disabled) return;
+  b.disabled = true; wrong.hidden = true;
+  try {
+    asksAnswered(await api("/api/remote/ask", { json: { id, number: field.value } }));
+    showError(`${name} is added. Press Open it on that browser.`, "UnderCover Remote", null, true);
+  } catch (e) {
+    // (the ask may be over with this: then its row goes, and what was said moves to the page's own line)
+    const st = await api("/api/remote").catch(() => null);
+    if (st) asksAnswered(st);
+    if (!st || (st.asks || []).some(a => a.id === id)) { wrong.textContent = e.message; wrong.hidden = false; field.select(); }
+    else showError(e.message, "That browser wasn't added");
+  } finally { b.disabled = false; }
+}
+function asksAnswered(st) {
+  newBrowsers(st.asks);
+  if (R.room === "settings") loadRemote(st); else RM.st = st;
+}
+confirmClick($("#newbrowser-no"), "Drop it? Click again", async () => {
+  asksAnswered(await api("/api/remote/ask-no", { json: {} }));
+  showError("No browser was added, and none can ask until you allow it in Settings. If you didn't ask, somebody may be signed in to your Discord: sign out everywhere there and change its password.",
+    "UnderCover Remote", { label: "Got it", run: () => { $("#err").hidden = true; } }, true);
+});
+// A device was removed: what came in through it is still in. It may have been lost, and the invite or the new device
+// somebody else's doing, so each guest and each device is named, with Remove when there is just one.
+function stillIn(st, id, name) {
+  const people = st.people || [], guests = people.filter(p => !p.owner && p.invited_by === id);
+  const added = people.filter(p => !guests.includes(p)).flatMap(p => p.devices.filter(d => d.added_by === id));
+  const all = [...guests.map(p => p.label), ...added.map(d => d.name)];
+  if (!all.length) return;
+  const and = l => l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l.at(-1)}`, from = name || "that device";
+  const said = [guests.length ? `${and(guests.map(p => p.label))} came in with an invite made on ${from}, and ${guests.length > 1 ? "are" : "is"} still a guest here.` : "",
+    added.length ? `${and(added.map(d => d.name))} ${added.length > 1 ? "were" : "was"} added from ${from}, and can still get in.` : ""].filter(Boolean).join(" ");
+  const one = all.length === 1;
+  showError(said + (one ? "" : " Remove is beside each one in the list."), added.length ? "Still let in" : "Still a guest",
+    one ? { label: "Remove", run: () => guests[0] ? removeGuest(guests[0].sub, guests[0].label) : removeDevice(added[0].id, added[0].name) } : null, true);
+}
+async function removeDevice(id, name) {
+  try { const st = await api("/api/remote/remove-device", { json: { id } }); loadRemote(st); stillIn(st, id, name); } catch (e) { showError(e.message, "Couldn't remove it"); }
+}
+// Remove a guest: their way in ends and their work stops at once; what they made stays on the PC.
+async function removeGuest(sub, label) {
+  try {
+    const st = await api("/api/remote/remove-person", { json: { sub } });
+    showError(`${label || "That guest"} was shown out. Their work was stopped; what they made stays on this PC.`, "UnderCover Remote", null, true);
+    if (R.room === "settings") loadRemote(st); else RM.st = st;
+  } catch (e) { showError(e.message, "Couldn't remove them"); }
+}
+const remoteDo = (path, body, title, add) => async () => {
+  try { RM.add = !!add; await loadRemote(await api(path, { json: body })); } catch (e) { showError(e.message, title); }
+};
+$("#remote-link").onclick = remoteDo("/api/remote/link", {}, "Couldn't make a link");
+$("#remote-again").onclick = () => remoteDo(RM.st && RM.st.linked ? "/api/remote/device-code" : "/api/remote/link", {}, "Couldn't make a link", RM.st && RM.st.linked)();
+$("#remote-add").onclick = remoteDo("/api/remote/device-code", {}, "Couldn't make a link", true);
+// Invite someone: a name first (whose work is whose), then their link, shown once with its QR
+$("#remote-invite").onclick = () => { $("#remote-inviting").hidden = false; $("#remote-guest-name").focus(); };
+$("#remote-invite-no").onclick = () => { $("#remote-inviting").hidden = true; $("#remote-guest-name").value = ""; };
+$("#remote-invite-make").onclick = async () => {
+  const label = $("#remote-guest-name").value.trim();
+  if (!label) return showError("Give them a name first, so you know whose work is whose.", "Couldn't make a link");
+  try {
+    const { url, qr, until, ...st } = await api("/api/remote/invite", { json: { label, groups: ["make"] } });   // (its address is the invite's, never the owner's own link)
+    RM.invite = { url, qr, until, label };
+    $("#remote-inviting").hidden = true; $("#remote-guest-name").value = "";
+    await loadRemote(st);
+  } catch (e) { showError(e.message, "Couldn't make a link"); }
+};
+$("#remote-guest-name").onkeydown = e => { if (e.key === "Enter") $("#remote-invite-make").click(); };
+// from afar the page runs sealed in the site's frame, with no clipboard (on purpose): the button selects the address instead
+const copyWord = () => OWNER_AFAR() ? "Select link" : "Copy link";
+$("#remote-invite-copy").onclick = async () => {
+  const b = $("#remote-invite-copy"), url = $("#remote-invite-url"), afar = OWNER_AFAR();
+  const pick = () => { url.focus(); url.setSelectionRange(0, url.value.length); };
+  b.dataset.said = "1";
+  if (afar) { pick(); b.textContent = "Now copy it"; }
+  else try { await navigator.clipboard.writeText(url.value); b.textContent = "Copied"; }
+  catch (e) { pick(); b.textContent = "Select and copy it"; }
+  setTimeout(() => { delete b.dataset.said; b.textContent = copyWord(); }, 3000);
+};
+$("#remote-on").onclick = remoteDo("/api/remote", { on: true }, "Couldn't turn Remote on");
+$("#remote-allow").onclick = remoteDo("/api/remote/ask-allow", {}, "Couldn't allow it");
+$("#remote-name").onchange = () => remoteDo("/api/remote/name", { name: $("#remote-name").value }, "Couldn't name this PC")();
+$("#remote-site").onchange = () => remoteDo("/api/remote/site", { site: $("#remote-site").value }, "Couldn't change the site")();
+$("#remote-rights").onclick = () => remoteDo("/api/remote/rights", { on: $("#remote-rights").getAttribute("aria-checked") !== "true" }, "Couldn't change full rights")();
+confirmClick($("#remote-off"), "Turn off? Click again", async () => { await loadRemote(await api("/api/remote", { json: { on: false } })); });
+confirmClick($("#remote-unlink"), "Unlink? Every device is removed. Click again", async () => { RM.url = null; await loadRemote(await api("/api/remote/unlink", { json: {} })); });
 // the Doctor's two network rows (home network type, Windows Firewall) while a phone from before still uses the home
 // Wi-Fi; at most every 10 s
 let phoneChecksAt = 0;
