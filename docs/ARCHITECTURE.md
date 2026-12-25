@@ -325,7 +325,8 @@ job whose mark is theirs to the letter (`may`, `visible`), a song they hold (`ho
 and another guest's alike. A guest never names a path: `/files/` resolves the path it would open and asks whether
 that real path is in the index of the guest's own files (`app/guest_api.files`, made when asked from
 `history.files_for`, `speak.files_for` and `songs.files_for`; a path counts only inside UnderCover's folders and
-outside every trash, by `core.trash.place`). So a dressed-up name or a link opens a file of theirs or nothing.
+outside every trash, both by real path, by `core.trash.real_place`, so a folder set under a junction, a link or a
+short name counts as where it really is). So a dressed-up name or a link opens a file of theirs or nothing.
 One path, one thing, in every list, decided when the path is given: a new cover or speech takes a free name, a
 rename moves to a free name, a thing comes back from the trash to its own. Under the store's lock, any other line or
 description that still names that path had lost its file, and its claim ends there (`lost`, set by `_claim` in

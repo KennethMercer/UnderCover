@@ -10,8 +10,9 @@ is nobody's here too, and a guest with no mark reaches nothing.
 - `said(marks, known)`: whose a thing is, in the owner's own lists: each guest by the name the owner gave them.
 - files: a guest never names a path. `/files/` resolves the path it would open, as it always has, and then asks
   whether that very path is in the index of this guest's files (`index`, `names`): the paths their own things name
-  in the stores, each inside UnderCover's own folders and outside every trash (core/trash.place). A short name, a
-  trailing dot, another stream of the file or a link fails by not being in the index, not by a rule on names. The
+  in the stores, each inside UnderCover's own folders and outside every trash, both by their real paths
+  (core/trash.real_place), so a folder set under a junction, a link or a short name is where it really is. A short
+  name, a trailing dot, another stream of the file or a link fails by not being in the index, not by a rule on names. The
   index is made when it is asked for, from the stores as they are then, so a path a guest's thing had and someone
   else's thing has now is no longer theirs.
 - what a guest may cost the owner: one table (`BOUNDS`), read only through `bound()`, so a number moves in one
@@ -65,19 +66,22 @@ def said(marks, known: dict) -> dict:
     return {"who": sorted(who, key=lambda w: (not w["here"], (w["label"] or "~").lower(), w["id"])), "mine": None in marks}
 
 
-def file_key(p) -> str | None:
+def file_key(p, folders=None) -> str | None:
     """A file as the index names it: its real path, in the case the OS compares in. None unless it lies inside
-    UnderCover's own folders and outside every trash."""
+    UnderCover's own folders and outside every trash, each compared by its real path too. folders:
+    core/trash.real_folders(), read once for a whole index."""
     try:
         real = Path(p).resolve()
     except (OSError, ValueError, RuntimeError, TypeError):
         return None
-    return os.path.normcase(str(real)) if trash.place(real) is not None else None
+    return os.path.normcase(str(real)) if trash.real_place(real, folders) is not None else None
 
 
 def index(paths) -> frozenset:
     """The index of a guest's files, from the paths their things name in the stores."""
-    return frozenset(k for k in (file_key(p) for p in paths if p) if k)
+    paths = [p for p in paths if p]
+    folders = trash.real_folders() if paths else None
+    return frozenset(k for k in (file_key(p, folders) for p in paths) if k) if folders else frozenset()
 
 
 def names(idx, resolved) -> bool:
