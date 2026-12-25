@@ -26,6 +26,12 @@ export const KNOWN_PER_PC = 32;   // accounts a PC has let in that the Ledger re
 export const KNOWN_DAYS = 30;     // ...for this long after the PC last let them in
 export const ANON_DAY = 1500;      // tries at a PC's secret that opened nothing (the one thing here that needs no login)
 export const WAIT_PER_SUB = 30;    // one account's connections that reached a PC and weren't vouched for (yet), a day
+// ...and an owner's at their own PCs, counted apart, per address (an IPv6 /48): a login alone can learn its PCs' pcids
+// (/relay/pcs), so someone signed in to the owner's Discord could otherwise spend the PCs' whole share on connections
+// each PC refuses. Per address, so that from one place they shut out that place only, never the owner's own devices
+// elsewhere (the relay can't tell them apart before the PC vouches). A vouch gives its connection back.
+export const OWN_WAIT_PER_SUB = 30;
+export const LOOKS_PER_HOUR = 30;  // one account's lists of its own PCs (/relay/pcs), an hour
 export const REPORT_AFTER = 4;     // a Relay tells the Ledger its PC's vouches once this many are untold (and as the PC goes)
 // Tries at a PC's secret from one address (an IPv6 address counts as its /48 here): a wrong secret at a registered PC, and a
 // PC nobody has registered yet (a PC waiting for its owner to link it asks every few seconds, for up to ten minutes).
@@ -34,6 +40,7 @@ export const EARLY_PER_IP_HOUR = 60;
 export const EARLY_PER_IP_DAY = 150;
 export const BLOCK = 250;          // what a Relay asks the Ledger for at a time (never one call per message)
 export const PCS_PER_SUB = 3;
+export const UNLINK_IDLE_DAYS = 30;   // a PC offline and unseen this long may be unlinked by its owner's login alone
 
 // What a connection costs before a PC has vouched for it, charged as it connects: the Ledger's call, the connection,
 // at most PRE_MSGS messages from the browser and PRE_PC_MSGS from the PC about it.

@@ -1082,11 +1082,18 @@ sharing with friends.
   sockets, so it sleeps between messages (what a PC paid for and didn't use is kept for its next connection). `Ledger` (one for the whole relay) keeps the day's budget and the registered
   PCs. `door.js` checks every request first: a Discord login (a Supabase token, verified against the project's public
   keys), a PC's secret or its signed pass, then a one-minute ticket for the WebSocket. Logins, secrets and passes
-  travel only in POST bodies. Unlinking a PC closes its connection at once. The sites whose pages may use the relay
+  travel only in POST bodies. A registered pcid is registered again only with its own secret (made with the pcid, so
+  the PC's own Link always shows it); unlinking takes the PC's secret, or the owner's login with its hash (a login alone
+  only for a PC offline and unseen for 30 days). Unlinking a PC closes its connection at once. The sites whose pages may use the relay
   are one setting (`SITES` in `config.js`); `GET /relay/sites` publishes them signed with the relay's key (typ
   `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point. With `RELAY_OPEN`
   anything but "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: the first deploy published
   its key's list before anyone could connect, and the relay opened after that.
+  `POST /relay/pcs {token}` lists a login's own PCs (`[{pcid, on, seen, key}]`: `seen` cut to the UTC day), for a
+  browser of theirs that isn't added yet; 30 lists an hour per account, an answered one charged to its PCs' share. `key` is the PC's public
+  key as the PC's own connection said it (`{"t":"key","k":…}` on its socket, told to the `Ledger` once per
+  connection, written only when it changes, forgotten when the PC is unlinked). A public value, and only a hint:
+  the number the PC and the new browser both work out checks it.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
   account (as a visitor, or as the owner of a PC) or to one of two small ceilings (a PC's connections from strangers
   it hasn't vouched for yet, per PC; tries at a PC's secret that open nothing). A connection that can reach its PC is paid for as it opens; one to
@@ -1100,7 +1107,10 @@ sharing with friends.
   account the PC has let in within 30 days ("known": the `Ledger` learns it from the vouches and keeps a short hash,
   for at most 32 accounts a PC), and a stranger. Only strangers are counted in that PC's ceiling; the owner and the
   people the PC knows are charged to the PC's share, and each kind has its own waiting places at the `Relay` (the
-  "open" note tells the PC which, `own` or `known`), so strangers can't keep them out. Tries at a PC's secret are held per address
+  "open" note tells the PC which, `own` or `known`), so strangers can't keep them out. The owner's own connections that
+  their PC doesn't vouch for have an allowance of their own, per address (30 a day from each, an IPv6 /48 counting as
+  one; each vouch gives one back), because a login alone can list its PCs: someone signed in to the owner's Discord can
+  spend that from where they are, not the PCs' share, and the owner's devices elsewhere aren't shut out. An account's share as a visitor never refuses its owner at their own PC (their login can spend it anywhere), and connections to a pcid nobody registered are also held per address. Tries at a PC's secret are held per address
   (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
   a WebSocket close code a browser can read, or a 503 with the time it ends, and the door stops asking until then.
   The limits are in `remote/worker/config.js`.
