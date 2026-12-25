@@ -310,15 +310,17 @@ export class Ledger {
 
   // An account's own PCs, for a browser of theirs that isn't added to them yet: [{pcid, on, seen, key}], seen when it
   // was last seen, in ms cut to its UTC day (0: never), key null when its connection hasn't said one (an older app).
-  // LOOKS_PER_HOUR of them an hour, charged to the account's PCs' share, not its share as a visitor (which its login
-  // can spend anywhere: that mustn't keep a new browser of the owner's from its PCs).
+  // LOOKS_PER_HOUR of them an hour. An answered list is charged to the account's PCs' share, not its share as a
+  // visitor (which its login can spend anywhere: that mustn't keep a new browser of the owner's from its PCs); a
+  // refused one to its share as a visitor, so asking past the limit can't spend what its PCs and its own connections
+  // live on.
   async pcs(d, { sub }) {
     if (!SUB.test(sub || "")) return BAD;
-    if ((d.own[sub] || 0) + 1 > PER_PC) return this.rest("pc");
-    add(d.own, sub, 1);
     const now = this.clock(), hour = Math.floor(now / HOUR), e = d.looks[sub];
     const n = Array.isArray(e) && e[0] === hour ? e[1] : 0;
-    if (n >= LOOKS_PER_HOUR) return this.rest("looks", hourEnds(now));
+    if (n >= LOOKS_PER_HOUR) { add(d.sub, sub, 1); return this.rest("looks", hourEnds(now)); }
+    if ((d.own[sub] || 0) + 1 > PER_PC) return this.rest("pc");
+    add(d.own, sub, 1);
     d.looks[sub] = [hour, n + 1];
     const pcs = [];
     for (const pcid of (await this.storage.get("sub:" + sub)) || []) {

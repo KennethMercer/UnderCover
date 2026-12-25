@@ -1089,7 +1089,7 @@ sharing with friends.
   anything but "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: the first deploy published
   its key's list before anyone could connect, and the relay opened after that.
   `POST /relay/pcs {token}` lists a login's own PCs (`[{pcid, on, seen, key}]`: `seen` cut to the UTC day), for a
-  browser of theirs that isn't added yet; 30 lists an hour per account, charged to its PCs' share. `key` is the PC's public
+  browser of theirs that isn't added yet; 30 lists an hour per account, an answered one charged to its PCs' share. `key` is the PC's public
   key as the PC's own connection said it (`{"t":"key","k":…}` on its socket, told to the `Ledger` once per
   connection, written only when it changes, forgotten when the PC is unlinked). A public value, and only a hint:
   the number the PC and the new browser both work out checks it.

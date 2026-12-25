@@ -678,7 +678,9 @@ async function pcsChecks() {
   await v.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   let n = 0, r;
   while ((r = await v.ask({ op: "pcs", sub: SUB(1) })).ok) n++;
-  eq([n, r.why, r.until, v.day().sub[SUB(1)], v.day().own[SUB(1)]], [cfg.LOOKS_PER_HOUR, "looks", hourEnds(DEC20), 1, cfg.LOOKS_PER_HOUR + 1]);   // (charged to its PCs' share, the refused one too)
+  eq([n, r.why, r.until, v.day().sub[SUB(1)], v.day().own[SUB(1)]], [cfg.LOOKS_PER_HOUR, "looks", hourEnds(DEC20), 2, cfg.LOOKS_PER_HOUR]);   // (an answered list: its PCs' share; a refused one: its own)
+  for (let i = 0; i < 500; i++) await v.ask({ op: "pcs", sub: SUB(1) });   // asking past the limit never touches its PCs' share
+  eq([v.day().sub[SUB(1)], v.day().own[SUB(1)]], [502, cfg.LOOKS_PER_HOUR]);
   v.clock.now = hourEnds(DEC20);
   eq((await v.ask({ op: "pcs", sub: SUB(1) })).ok, true);
 
