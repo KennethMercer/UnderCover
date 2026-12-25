@@ -5979,6 +5979,8 @@ def u_installer_workflow():
     tops = {s.split("\\")[1] if s.startswith("..\\") else "installer" for s in sources}
     assert tops == {p.strip(" '") for p in packed.split(",")}, (tops, packed)   # every [Files] source is dated, and nothing else
     assert "git -C $root log -1 --format=%ct -- @packedPaths" in ps and ps.count("status --porcelain --untracked-files=all -- @packedPaths") == 2, "-Reproducible's date and its two clean-checkout checks"
+    assert "status --porcelain --ignored --untracked-files=all -- @packedPaths" in ps, "-Reproducible lets ignored files be packed"
+    assert re.search(r"^TimeStampsInUTC=yes\s*$", iss, re.M), "Inno keeps the building PC's local time: CI (UTC) and a local build differ"
     assert "$f.LastWriteTimeUtc = $when" in ps and ps.index("$f.LastWriteTimeUtc = $when") < ps.index("& $iscc"), "the files' dates are set after ISCC runs"
     return f"{len(uses)} actions pinned by SHA, no cache; 2 downloads checked; {len(want)} hashed packages; build.ps1 -Reproducible"
 

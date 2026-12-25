@@ -51,6 +51,9 @@ OutputBaseFilename=UnderCover-Setup-{#AppVersion}
 #endif
 Compression=lzma2
 SolidCompression=yes
+; each packed file's time kept as UTC, not the building PC's local time: the same commit builds the same bytes on
+; GitHub's runner (UTC) and on a maintainer's PC (build.ps1 -Reproducible)
+TimeStampsInUTC=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

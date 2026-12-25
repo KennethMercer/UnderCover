@@ -35,6 +35,13 @@ if ($Reproducible) {
     $dirty = git -C $root status --porcelain --untracked-files=all -- @packedPaths
     if ($LASTEXITCODE -ne 0) { throw "git status failed: -Reproducible needs a git checkout with its history" }
     if ($dirty) { $dirty; throw "-Reproducible builds committed files only: commit or drop these first" }
+    # ignored files ISCC would pack too (only __pycache__ is left out of undercover\*): the demo voice's two model
+    # files are the one exception (checked against their manifest below)
+    $voice = 'undercover/assets/demo-voice/agent-smoke'
+    $ignored = @(git -C $root status --porcelain --ignored --untracked-files=all -- @packedPaths | Where-Object { $_ -like '!! *' } |
+                 ForEach-Object { $_.Substring(3).Trim('"') } |
+                 Where-Object { $_ -notmatch '(^|/)__pycache__/|\.pyc$|^installer/dist/' -and $_ -notin "$voice/model.pth", "$voice/model.index" })
+    if ($ignored) { $ignored; throw "-Reproducible builds committed files only, and ISCC would pack these ignored ones too: move them out first" }
     $sourceDate = [long](git -C $root log -1 --format=%ct -- @packedPaths)
     if ($LASTEXITCODE -ne 0 -or $sourceDate -le 0) { throw "couldn't read the packed files' last commit time" }
 }
