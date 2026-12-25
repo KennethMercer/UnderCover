@@ -1109,7 +1109,7 @@ sharing with friends.
   "open" note tells the PC which, `own` or `known`), so strangers can't keep them out. The owner's own connections that
   their PC doesn't vouch for have an allowance of their own, per address (30 a day from each, an IPv6 /48 counting as
   one; each vouch gives one back), because a login alone can list its PCs: someone signed in to the owner's Discord can
-  spend that from where they are, not the PCs' share, and the owner's devices elsewhere aren't shut out. Tries at a PC's secret are held per address
+  spend that from where they are, not the PCs' share, and the owner's devices elsewhere aren't shut out. An account's share as a visitor never refuses its owner at their own PC (their login can spend it anywhere), and connections to a pcid nobody registered are also held per address. Tries at a PC's secret are held per address
   (an IPv6 site counts as its /48; a few wrong ones an hour, with room for a PC waiting to be linked). When a share is used up the relay says so with
   a WebSocket close code a browser can read, or a 503 with the time it ends, and the door stops asking until then.
   The limits are in `remote/worker/config.js`.

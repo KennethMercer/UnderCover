@@ -104,9 +104,14 @@ export class Ledger {
   async connect(d, { role, pcid, sub, hash, ip }) {
     if (!SUB.test(sub || "") || !PCID.test(pcid || "")) return BAD;
     if (role === "c") {
-      if (add(d.sub, sub, 1) > PER_SUB) return this.rest("sub");
       const row = await this.storage.get("pc:" + pcid);
-      if (!row) return { ok: false, why: "unknown" };
+      // a pcid nobody registered: charged to the account and counted per address too (as a try at a PC waiting to be
+      // linked), so a login can't spend the day on made-up PCs from one place
+      if (!row) { add(d.sub, sub, 1); return this.wrong(d, ip, true, false); }
+      // The owner at their own PC is never refused for the account's share as a visitor: anything its login does
+      // anywhere spends that share, so it would shut the owner out everywhere. Their own connections are held by
+      // OWN_WAIT_PER_SUB per address and the PCs' share instead.
+      if (add(d.sub, sub, 1) > PER_SUB && row.sub !== sub) return this.rest("sub");
       if (!row.on) return { ok: false, why: "offline", seen: row.seen || 0 };
       const more = CLIENT_COST - 1;
       if (row.sub === sub) {   // the owner, at their own PC
@@ -185,7 +190,7 @@ export class Ledger {
   // "anon"; each has its own allowance per address, and past it that address waits (to the hour's end, or the day's).
   // The address is looked at first: a try past its allowance is refused without counting in "anon", so one address
   // can't fill it by finding doors that haven't heard it is waiting.
-  async wrong(d, ip, early) {
+  async wrong(d, ip, early, anon = true) {
     if (IP.test(ip || "")) {
       const now = this.clock(), hour = Math.floor(now / HOUR);
       let ips = await this.storage.get("ips");
@@ -198,6 +203,7 @@ export class Ledger {
       ips.m[key] = e;
       await this.storage.put("ips", ips);
     }
+    if (!anon) return { ok: false, why: "unknown" };   // (a login's: charged to its account, not to the ceiling)
     d.anon++;
     if (d.anon >= ANON_DAY) return this.rest("anon");
     return { ok: false, why: "unknown" };
@@ -238,7 +244,8 @@ export class Ledger {
   async grant(d, { pcid, owner, subs = {}, vouched = {} }) {
     if (!PCID.test(pcid || "") || !SUB.test(owner || "")) return BAD;
     await this.settle(d, owner, pcid, subs, vouched);
-    const blocked = counts(subs).map(([sub]) => sub).filter(sub => (d.sub[sub] || 0) >= PER_SUB);
+    // (never the PC's owner: its sessions at its own PC are paid from the PCs' share, which this grant charges)
+    const blocked = counts(subs).map(([sub]) => sub).filter(sub => sub !== owner && (d.sub[sub] || 0) >= PER_SUB);
     if (d.total + BLOCK - 1 > DAY) return { ...this.rest("resting"), blocked };
     if ((d.own[owner] || 0) + BLOCK > PER_PC) return { ...this.rest("pc"), blocked };
     d.total += BLOCK - 1;

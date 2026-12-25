@@ -1360,6 +1360,32 @@ async function doorChecks() {
     asked = w.calls.length;
     eq(await visit(5), [503, { error: "sub", until: DEC21 }]);
     eq((await visit(6))[0], 200); eq(w.calls.length, asked);
+    // ...but never at a PC of its own: the owner's share spent (and remembered from another refusal) leaves their
+    // tickets and connections there alone
+    door.forget(); w.setDay({ sub: { [SUB(1)]: cfg.PER_SUB } });
+    eq(await go(post("/relay/register", { token: await login(1), pcid: PC(9), secret_hash: hash })), [503, { error: "sub", until: DEC21 }]);
+    [status, b] = await visit(1);
+    eq(status, 200);
+    eq(await go(ws("/relay/c/" + PC(1), b.ticket, shell)), [200, "relayed"]);
+    // connections to made-up PCs from one address (an IPv6 site: its /48): a few an hour, then it waits (the door
+    // remembers it), others don't
+    {
+      door.forget(); w.setDay();
+      const made = i => PC(0xabc000 + i), site = i => ({ "CF-Connecting-IP": `2001:db8:5:${(i + 1).toString(16)}::9` });
+      const tryAt = async (i, from = site(i)) => {
+        const [st, t] = await go(post("/relay/ticket", { token: await login(1), pcid: made(i) }, cfg.ORIGIN, from));
+        eq(st, 200);
+        return go(ws("/relay/c/" + made(i), t.ticket, { ...shell, ...from }));
+      };
+      for (let i = 0; i < cfg.EARLY_PER_IP_HOUR; i++) eq(await tryAt(i), [101, { code: cfg.CLOSE.unknown, reason: "this PC isn't registered" }]);
+      const waits = [101, { code: cfg.CLOSE.waits, reason: "too many tries today that no PC let in: back at 00:00 UTC" }];
+      eq(await tryAt(cfg.EARLY_PER_IP_HOUR), waits);
+      asked = w.calls.length;
+      eq(await tryAt(cfg.EARLY_PER_IP_HOUR + 1), waits);
+      eq(w.calls.length, asked);
+      eq(await tryAt(0, { "CF-Connecting-IP": "2001:db8:6::9" }), [101, { code: cfg.CLOSE.unknown, reason: "this PC isn't registered" }]);
+      eq(w.day().anon, 0);
+    }
     // connections nobody vouched for: visitors wait for tomorrow, a PC's pass still works
     door.forget(); w.setDay({ prepc: { [PC(1)]: cfg.PRE_PC_DAY } });
     [status, b] = await visit(6);
@@ -1449,6 +1475,31 @@ async function doorChecks() {
   return "tickets, passes, assertions, the connect checks, addresses, and what's remembered when something is used up";
 }
 
+// An owner's login can spend the account's share as a visitor from anywhere (made-up pcids, registering): that never
+// keeps the owner from their own PC, nor ends their sessions there; made-up pcids are counted per address too.
+async function ownerShareChecks() {
+  const w = world();
+  await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
+  await w.ask({ op: "register", sub: SUB(3), pcid: PC(3), hash: HASH(3) });
+  for (const n of [1, 3]) await w.ask({ op: "connect", role: "pc", pcid: PC(n), sub: SUB(n), hash: HASH(n) });
+  const here = "c".repeat(64), visit = (sub, pcid = PC(1), ip = here) => w.ask({ op: "connect", role: "c", sub, pcid, ip });
+  // made-up pcids: unknown, a few an hour from one address (as tries at a PC waiting to be linked), never the ceiling's
+  for (let i = 0; i < cfg.EARLY_PER_IP_HOUR; i++) eq((await visit(SUB(1), PC(1000 + i))).why, "unknown", "made-up " + i);
+  eq(await visit(SUB(1), PC(999)), { ok: false, why: "slow", until: hourEnds(w.clock.now) });
+  eq((await visit(SUB(1), PC(999), "d".repeat(64))).why, "unknown");   // another address
+  eq([w.day().anon, w.day().sub[SUB(1)]], [0, cfg.EARLY_PER_IP_HOUR + 3]);   // (charged to the account, with its register)
+  eq(await visit(SUB(1)), { ok: true, lane: "own" });   // its own PC, from that address too
+  // the account's share spent: the owner still gets in at their own PC, from anywhere; elsewhere it waits
+  w.setDay({ ...w.day(), sub: { [SUB(1)]: cfg.PER_SUB, [SUB(2)]: cfg.PER_SUB } });
+  eq([await visit(SUB(1)), await visit(SUB(1), PC(1), "e".repeat(64))], [{ ok: true, lane: "own" }, { ok: true, lane: "own" }]);
+  eq([(await visit(SUB(1), PC(3))).why, (await visit(SUB(2))).why], ["sub", "sub"]);
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(2), hash: HASH(2) })).why, "sub");   // (what else its login does waits)
+  // ...and its sessions there aren't ended: a grant blocks other accounts only
+  eq((await w.ask({ op: "grant", pcid: PC(1), owner: SUB(1), subs: { [SUB(1)]: 5, [SUB(2)]: 5 } })).blocked, [SUB(2)]);
+  eq((await w.ask({ op: "grant", pcid: PC(3), owner: SUB(3), subs: { [SUB(1)]: 5 } })).blocked, [SUB(1)]);   // (as a visitor elsewhere it is)
+  return "the owner at their own PC: not refused for the account's share, nor ended by a grant; made-up pcids per address";
+}
+
 // ---------------------------------------------------------------------------------------------- run
 
 const CHECKS = [
@@ -1464,6 +1515,7 @@ const CHECKS = [
   ["the Relay and the Ledger: the owner, the PC's people and strangers wait apart", laneChecks],
   ["the Relay: a guest page's budget from its vouch", budgetChecks],
   ["a login's own PCs (the Ledger's pcs), the PC's key note, an owner's unvouched connections", pcsChecks],
+  ["the Ledger: an owner's spent share as a visitor never keeps them from their own PC; made-up PCs per address", ownerShareChecks],
   ["the door (worker/door.js): what gets a ticket, what may connect", doorChecks],
   ...SHELL_CHECKS,
 ];
