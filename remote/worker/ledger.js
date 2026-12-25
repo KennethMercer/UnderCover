@@ -35,7 +35,7 @@
 // key: the PC's public key as its own connection said it, a public value that a new browser takes only as a hint its
 // PC's number checks) and "sub:<sub>" (that account's pcids). No tokens, no secret keys, no content.
 
-import { DAY, PER_PC, PER_SUB, PRE_PC_DAY, KNOWN_PER_PC, KNOWN_DAYS, ANON_DAY, WAIT_PER_SUB, OWN_WAIT_PER_SUB, LOOKS_PER_HOUR, BLOCK, PCS_PER_SUB, CLIENT_COST, PC_COST, WRONG_PER_IP_HOUR, EARLY_PER_IP_HOUR, EARLY_PER_IP_DAY } from "./config.js";
+import { DAY, PER_PC, PER_SUB, PRE_PC_DAY, KNOWN_PER_PC, KNOWN_DAYS, ANON_DAY, WAIT_PER_SUB, OWN_WAIT_PER_SUB, LOOKS_PER_HOUR, BLOCK, PCS_PER_SUB, UNLINK_IDLE_DAYS, CLIENT_COST, PC_COST, WRONG_PER_IP_HOUR, EARLY_PER_IP_HOUR, EARLY_PER_IP_DAY } from "./config.js";
 
 const PCID = /^[0-9a-f]{32}$/, HASH = /^[0-9a-f]{64}$/, SUB = /^[0-9a-f-]{36}$/, IP = /^[0-9a-f]{16,64}$/;
 export const KEY = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;   // 32 bytes in base64url, no padding, the one spelling
@@ -284,14 +284,15 @@ export class Ledger {
     return { ok: true };
   }
 
-  // The owner's login registers a PC (at most PCS_PER_SUB to an account). Registering it again with the same account
-  // replaces its secret (a connection already up stays up) and forgets its key until its next connection says it
-  // again; another account's pcid is refused. A new PC is offline until it connects.
+  // The owner's login registers a PC (at most PCS_PER_SUB to an account). A pcid that is registered already takes
+  // only the same account with the same secret (a PC's secret is made with its pcid and goes with it when it is
+  // unlinked, so its own Link always shows the same one): that keeps the PC as it is and forgets its key until its
+  // next connection says it again. Anything else is "taken". A new PC is offline until it connects.
   async register(d, { sub, pcid, hash }) {
     if (!SUB.test(sub || "") || !PCID.test(pcid || "") || !HASH.test(hash || "")) return BAD;
     if (add(d.sub, sub, 1) > PER_SUB) return this.rest("sub");
     const row = await this.storage.get("pc:" + pcid);
-    if (row && row.sub !== sub) return { ok: false, why: "taken" };
+    if (row && (row.sub !== sub || !same(row.hash, hash))) return { ok: false, why: "taken" };
     const mine = (await this.storage.get("sub:" + sub)) || [];
     if (!row && mine.length >= PCS_PER_SUB) return { ok: false, why: "many" };
     await this.storage.put("pc:" + pcid, { sub, hash, at: this.clock(), on: row ? !!row.on : false, seen: row ? row.seen || 0 : 0, gen: row ? row.gen || 0 : 0, ...(row && row.known ? { known: row.known } : {}) });   // (its people stay known)
@@ -329,12 +330,16 @@ export class Ledger {
     return { ok: true };
   }
 
-  // Unlink: by the owner's login (sub), or by the PC itself (its secret's hash; a wrong one counts as a wrong try).
+  // Unlink: by the PC itself (its secret's hash; a wrong one counts as a wrong try), or by the owner's login with that
+  // hash too (the browser that linked it keeps it). The login alone unlinks only a PC that has been offline and unseen
+  // for UNLINK_IDLE_DAYS (a PC that is gone for good).
   async unregister(d, { sub = null, pcid, hash = null, ip = "" }) {
-    if (!PCID.test(pcid || "") || (sub ? !SUB.test(sub) : !HASH.test(hash || ""))) return BAD;
+    if (!PCID.test(pcid || "") || (sub ? !SUB.test(sub) || (hash !== null && !HASH.test(hash)) : !HASH.test(hash || ""))) return BAD;
     if (sub && add(d.sub, sub, 1) > PER_SUB) return this.rest("sub");
     const row = await this.storage.get("pc:" + pcid);
-    if (!row || !(sub ? row.sub === sub : same(row.hash, hash))) return sub ? { ok: false, why: "unknown" } : this.wrong(d, ip, !row);
+    const idle = r => !r.on && Math.max(r.seen || 0, r.at || 0) < this.clock() - UNLINK_IDLE_DAYS * DAYMS;
+    if (sub && (!row || row.sub !== sub || !(hash !== null ? same(row.hash, hash) : idle(row)))) return { ok: false, why: "unknown" };
+    if (!sub && (!row || !same(row.hash, hash))) return this.wrong(d, ip, !row);
     await this.storage.delete("pc:" + pcid);
     d.total++;   // the door tells that PC's Relay to close: one more request
     const mine = ((await this.storage.get("sub:" + row.sub)) || []).filter(p => p !== pcid);

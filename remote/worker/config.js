@@ -40,6 +40,7 @@ export const EARLY_PER_IP_HOUR = 60;
 export const EARLY_PER_IP_DAY = 150;
 export const BLOCK = 250;          // what a Relay asks the Ledger for at a time (never one call per message)
 export const PCS_PER_SUB = 3;
+export const UNLINK_IDLE_DAYS = 30;   // a PC offline and unseen this long may be unlinked by its owner's login alone
 
 // What a connection costs before a PC has vouched for it, charged as it connects: the Ledger's call, the connection,
 // at most PRE_MSGS messages from the browser and PRE_PC_MSGS from the PC about it.

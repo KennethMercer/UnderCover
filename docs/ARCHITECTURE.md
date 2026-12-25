@@ -1081,7 +1081,9 @@ sharing with friends.
   sockets, so it sleeps between messages (what a PC paid for and didn't use is kept for its next connection). `Ledger` (one for the whole relay) keeps the day's budget and the registered
   PCs. `door.js` checks every request first: a Discord login (a Supabase token, verified against the project's public
   keys), a PC's secret or its signed pass, then a one-minute ticket for the WebSocket. Logins, secrets and passes
-  travel only in POST bodies. Unlinking a PC closes its connection at once. The sites whose pages may use the relay
+  travel only in POST bodies. A registered pcid is registered again only with its own secret (made with the pcid, so
+  the PC's own Link always shows it); unlinking takes the PC's secret, or the owner's login with its hash (a login alone
+  only for a PC offline and unseen for 30 days). Unlinking a PC closes its connection at once. The sites whose pages may use the relay
   are one setting (`SITES` in `config.js`); `GET /relay/sites` publishes them signed with the relay's key (typ
   `uc-sites`, a version number that only goes up), so a PC learns where its invite links should point. With `RELAY_OPEN`
   anything but "1" (in `wrangler.jsonc`), only `/relay/health` and `/relay/sites` answer: the first deploy published

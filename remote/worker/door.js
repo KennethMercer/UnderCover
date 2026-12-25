@@ -12,7 +12,7 @@
 //   POST /relay/ticket   {pcid, secret}    a PC's own secret (in the body) -> {ticket, pass}
 //   POST /relay/ticket   {pcid, pass}      a PC's pass (in the body) -> {ticket}
 //   POST /relay/register {token, pcid, secret_hash}   the owner's login registers their PC
-//   POST /relay/unregister {token, pcid} | {pcid, secret}
+//   POST /relay/unregister {token, pcid, secret_hash} | {pcid, secret}   (a login alone: only a PC long gone, the Ledger's unregister)
 //   POST /relay/assert   {token, pcid, cnf}   an enrolment assertion: this login, for that PC and that device key only
 //   POST /relay/pcs      {token}           this login's own PCs -> {pcs: [{pcid, on, seen, key}]} (the Ledger's pcs), for a
 //                                          browser of theirs that isn't added yet; LOOKS_PER_HOUR an hour
@@ -216,7 +216,8 @@ async function post(request, env, path, ip, now) {
     return reply(200, { assertion: await sign(key, "uc-enrol", { sub: who.sub, name: who.name, aud: b.pcid, cnf: b.cnf, iat, exp: iat + ASSERT_SECONDS }) });
   }
   const ask = path === "/relay/register" ? (HEX64.test(b.secret_hash || "") ? { op: "register", sub: who.sub, pcid: b.pcid, hash: b.secret_hash } : null)
-    : path === "/relay/unregister" ? { op: "unregister", sub: who.sub, pcid: b.pcid } : undefined;
+    : path === "/relay/unregister" ? (b.secret_hash === undefined ? { op: "unregister", sub: who.sub, pcid: b.pcid }
+      : HEX64.test(b.secret_hash) ? { op: "unregister", sub: who.sub, pcid: b.pcid, hash: b.secret_hash } : null) : undefined;
   if (ask === undefined) return reply(404, BAD);
   if (ask === null) return reply(400, BAD);
   const no = closed(now, "resting", "sub:" + who.sub);

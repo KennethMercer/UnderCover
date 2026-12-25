@@ -314,18 +314,39 @@ async function ledgerChecks() {
   eq((await w.ask({ op: "register", sub: SUB(2), pcid: PC(1), hash: HASH(9) })).why, "taken");   // someone else's pcid
   for (const n of [2, 3]) eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(n), hash: HASH(n) })).ok, true);
   eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(4), hash: HASH(4) })).why, "many");   // three PCs to an account
-  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(7) })).ok, true);   // the same PC again: a new secret
-  eq((await w.ask({ op: "pcCheck", pcid: PC(1), hash: HASH(1) })).why, "unknown");   // the old secret no longer opens it
-  eq(await w.ask({ op: "pcCheck", pcid: PC(1), hash: HASH(7) }), { ok: true, sub: SUB(1) });
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(7) })).why, "taken");   // the same PC with another secret: only its own Link registers it again
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) })).ok, true);   // ...which shows the same secret
+  eq((await w.ask({ op: "pcCheck", pcid: PC(1), hash: HASH(7) })).why, "unknown");
+  eq(await w.ask({ op: "pcCheck", pcid: PC(1), hash: HASH(1) }), { ok: true, sub: SUB(1) });
   // a PC's connection: still registered, with the secret its pass was made for, under its owner
-  eq(await pcIn(1, 1, 7), { ok: true, gen: 1 });
-  eq((await pcIn(1, 1, 1)).why, "unknown");   // a pass from before the secret changed
-  eq((await pcIn(1, 2, 7)).why, "unknown");
-  eq((await pcIn(9, 1, 7)).why, "unknown");
+  eq(await pcIn(1, 1, 1), { ok: true, gen: 1 });
+  eq((await pcIn(1, 1, 7)).why, "unknown");   // a pass made for another secret
+  eq((await pcIn(1, 2, 1)).why, "unknown");
+  eq((await pcIn(9, 1, 1)).why, "unknown");
   eq((await w.ask({ op: "unregister", pcid: PC(2), hash: HASH(9) })).why, "unknown");
-  eq((await w.ask({ op: "unregister", sub: SUB(2), pcid: PC(2) })).why, "unknown");   // not the owner
+  eq((await w.ask({ op: "unregister", sub: SUB(2), pcid: PC(2), hash: HASH(2) })).why, "unknown");   // not the owner
   eq((await w.ask({ op: "unregister", pcid: PC(2), hash: HASH(2) })).ok, true);   // the PC itself
-  eq((await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3) })).ok, true);   // the owner
+  // the owner's login: with the PC's secret's hash; alone, only for a PC offline and unseen for UNLINK_IDLE_DAYS
+  eq((await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3) })).why, "unknown");
+  eq((await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3), hash: HASH(9) })).why, "unknown");
+  eq((await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3), hash: "x" })).why, "bad");
+  eq((await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3), hash: HASH(3) })).ok, true);   // the owner, with the hash
+  {
+    const v = world(), day = 86400e3;
+    await v.ask({ op: "register", sub: SUB(1), pcid: PC(5), hash: HASH(5) });
+    const alone = () => v.ask({ op: "unregister", sub: SUB(1), pcid: PC(5) });
+    v.clock.now += cfg.UNLINK_IDLE_DAYS * day - 1000;
+    eq((await alone()).why, "unknown");   // registered, never seen: idle from when it was registered
+    await v.ask({ op: "connect", role: "pc", pcid: PC(5), sub: SUB(1), hash: HASH(5) });
+    v.clock.now += 2 * cfg.UNLINK_IDLE_DAYS * day;
+    eq((await alone()).why, "unknown");   // online, however long ago it connected
+    await v.ask({ op: "report", pcid: PC(5), owner: SUB(1), gone: true, gen: 1 });
+    v.clock.now += cfg.UNLINK_IDLE_DAYS * day - 1000;
+    eq((await alone()).why, "unknown");   // offline, seen within the time
+    v.clock.now += 2000;
+    eq((await v.ask({ op: "unregister", sub: SUB(2), pcid: PC(5) })).why, "unknown");   // (only its owner)
+    eq((await alone()).ok, true);
+  }
   eq(w.ledgerState.storage.m.get("sub:" + SUB(1)), [PC(1)]);
   const bad = [{ op: "connect", role: "c", sub: "x", pcid: PC(1) }, { op: "connect", role: "c", sub: SUB(1), pcid: "x" }, { op: "connect", role: "x", sub: SUB(1), pcid: PC(1) },
     { op: "register", sub: SUB(1), pcid: PC(1), hash: "x" }, { op: "grant", pcid: "../x", owner: SUB(1) }, { op: "grant", pcid: PC(1), owner: "x" }, { op: "unregister", pcid: PC(1) }, { op: "nope" }, {}];
@@ -606,10 +627,10 @@ async function laneChecks() {
   for (let i = 0; i < cfg.KNOWN_PER_PC; i++) many[SUB(400 + i)] = 1;
   await w.ask({ op: "report", pcid: PC(3), owner: SUB(1), vouched: many });
   eq([Object.keys(w.ledgerState.storage.m.get("pc:" + PC(3)).known).length, await lane(301), await lane(400)], [cfg.KNOWN_PER_PC, "pre", "known"]);
-  // linked again by its owner (a new secret): the people it knows stay known; unlinked and linked again: no one is
-  await w.ask({ op: "register", sub: SUB(1), pcid: PC(3), hash: HASH(4) });
+  // linked again by its owner (its own Link): the people it knows stay known; unlinked and linked again: no one is
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(3), hash: HASH(3) })).ok, true);
   eq(await lane(400), "known");
-  await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3) });
+  await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(3), hash: HASH(3) });
   await w.ask({ op: "register", sub: SUB(1), pcid: PC(3), hash: HASH(3) }); await online();
   eq(await lane(400), "pre");
   return `three lanes of ${cfg.PRE_PER_PC} waiting places; a PC's strangers ${cfg.PRE_PC_DAY} a day; ${cfg.KNOWN_PER_PC} known for ${cfg.KNOWN_DAYS} days`;
@@ -642,11 +663,11 @@ async function pcsChecks() {
   w.clock.now += 3600e3;
   await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), gone: true, gen: g });
   eq((await list()).pcs[0], { pcid: PC(1), on: false, seen: Date.UTC(2026, 11, 20), key: KEYS(0) });
-  // linked again (a new secret): the key is forgotten until a connection says it again; unlinked: gone with the PC
-  await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(7) });
+  // linked again (its own Link): the key is forgotten until a connection says it again; unlinked: gone with the PC
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) })).ok, true);
   eq([row(1).key, (await list()).pcs[0].key], [undefined, null]);
   eq((await say(KEYS(1))).ok, true);
-  await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(1) });
+  await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   eq((await list()).pcs.find(p => p.pcid === PC(1)).key, null);
   // LOOKS_PER_HOUR an hour, each charged to the account; the next hour, again
@@ -1241,23 +1262,31 @@ async function doorChecks() {
   eq(await go(ws("/relay/c/" + PC(1), ticket, shell)), [200, "relayed"]);   // the same ticket again: charged again
   eq([w.day().pre, w.day().sub[SUB(5)]], [2 * cfg.CLIENT_COST, 1 + 2 * cfg.CLIENT_COST]);
   eq((await go(req("PUT", "/relay/ticket")))[0], 405);
-  // the secret changes (the owner links the PC again): the old pass still gets a ticket, and the ticket gets nowhere
+  // a registered PC takes no other secret, from its own owner's login either; its own (its Link's) is fine
   door.forget();
-  const secret2 = "7".repeat(32);
-  eq((await go(post("/relay/register", { token, pcid: PC(1), secret_hash: await auth.sha256hex(secret2) })))[0], 200);
+  const secret2 = "7".repeat(32), hash2 = await auth.sha256hex(secret2);
+  eq(await go(post("/relay/register", { token, pcid: PC(1), secret_hash: hash2 })), [409, { error: "taken" }]);
+  eq((await go(post("/relay/ticket", { pcid: PC(1), pass }, null)))[0], 200);   // (the PC is as it was)
+  eq((await go(post("/relay/register", { token, pcid: PC(1), secret_hash: hash })))[0], 200);
+  // unlinked by the PC and linked again with a new secret: the old pass still gets a ticket, and the ticket gets nowhere
+  eq((await go(post("/relay/unregister", { pcid: PC(1), secret }, null)))[0], 200);
+  eq((await go(post("/relay/register", { token, pcid: PC(1), secret_hash: hash2 })))[0], 200);
   [status, b] = await go(post("/relay/ticket", { pcid: PC(1), pass }, null));
   eq(status, 200);
   const calls = relayCalls.length;
   eq(await go(ws("/relay/pc/" + PC(1), b.ticket)), [101, { code: cfg.CLOSE.unknown, reason: "this PC isn't registered" }]);
   eq(relayCalls.length, calls);
-  // unlinking: the owner's login, or the PC's own secret
-  eq(await go(post("/relay/unregister", { token: await kit.token({ sub: SUB(5) }), pcid: PC(1) })), no403);
+  // unlinking: the owner's login with the secret's hash (a login alone: only for a PC long gone), or the PC's own secret
+  eq(await go(post("/relay/unregister", { token: await kit.token({ sub: SUB(5) }), pcid: PC(1), secret_hash: hash2 })), no403);
+  eq(await go(post("/relay/unregister", { token, pcid: PC(1) })), no403);   // the owner's login alone
+  eq(await go(post("/relay/unregister", { token, pcid: PC(1), secret_hash: hash })), no403);   // the old secret's hash
+  eq(await go(post("/relay/unregister", { token, pcid: PC(1), secret_hash: "x" })), no400);
   eq(await go(post("/relay/unregister", { pcid: PC(1), secret }, null)), no403);   // the old secret
   eq(relayCalls.length, calls);   // a refused unlinking tells nobody
   eq((await go(post("/relay/unregister", { pcid: PC(1), secret: secret2 }, null)))[0], 200);
   eq([relayCalls.length, relayCalls.at(-1).id, relayCalls.at(-1).headers.get("X-UC-Role")], [calls + 1, PC(1), "kick"]);   // its Relay closes its connection
   eq((await go(post("/relay/register", { token, pcid: PC(1), secret_hash: hash })))[0], 200);
-  eq((await go(post("/relay/unregister", { token, pcid: PC(1) })))[0], 200);   // and by the owner's login, the same
+  eq((await go(post("/relay/unregister", { token, pcid: PC(1), secret_hash: hash })))[0], 200);   // and by the owner's login with its hash, the same
   eq([relayCalls.length, relayCalls.at(-1).headers.get("X-UC-Role")], [calls + 2, "kick"]);
   eq(await go(post("/relay/ticket", { pcid: PC(1), secret: secret2 }, null)), no403);
   eq((await go(post("/relay/register", { token, pcid: PC(1), secret_hash: hash })))[0], 200);   // linked again...
