@@ -3,7 +3,7 @@
 What changed in UnderCover, by release. The headings summarise; the detail is in the git history, under the names
 in brackets.
 
-## 1.3.1 (2026-12-25)
+## 1.3.1 (2026-12-26)
 
 **From guest to owner** (guestowner)
 - A guest sees whose PC they're on, with a link to get their own UnderCover, and after a few finished covers or speech
