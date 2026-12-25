@@ -286,8 +286,8 @@ export class Ledger {
 
   // The owner's login registers a PC (at most PCS_PER_SUB to an account). A pcid that is registered already takes
   // only the same account with the same secret (a PC's secret is made with its pcid and goes with it when it is
-  // unlinked, so its own Link always shows the same one): that keeps the PC as it is and forgets its key until its
-  // next connection says it again. Anything else is "taken". A new PC is offline until it connects.
+  // unlinked, so its own Link always shows the same one): that keeps the PC as it is, its key too (the same PC, and
+  // its connection has said it already). Anything else is "taken". A new PC is offline until it connects.
   async register(d, { sub, pcid, hash }) {
     if (!SUB.test(sub || "") || !PCID.test(pcid || "") || !HASH.test(hash || "")) return BAD;
     if (add(d.sub, sub, 1) > PER_SUB) return this.rest("sub");
@@ -295,7 +295,7 @@ export class Ledger {
     if (row && (row.sub !== sub || !same(row.hash, hash))) return { ok: false, why: "taken" };
     const mine = (await this.storage.get("sub:" + sub)) || [];
     if (!row && mine.length >= PCS_PER_SUB) return { ok: false, why: "many" };
-    await this.storage.put("pc:" + pcid, { sub, hash, at: this.clock(), on: row ? !!row.on : false, seen: row ? row.seen || 0 : 0, gen: row ? row.gen || 0 : 0, ...(row && row.known ? { known: row.known } : {}) });   // (its people stay known)
+    await this.storage.put("pc:" + pcid, { sub, hash, at: this.clock(), on: row ? !!row.on : false, seen: row ? row.seen || 0 : 0, gen: row ? row.gen || 0 : 0, ...(row && row.known ? { known: row.known } : {}), ...(row && row.key ? { key: row.key } : {}) });   // (its people stay known)
     if (!mine.includes(pcid)) await this.storage.put("sub:" + sub, [...mine, pcid]);
     return { ok: true };
   }

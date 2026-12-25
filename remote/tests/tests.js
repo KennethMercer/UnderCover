@@ -663,10 +663,13 @@ async function pcsChecks() {
   w.clock.now += 3600e3;
   await w.ask({ op: "report", pcid: PC(1), owner: SUB(1), gone: true, gen: g });
   eq((await list()).pcs[0], { pcid: PC(1), on: false, seen: Date.UTC(2026, 11, 20), key: KEYS(0) });
-  // linked again (its own Link): the key is forgotten until a connection says it again; unlinked: gone with the PC
-  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) })).ok, true);
-  eq([row(1).key, (await list()).pcs[0].key], [undefined, null]);
+  // linked again (its own Link, the same secret): the same PC, its key kept; another secret changes nothing; unlinked:
+  // gone with the PC
   eq((await say(KEYS(1))).ok, true);
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) })).ok, true);
+  eq([row(1).key, (await list()).pcs[0].key], [KEYS(1), KEYS(1)]);
+  eq((await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(9) })).why, "taken");
+  eq(row(1).key, KEYS(1));
   await w.ask({ op: "unregister", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   await w.ask({ op: "register", sub: SUB(1), pcid: PC(1), hash: HASH(1) });
   eq((await list()).pcs.find(p => p.pcid === PC(1)).key, null);

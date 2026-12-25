@@ -1091,7 +1091,7 @@ sharing with friends.
   `POST /relay/pcs {token}` lists a login's own PCs (`[{pcid, on, seen, key}]`: `seen` cut to the UTC day), for a
   browser of theirs that isn't added yet; 30 lists an hour per account. `key` is the PC's public
   key as the PC's own connection said it (`{"t":"key","k":…}` on its socket, told to the `Ledger` once per
-  connection, written only when it changes, forgotten when the PC is linked again or unlinked). A public value, and only a hint:
+  connection, written only when it changes, forgotten when the PC is unlinked). A public value, and only a hint:
   the number the PC and the new browser both work out checks it.
 - **The relay's budget.** Every Durable Object request is counted against a daily total, and each is charged to an
   account (as a visitor, or as the owner of a PC) or to one of two small ceilings (a PC's connections from strangers
