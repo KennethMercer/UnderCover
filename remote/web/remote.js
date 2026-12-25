@@ -146,7 +146,9 @@ async function renderList() {
         await door.unregister(token, p.pcid, p.hash);
         ui.mine = null;
       } catch (e) {
-        if (!confirm(`The relay couldn't unlink it (${e.message}) Forget it on this browser anyway?`)) return;
+        // refused: the relay takes no unlink from this browser (its hash isn't that PC's any more), so it is the PC's to do
+        const why = e.kind === "refused" ? "Unlink it at the PC: SafeHouse, Settings, UnderCover Remote." : `The relay couldn't unlink it. (${e.message})`;
+        if (!confirm(`${why} Forget it on this browser anyway?`)) return;
       }
       await store.forgetPc(p.pcid);
       renderList();

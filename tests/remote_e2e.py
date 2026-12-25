@@ -1265,6 +1265,14 @@ def forget(run: Run, page: Page, w: World):
     """Forget on this browser, for a PC linked to Discord from here: unlinked at the relay too."""
     page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
     page.until("document.querySelectorAll('#pcs .pc').length === 1", "the list")
+    # the relay takes the unlink only with the PC's own secret's hash: refused, the page says where it is done, and keeps the PC
+    real, w.secret_hash = w.secret_hash, "0" * 64
+    page.js("window.asked = []; window.confirm = t => { window.asked.push(t); return window.asked.length === 1; }; document.querySelector('#pcs .pc .pc-more').open = true; "
+            "[...document.querySelectorAll('#pcs .pc .pc-more button')].find(b => b.textContent === 'Unlink from Discord').click()")
+    page.until("window.asked.length === 2", "the refused unlink is said")
+    run.ok(page.js("window.asked[1]").startswith("Unlink it at the PC") and page.js("document.querySelectorAll('#pcs .pc').length") == 1 and not w.unregistered,
+           "an unlink the relay refuses says to do it at the PC, and the PC stays in the list", page.js("window.asked"))
+    w.secret_hash = real
     page.js("window.confirm = () => true; document.querySelector('#pcs .pc .pc-more').open = true; "
             "[...document.querySelectorAll('#pcs .pc .pc-more button')].find(b => b.textContent === 'Unlink from Discord').click()")
     page.until("document.querySelectorAll('#pcs .pc').length === 0", "the PC forgotten")
