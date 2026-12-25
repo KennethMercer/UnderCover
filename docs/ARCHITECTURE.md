@@ -1440,7 +1440,12 @@ a Kokoro Reader reading a public-domain text, inside smoke's sandbox; `scripts/r
 
 The installer (`installer/UnderCover.iss`, Inno Setup) installs per user with no admin prompt. `build.ps1` writes
 `addons.isi` from the add-ons registry and `downloads.tsv` from the pinned lists (one line per file: group, destination,
-URLs, SHA-256, bytes, pin), then runs ISCC. The wizard's download page fetches every file and checks each hash; after it
+URLs, SHA-256, bytes, pin), then runs ISCC. A release's exe is built on GitHub by `.github/workflows/installer.yml`
+(by hand or on a `v*` tag, never for a pull request, read-only, nothing secret) with that same script: Inno Setup at one
+pinned version, checked by SHA-256 and its publisher's signature; the build's few packages from the hashed list; the demo
+voice's model files checked against their manifest. `build.ps1 -Reproducible` dates every packed file by the last commit
+that changed any of them, so the same commit builds the same bytes on the runner and on a maintainer's PC. The run's
+artifact is the exe and its SHA-256; it is signed afterwards, off the runner. The wizard's download page fetches every file and checks each hash; after it
 nothing goes online. Files kept from an earlier run (Stop, or a run that broke off) are checked by SHA-256 again before
 they count (`keptcheck.ps1`, run hidden so the page stays live); a damaged one is deleted and downloaded again. LICENSE,
 NOTICE and README.md go into the install folder.
