@@ -9,7 +9,10 @@ A session, in order:
   1. the browser's handshake message; ours back. Its static key is now known and proven.
   2. a key this PC knows: the relay is told the session is good ("auth"), and HELLO says who they are and what they may
      do. A key it doesn't know: HELLO {enrol: true}, and the one thing the session may then send is ENROL {code, proof,
-     name} (core/remote.enrol). One try; a refusal ends the session.
+     name} (core/remote.enrol). One try; a refusal ends the session. Or, when HELLO carries "ask" (this PC's commitment
+     to a random part), it may send ASK {proof, name, r} instead: a browser of the owner's that has no code asks to be
+     added. ASKED {r, left} gives this PC's part, both ends work out the number, and the session ends: nobody is let in
+     by it. The owner types that number at the PC or on a device that is in (core/remote.new_ask, answer_ask).
   3. requests. Each is a stream: REQ {m, p, h, n} then n bytes of BODY and END from the browser; RES {s, h}, BODY, END
      from here. CANCEL ends a stream from either side. CREDIT {bytes} lets the other side send that many more body
      bytes on the stream (each side starts with a window), so neither end can be made to hold more than a window.
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import struct
 import threading
 import time
@@ -44,6 +48,7 @@ HELLO, ENROL, ERROR, REQ, BODY, END, RES, CANCEL, CREDIT = 0x01, 0x02, 0x03, 0x1
 READY = 0x04   # the browser's answer to HELLO (stream 0, nothing in it): its first sealed frame. A handshake's first
 #                message can be sent again by whoever carried it; a frame that opens can only come from the key's holder,
 #                so a known device is vouched for, listed and marked as used on that frame and not before.
+ASK, ASKED = 0x05, 0x06   # a new browser asks to be added, and this PC's answer (both stream 0, JSON)
 WATCH, STATE = 0x20, 0x21   # pushed status: WATCH from the browser, STATE from here (both stream 0, JSON)
 HEAD = 5                       # type and stream number
 MAX_PLAIN = 65535 - 16         # one Noise message, less its tag
@@ -58,6 +63,7 @@ FULL_REFUSALS = 4              # ... and this few while enough is already waitin
 MAX_REQ = 16384                # a REQ's JSON
 MAX_PATH = 2048
 MAX_WATCH = 64                 # a WATCH's JSON
+MAX_ASK = 3072                 # an ASK's JSON (the relay carries 4096 bytes before a page is let in, its handshake's included)
 HANDSHAKE_S = 10.0             # from "open" to a finished handshake, and from HELLO to ENROL or to a first frame
 WAITING = 4                    # sessions not yet vouched for: a stranger's (the relay says nothing of who it is)
 LANE_WAITING = 2               # and as many again for the owner's pages, and for an account let in here before, each
@@ -306,6 +312,8 @@ class Session:
         self.t0 = time.monotonic()
         self.transport = None
         self.key: bytes | None = None     # the browser's static key, once the handshake proved it
+        self.hash: bytes | None = None    # ... and that handshake's hash
+        self.part: bytes | None = None    # this PC's random part of an ask's number, until the ask is here
         self.device: dict | None = None
         self.streams: dict[int, Stream] = {}
         self._out = threading.Lock()      # seal and queue as one step
@@ -371,7 +379,7 @@ class Session:
         kind, sid = struct.unpack(">BI", plain[:HEAD])
         body = plain[HEAD:]
         if self.state == "enrol":
-            return self._enrol(body) if kind == ENROL and sid == 0 else self.close()
+            return self._enrol(body) if kind == ENROL and sid == 0 else self._ask(body) if kind == ASK and sid == 0 else self.close()
         if self.state == "proving" and not self._open():
             return
         if self.state != "open":
@@ -405,13 +413,18 @@ class Session:
         m2 = self._hs.write_message(b"")
         self.key = self._hs.remote_static
         self.transport = noise.Transport(*self._hs.split())
+        self.hash = self._hs.handshake_hash
         self._hs = None
         self.link.queue(self, m2, FAST_S)
         self.device = remote.lookup(self.key) if remote.enabled() else None
         self.t0 = time.monotonic()
         if self.device is None:
             self.state = "enrol"
-            return self.send(HELLO, 0, json.dumps({"v": 1, "enrol": True}).encode("utf-8"))
+            hello = {"v": 1, "enrol": True}
+            if remote.asks_open():
+                self.part = secrets.token_bytes(32)   # this PC's random part: only its commitment is said until the browser's is here
+                hello["ask"] = remote.b64u(remote.ask_commit(self.part))
+            return self.send(HELLO, 0, json.dumps(hello).encode("utf-8"))
         self.state = "proving"   # (HELLO is sealed for the key's holder; nobody else can read it or answer it)
         self._hello()
 
@@ -453,8 +466,35 @@ class Session:
         except Exception:   # (remote.json couldn't be written, cryptography missing: nobody is let in)
             return self.close(error="This PC couldn't finish that. Look at Remote on the PC.")
         self.link.notify("enrolled", self.device)
+        if self.device.get("linked"):   # (Link registers this PC again at the relay, which forgets the key it had)
+            self.link.say_key()
         if self._open():   # (ENROL was a sealed frame: the key's holder sent it)
             self._hello()
+
+    def _ask(self, body: bytes):
+        """ASK {proof, name, r}: a browser with no code asks to be added. It is told this PC's random part once its own is
+        here and its proof is good, and then this session is over, whatever the owner answers."""
+        part, self.part = self.part, None   # (one ask a session)
+        try:
+            b = json.loads(body.decode("utf-8")) if part is not None and len(body) <= MAX_ASK else None
+            theirs = remote.unb64u(b.get("r")) if isinstance(b, dict) else b""
+        except (ValueError, remote.RemoteError):
+            b, theirs = None, b""
+        if len(theirs) != 32:
+            return self.close()
+        try:
+            got = remote.new_ask(b.get("proof"), b.get("name"), self.key, remote.ask_number(self.hash, theirs, part))
+        except remote.RemoteError as e:
+            self.link.notify("ask-refused", {"name": remote.clean_name(b.get("name"), "a browser"), "why": str(e)})
+            return self.close(error=str(e))
+        except Exception:   # (cryptography missing, a fault of ours: nothing is taken)
+            return self.close(error="This PC couldn't finish that. Look at Remote on the PC.")
+        self.send(ASKED, 0, json.dumps({"r": remote.b64u(part), "left": max(1, int(got["until"] - time.time()))}).encode("utf-8"))
+        self.link.notify("asked", got)
+        self.close()
+        for s in list(self.link._sessions.values()):   # (the owner's open pages hear of it now)
+            if s.guest is None:
+                s.nudge()
 
     def _watch(self, body: bytes):
         """WATCH {on, hidden}: the page wants to be told when its status or its jobs change (or, on: false, no longer
@@ -613,6 +653,14 @@ class Link:
                 self._notify(kind, info)
             except Exception:
                 pass
+
+    def say_key(self):
+        """Tell the relay this PC's public key, for the owner's other browsers: a browser signed in as the owner is handed it
+        as a hint and can start a handshake with it (a wrong one gives a wrong number, or no handshake at all). An older
+        relay does nothing with the note."""
+        who = remote.identity()
+        if who is not None and remote.linked():
+            self._note({"t": "key", "k": remote.b64u(who["public"])})
 
     # ---- for sessions
     def queue(self, session: Session, sealed: bytes, wait: float):
@@ -994,6 +1042,7 @@ class Link:
             self._set("connected")
             self._polls = 1   # (connected once: a drop while the link is being opened is asked after at once)
             sender.start()
+            self.say_key()
             key, prologue = noise.private_key(ident["key"]), noise.prologue(ident["pcid"])
             pinged = swept = time.monotonic()
             while not self._stop.is_set():

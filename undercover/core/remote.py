@@ -15,12 +15,19 @@ remote.json, beside the settings file:
     people       each person: sub, label, owner, groups, may_add, invited_by, and their devices (public key, name,
                  when added, which device added it, last used)
     codes        outstanding single-use codes, hashed: Link (the owner), Add a device (the minter's own account)
+    asks_closed  the owner said "It isn't me" to a browser that asked: none may ask until the owner allows it again
     pass         the relay's pass for this PC (30 days), so a reconnect doesn't show the secret again
 
 A device is its X25519 public key: a known key is in, with its person's rights; an unknown one may only enrol, with a
 code this PC minted and the relay's signed word on who is asking (an assertion: Ed25519, a pinned kid, for this PC and
 this device key only, five minutes). The relay's operator can sign an assertion for anyone, but without a code minted
 here it opens nothing, and a code never passes the relay in the clear.
+
+Or it asks (the maintainers' notes, Remote, Approving a new browser): a browser signed in to the owner's account that
+nobody gave a code sends an ask, both ends work out the same six-digit number, and the owner types the number the new
+browser shows on this PC or on a device of theirs that is already in. Only then is its key added. The number comes from
+the handshake's hash and two random parts, this PC's committed to before it sees the browser's, so a relay that puts
+itself in between makes the two ends' numbers differ, with one guess in a million per ask. An ask waits in memory only.
 
 In test mode (storage.ALLOWED_ROOTS) the file is only written inside the test's folders, and only there may a profile
 point at this machine over plain http (a stand-in relay).
@@ -68,6 +75,10 @@ OPEN_GROUPS = ("make",)  # ... of which an invite can give these today. The othe
 INVITE_S = 86400        # an invite
 INVITES_PER_HOUR = 3
 MAX_PEOPLE = 8          # on a PC, the owner included; an invite that is still out counts as a person
+ASK_S = 600             # a new browser's ask waits this long for its number
+MAX_ASKS = 2            # asks waiting at once
+ASKS_PER_HOUR = 6
+ASK_TRIES = 3           # wrong numbers, and the ask is over
 MAX_RETIRED = 256       # the pids of people who were removed, remembered so none is given twice
 
 _SUB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -85,6 +96,8 @@ _FILE: list = [None]         # the file _STATE was read from, and its version on
 _UNREADABLE: list = [None]   # a version of remote.json that couldn't be read: never saved over
 _MINTED: dict = {}           # sub -> when its Add a device codes were minted (memory: the hourly rule)
 _USED_AT: dict = {}          # device id -> when "last used" was last written
+_ASKS: dict = {}             # ask id -> a new browser's ask (memory only: a restart forgets them)
+_ASKED: list = []            # when the last asks came in (the hourly rule)
 
 
 class RemoteError(Exception):
@@ -183,7 +196,7 @@ def _file_key(f: Path):
 def _blank() -> dict:
     return {"version": 1, "on": False, "full_rights": True, "profile": json.loads(json.dumps(HOME)), "pcid": None,
             "secret": None, "key": None, "owner": None, "people": [], "codes": [], "pass": None, "sites": None, "site": None,
-            "name": None, "retired": [], "names": {}}
+            "name": None, "retired": [], "names": {}, "asks_closed": False}
 
 
 def _address(v, site: bool) -> str | None:
@@ -276,6 +289,7 @@ def _clean_state(data: dict) -> dict:
     st = _blank()
     st["on"], st["full_rights"] = bool(data.get("on")), data.get("full_rights") is not False
     st["name"] = clean_name(data.get("name")) or None
+    st["asks_closed"] = data.get("asks_closed") not in (None, False)   # (anything unreadable here: closed)
     try:
         st["profile"] = clean_profile(data.get("profile"))
     except RemoteError:
@@ -424,6 +438,8 @@ def forget_cache():
         _FILE[0] = None
         _MINTED.clear()
         _USED_AT.clear()
+        _ASKS.clear()
+        _ASKED.clear()
 
 
 # ------------------------------------------------------------------------------------------------ the link
@@ -438,6 +454,8 @@ def set_enabled(on: bool):
         if st["on"] != bool(on):
             st["on"] = bool(on)
             _save()
+        if not on:
+            _ASKS.clear()
 
 
 def linked() -> bool:
@@ -620,6 +638,8 @@ def unlink() -> dict | None:
         st.update(keep)
         _MINTED.clear()
         _USED_AT.clear()
+        _ASKS.clear()
+        _ASKED.clear()
         _save()
         return old
 
@@ -796,7 +816,7 @@ def public() -> dict:
         return {"on": st["on"], "linked": st["owner"] is not None, "full_rights": st["full_rights"],
                 "host": {"name": st["profile"]["name"], "site": st["profile"]["site"]}, "name": pc_name(), "named": bool(st["name"]),
                 "site": _site(st), "sites": list(_sites(st)["list"]) if _sites(st) else [st["profile"]["site"]],
-                "sharing": SHARING,
+                "sharing": SHARING, "asks_closed": st["asks_closed"],
                 "people": [{"sub": p["sub"], "label": p["label"], "owner": p["owner"], "groups": list(p["groups"]), "may_add": p["may_add"],
                             "account": p.get("account"), "invited_by": p["invited_by"],   # ("pc", or the device that made their invite)
                             "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "added_by": d["added_by"], "used": d["used"]}
@@ -967,17 +987,160 @@ def enrol(code: str, proof: str, device_key: bytes, name: str = "", now: float |
                        "invited_by": hit["by"], "added": t, "devices": [], "pid": pid, "account": who["name"] or None}
         else:
             raise refused
-        if len(p["devices"]) >= MAX_DEVICES:
-            raise RemoteError(f"That's {MAX_DEVICES} devices already. Remove one at the PC first.", 409)
-        if _device(st, device_id(device_key)) is not None:   # (another key under the same short id: one device per id)
-            raise RemoteError("This device can't be added here. Try another browser on it, or another device.", 409)
+        _has_room(st, p, device_key)
         if new is not None:
             st["people"].append(new)
         if hit["kind"] == "link":
             _retire(st, [p])   # (a person who becomes the owner has no mark from here on)
             st["owner"], p["owner"], p["pid"] = who["sub"], True, None
-        d = {"id": device_id(device_key), "key": key, "name": clean_name(name, "a device"), "added": t, "added_by": hit["by"], "used": t}
-        p["devices"].append(d)
+        d = _put_device(p, device_key, name, hit["by"], t)
         _save()
         return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], "account": p.get("account"), "new_owner": first,
-                "new_guest": hit["kind"] == "invite", **grant(p, st)}
+                "new_guest": hit["kind"] == "invite", "linked": hit["kind"] == "link", **grant(p, st)}
+
+
+def _has_room(st: dict, p: dict, device_key: bytes):
+    """May this person have one more device, with this key? Asked before anything is changed."""
+    if len(p["devices"]) >= MAX_DEVICES:
+        raise RemoteError(f"That's {MAX_DEVICES} devices already. Remove one at the PC first.", 409)
+    if _device(st, device_id(device_key)) is not None:   # (another key under the same short id: one device per id)
+        raise RemoteError("This device can't be added here. Try another browser on it, or another device.", 409)
+
+
+def _put_device(p: dict, device_key: bytes, name, by: str, t: float) -> dict:
+    d = {"id": device_id(device_key), "key": device_key.hex(), "name": clean_name(name, "a device"), "added": t, "added_by": by, "used": t}
+    p["devices"].append(d)
+    return d
+
+
+# ------------------------------------------------------------------------------------------------ a new browser asks
+def ask_commit(mine: bytes) -> bytes:
+    """What HELLO says of this PC's random part before the browser has sent its own."""
+    return hashlib.sha256(b"uc-ask" + mine).digest()
+
+
+def ask_number(handshake: bytes, theirs: bytes, mine: bytes) -> str:
+    """The six digits both ends show or check: from the handshake's hash (both keys, this PC's name at the relay), the
+    browser's random part and this PC's. 32 bytes each, so there is one way to read the whole."""
+    if not len(handshake) == len(theirs) == len(mine) == 32:
+        raise ValueError("32 bytes each")
+    n = int.from_bytes(hashlib.sha256(b"uc-ask-number" + handshake + theirs + mine).digest()[:8], "big")
+    return f"{n % 1_000_000:06d}"
+
+
+def _live_asks(st: dict) -> dict:
+    """(under _LOCK) The asks still waiting; none while asking is closed, Remote is off or nobody owns this PC."""
+    now = time.time()
+    for k in [k for k, a in _ASKS.items() if a["until"] <= now or a["pcid"] != st["pcid"] or a["sub"] != st["owner"]]:
+        del _ASKS[k]
+    if not _may_ask(st):
+        _ASKS.clear()
+    return _ASKS
+
+
+def _may_ask(st: dict) -> bool:
+    return bool(st["on"] and st["owner"] is not None and not st["asks_closed"])
+
+
+def asks_open() -> bool:
+    with _LOCK:
+        return _may_ask(_load())
+
+
+def new_ask(proof, name, device_key: bytes, number: str) -> dict:
+    """A browser this PC doesn't know asks to be added, with the relay's word that it is signed in as the owner. Nothing
+    is given: the ask waits for the owner to type its number (answer_ask) -> {id, name, account, until}.
+    number: worked out by the session, and told to nobody from here."""
+    who = verify_assertion(proof, device_key)
+    now = time.time()
+    with _LOCK:
+        st = _load()
+        if st["owner"] is None or who["sub"] != st["owner"]:   # (a guest asks the owner, who has Invite someone)
+            raise RemoteError("That proof of who you are wasn't accepted.", 403)
+        if not _may_ask(st):
+            raise RemoteError("This PC isn't taking new browsers this way. Use Add a device on the PC.", 403)
+        key = device_key.hex()
+        if any(d["key"] == key for p in st["people"] for d in p["devices"]):
+            raise RemoteError("This device is on this PC already.", 409)
+        _has_room(st, _person(st, st["owner"]), device_key)
+        _ASKED[:] = [t for t in _ASKED if 0 <= now - t < 3600]
+        if len(_ASKED) >= ASKS_PER_HOUR:
+            raise RemoteError("Too many browsers have asked in the last hour. Try again later, or use Add a device on the PC.", 429)
+        waiting = _live_asks(st)
+        mine = [k for k, a in waiting.items() if a["key"] == key]
+        if not mine and len(waiting) >= MAX_ASKS:
+            raise RemoteError("Two browsers are waiting to be added already. Answer those first.", 429)
+        for k in mine:   # (it asked again: its earlier number is nobody's)
+            del waiting[k]
+        _ASKED.append(now)
+        a = {"id": secrets.token_hex(8), "key": key, "name": clean_name(name, "a browser"), "sub": who["sub"], "account": who["name"] or None,
+             "pcid": st["pcid"], "at": now, "until": now + ASK_S, "number": number, "tries": 0}
+        waiting[a["id"]] = a
+        return {k: a[k] for k in ("id", "name", "account", "until")}
+
+
+def asks() -> list[dict]:
+    """The browsers waiting to be added, for the owner's screens: never the number."""
+    with _LOCK:
+        return [{"id": a["id"], "name": a["name"], "at": a["at"], "until": a["until"]} for a in _live_asks(_load()).values()]
+
+
+def _answers(st: dict, by: str):
+    """Who may answer an ask: the PC, or a device of the owner's while full rights from afar are on."""
+    if by != "pc":
+        got = _device(st, by)
+        if got is None or not grant(got[0], st)["full"]:
+            raise RemoteError("Adding a browser from afar needs the owner's full rights.", 403)
+
+
+def answer_ask(ask_id, number, by: str) -> dict:
+    """The owner typed the number the new browser shows: right, and its key is added to the owner's devices -> the
+    device, as enrol() gives it. Wrong: refused, and after ASK_TRIES the ask is over."""
+    typed = re.sub(r"[\s-]", "", number) if isinstance(number, str) and len(number) <= 40 else ""
+    with _LOCK:
+        st = _edit()
+        _answers(st, by)
+        a = _live_asks(st).get(ask_id) if isinstance(ask_id, str) else None
+        if a is None:
+            raise RemoteError("That browser isn't waiting any more. Ask again on it.", 404)
+        if not re.fullmatch(r"[0-9]{6}", typed):
+            raise RemoteError("Type the six digits the new browser shows.", 400)
+        if not hmac.compare_digest(typed, a["number"]):
+            a["tries"] += 1
+            left = ASK_TRIES - a["tries"]
+            if left <= 0:
+                del _ASKS[a["id"]]
+                raise RemoteError("That isn't the number either, so that browser wasn't added. If it's yours, press Start over on it.", 403)
+            raise RemoteError("That isn't the number. Look at the new browser again. If it really shows what you typed, press Start over there, and don't open this PC from it.", 403)
+        key, p = bytes.fromhex(a["key"]), _person(st, a["sub"])
+        _has_room(st, p, key)
+        d = _put_device(p, key, a["name"], by, time.time())
+        try:
+            _save()
+        except Exception:
+            p["devices"].remove(d)   # (not written, so not in: the ask still waits)
+            raise
+        del _ASKS[a["id"]]
+        return {"id": d["id"], "name": d["name"], "sub": p["sub"], "label": p["label"], "account": p.get("account"), "new_owner": False,
+                "new_guest": False, "linked": False, **grant(p, st)}
+
+
+def refuse_asks(by: str) -> int:
+    """It isn't me: every ask is dropped, and no browser may ask until the owner allows it again (allow_asks)."""
+    with _LOCK:
+        st = _edit()
+        _answers(st, by)
+        n = len(_live_asks(st))
+        st["asks_closed"] = True
+        _ASKS.clear()
+        _save()
+        return n
+
+
+def allow_asks(by: str):
+    with _LOCK:
+        st = _edit()
+        _answers(st, by)
+        st["asks_closed"] = False
+        _ASKED.clear()
+        _save()

@@ -1,0 +1,29 @@
+{
+ "about": "Approving a new browser: the number both ends work out. SHA-256('uc-ask-number' || handshake hash || browser's part || PC's part), its first 8 bytes big-endian, modulo 1,000,000, six digits; commit = SHA-256('uc-ask' || PC's part), base64url. undercover/core/remote.py and remote/web/session.js must agree.",
+ "rows": [
+  {
+   "name": "all zero bytes",
+   "handshake": "0000000000000000000000000000000000000000000000000000000000000000",
+   "browser": "0000000000000000000000000000000000000000000000000000000000000000",
+   "pc": "0000000000000000000000000000000000000000000000000000000000000000",
+   "commit": "bEEV0rit3Xsn86B2fJAacyPByX0aoKj3LT447TdKTRI",
+   "number": "078909"
+  },
+  {
+   "name": "counting bytes",
+   "handshake": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "browser": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+   "pc": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+   "commit": "cQy7hcpThVFikpb80ESvDztu_rqHzryLR3ckilPlv20",
+   "number": "747851"
+  },
+  {
+   "name": "a number with leading zeros",
+   "handshake": "aaa9402664f1a41f40ebbc52c9993eb66aeb366602958fdfaa283b71e64db123",
+   "browser": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+   "pc": "af5896fe6ac2ae9ac731fa25b957573d25c0fc90b4fe71fe34429011bd11bfb7",
+   "commit": "V8kMus5WAvfhSHnvE9j-U_GWqtcO61K03O5pkYcIOEU",
+   "number": "000019"
+  }
+ ]
+}
