@@ -213,6 +213,39 @@ def place(p) -> dict | None:
     return {"key": where[0], "rel": where[1]} if where and _rel_ok(where[1]) else None
 
 
+def real_folders():
+    """Each folder key's real path and each trash folder's, as they are now ([(key, path)], [path]), for real_place.
+    None when one can't be read (nothing is then anywhere)."""
+    try:
+        return [(k, Path(os.path.realpath(path(k)))) for k in KEYS], [Path(os.path.realpath(root(k))) for k in KEYS]
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def real_place(real, folders=None) -> dict | None:
+    """Where a path that is already its real path lives, {key, rel}, compared like with like: with each folder key's
+    own real path, so a folder set under another spelling of its name (a short name, a junction, a link) is where it
+    really is. None outside every folder key, at a key's folder itself, through a name an item can't store, or inside
+    any trash, by its name or by where a trash folder really is (core/guest's index of a guest's files). folders:
+    real_folders(), read once for many paths; read here when not given."""
+    folders = real_folders() if folders is None else folders
+    if not folders:
+        return None
+    bases, trashes = folders
+    try:
+        real = Path(real)
+    except TypeError:
+        return None
+    best = None
+    for k, base in bases:
+        if storage._inside(real, base) and not storage._same(real, base) and (best is None or len(str(base)) > len(str(best[1]))):
+            best = (k, base)
+    if best is None or any(storage._inside(real, t) for t in trashes):
+        return None
+    rel = os.path.relpath(real, best[1]).replace("\\", "/")
+    return {"key": best[0], "rel": rel} if _rel_ok(rel) else None
+
+
 def place_ok(v) -> bool:
     return isinstance(v, dict) and v.get("key") in KEYS and _rel_ok(v.get("rel"))
 
