@@ -22285,6 +22285,117 @@ def u_share_remove():
     return "a removed guest's 3 jobs asked to stop, a late one never started, the others untouched"
 
 
+@check("sharing, a guest's files when UnderCover's folders are set under another spelling (core/guest.file_key, core/trash.real_place): a "
+       "folder set under a junction or a link, or a short name, is compared as where it really is, so a guest's own files open; a junction "
+       "inside the folders that leads outside them, or into a trash, opens nothing; nothing else a guest reaches changes")
+def u_guest_spellings():
+    from types import SimpleNamespace
+    from undercover.app import guest_api
+    from undercover.core import config, guest, jobs, remote, trash
+    from undercover.core.config import path
+    from undercover.frontman import history as H
+    ROBIN = "ab" * 8
+    real = (remote.current_marks, getattr(jobs.ORIGIN, "h", None), getattr(jobs.RUNNING, "job", None))
+    remote.current_marks = lambda: {ROBIN}
+    links = []
+
+    def lead(link: Path, to: Path):
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(to), str(link))   # (needs no rights; Path.is_symlink() says False for it)
+        else:
+            os.symlink(to, link, target_is_directory=True)
+        links.append(link)
+
+    def short(p: Path):   # the folder's 8.3 name, or None where the volume makes none (Linux; a volume with them off)
+        if os.name != "nt":
+            return None
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(p), buf, 1024)
+        name = Path(buf.value).name if 0 < n < 1024 else ""
+        return p.parent / name if name and name.lower() != p.name.lower() else None
+
+    def theirs(make):   # as a job this guest asked runs it
+        jobs.ORIGIN.h = None
+        jobs.RUNNING.job = SimpleNamespace(afar={"label": "A guest", "device": "Phone", "pid": ROBIN})
+        try:
+            return make()
+        finally:
+            jobs.RUNNING.job = None
+    seen = []
+    try:
+        with isolated_data() as t, _audio_reads():
+            asked = lambda f: Path(str(f)).resolve()   # as /files/ resolves the path it would open
+            n = [0]
+
+            def cover(**over):
+                n[0] += 1
+                return theirs(lambda: H.record({**_fake_cover(n[0], "r"), **over}))
+
+            def opens(c) -> bool:
+                return all(guest_api.may_file(ROBIN, asked(c[k])) for k in ("output", "converted_vocal"))
+            assert opens(cover()), "a guest's own cover in folders set by their real paths"
+            # output and cache set under a junction (a link on Linux): the files are stored under that spelling and
+            # opened by their real paths, which are inside the folders as they really are
+            real_out, real_cache = t / "the output, really", t / "the cache, really"
+            real_out.mkdir()
+            real_cache.mkdir()
+            lead(t / "out", real_out)
+            lead(t / "cache", real_cache)
+            config.CONFIG["paths"].update(output_dir=str(t / "out"), cache_dir=str(t / "cache"))
+            c = cover()
+            assert Path(c["output"]).parent == t / "out" and asked(c["output"]).parent == real_out.resolve(), c["output"]
+            assert opens(c), "a guest's own cover in folders set under a junction answered as not there"
+            got = trash.real_place(asked(c["output"]))
+            assert got == {"key": "output_dir", "rel": Path(c["output"]).name}, got
+            assert trash.real_place(real_out.resolve()) is None and trash.real_place(asked(t / "out")) is None   # (a key's folder itself)
+            seen.append("a junction" if os.name == "nt" else "a link")
+            longer = t / "an output folder with a long name"
+            longer.mkdir()
+            s = short(longer)
+            if s is not None:
+                config.CONFIG["paths"]["output_dir"] = str(s)
+                c2 = cover()
+                assert Path(c2["output"]).parent == s and asked(c2["output"]).parent == longer.resolve(), c2["output"]
+                assert opens(c2), "a guest's own cover in an output folder set by its short name answered as not there"
+                seen.append("a short name")
+                config.CONFIG["paths"]["output_dir"] = str(t / "out")
+            # a junction inside the folders that leads outside them: a line of theirs naming a file through it adds nothing
+            far = t / "not UnderCover's"
+            far.mkdir()
+            (far / "x.mp3").write_bytes(b"someone else's")
+            lead(real_out / "door", far)
+            through = path("output_dir") / "door" / "x.mp3"
+            c3 = cover(output=str(through))
+            assert any(Path(i["output"]) == through for i in H.finished() if i.get("by") == ROBIN), "the line through the door wasn't read at all"
+            assert guest.file_key(through) is None and trash.real_place(asked(through)) is None
+            assert not guest_api.may_file(ROBIN, asked(through)) and guest_api.may_file(ROBIN, asked(c3["converted_vocal"]))
+            # and one that leads into a trash: what is held there opens nothing, by any way in
+            gone = cover()
+            theirs(lambda: H.bin_cover(gone["id"], {"label": "Robin", "device": "Phone"}))
+            held = [f for f in (real_out / trash.DIR).rglob("*") if f.is_file()]
+            assert held, "nothing went to the trash"
+            lead(real_out / "back door", real_out / trash.DIR)
+            for f in held:
+                via = path("output_dir") / "back door" / f.relative_to(real_out / trash.DIR)
+                assert via.is_file() and guest.file_key(via) is None and guest.file_key(f) is None
+                assert not guest_api.may_file(ROBIN, asked(via)) and not guest_api.may_file(ROBIN, asked(f))
+            assert opens(c), "a guest's own cover stopped opening"
+            for link in reversed(links):   # the links themselves, never what they lead to
+                os.rmdir(link) if os.name == "nt" else link.unlink()
+            links.clear()
+    finally:
+        remote.current_marks = real[0]
+        jobs.ORIGIN.h, jobs.RUNNING.job = real[1], real[2]
+        for link in links:
+            try:
+                os.rmdir(link) if os.name == "nt" else link.unlink()
+            except OSError:
+                pass
+    return f"folders set under {' and '.join(seen)} open a guest's own files; a junction out of the folders, or into a trash, opens nothing"
+
+
 @check("sharing, what a guest may cost the owner (core/guest.BOUNDS, bound, check, spend; app/guest_api.disk, check_room; core/jobs._phone_cap): one table "
        "of numbers read one way, a person's own number when it is a whole one; a song or a speech too long and what can't be measured are refused; songs "
        "brought, fetched and searched are counted by the hour, all of an ask or none, per person; everything of a guest's on the disk is added up (covers, "
@@ -28287,7 +28398,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_guest_owner, u_guest_counts, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_spellings, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_guest_owner, u_guest_counts, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
