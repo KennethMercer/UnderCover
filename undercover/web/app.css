@@ -1215,6 +1215,20 @@ body[data-client="phone"] [data-pc] { display: none !important; }
 body[data-client="remote"] [data-pc] { display: none !important; }
 body[data-client="phone"] [data-afar-owner], body[data-client="remote"]:not([data-owner]) [data-afar-owner] { display: none !important; }   /* away from the PC, for the owner only (Remote's Guests) */
 body[data-guest] [data-noguest] { display: none !important; }   /* a guest on someone's PC (sharing): what isn't open to guests (the short preview) */   /* opened from afar (UnderCover Remote): the PC's own controls stay at the PC */
+/* a guest's way to their own (guest.js): the line at the foot of every page, and the one nudge in a finished thing's card */
+.guest-foot { display: none; }
+body[data-guest] .guest-foot { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 2px 10px;
+  margin: 32px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; text-align: center; }
+.guest-foot > span { overflow-wrap: anywhere; }
+.guest-foot b { color: var(--fg); font-weight: 600; }
+.guest-foot .linkbtn { font-size: inherit; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.guest-foot .linkbtn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.guest-nudge { margin-top: 16px; padding: 14px 16px; border-radius: var(--r); border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent); display: grid; gap: 4px; }
+.guest-nudge p { margin: 0; color: var(--muted); font-size: 14px; }
+.guest-nudge .gn-h { font-weight: 700; color: var(--fg); overflow-wrap: anywhere; }
+.guest-nudge .gn-acts { display: flex; gap: 16px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.guest-nudge .gn-acts a { text-decoration: none; }
 #remote-people:empty, #remote-notices:empty { display: none; }
 body:not([data-client="phone"]) [data-phone] { display: none !important; }
 .phone-qr svg { width: 220px; height: 220px; display: block; }

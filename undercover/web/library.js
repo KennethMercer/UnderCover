@@ -41,6 +41,7 @@ async function loadSummary() {
   try { L.summary = await api("/api/library/summary"); }
   catch (e) { if (!L.summary) { $("#lib-total").textContent = ""; couldntRead($("#lib-free"), "the sizes", loadSummary); } return; }   // (never "…" for good)
   const s = L.summary, total = s.total || 1;
+  if (!s.categories) { $("#lib-total").textContent = $("#lib-free").textContent = ""; return renderKf(); }   // (a guest's: how many of each are theirs, nothing of the PC's disk)
   const order = ["covers", "speech", "songs", "stems", "voices", "training", "temporary", "app"];
   $("#lib-stack").innerHTML = order.map(k => `<i style="width:${(s.categories[k] / total * 100).toFixed(2)}%;background:var(--c-${k})" title="${CAT_LABELS[k]} ${gb(s.categories[k])}"></i>`).join("");
   $("#lib-legend").innerHTML = order.map(k => `<span><i class="sw" style="background:var(--c-${k})"></i>${CAT_LABELS[k]} <b>${gb(s.categories[k])}</b></span>`).join("");

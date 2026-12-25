@@ -930,6 +930,9 @@
       <p class="meta" id="se-recent-note">The latest 15 stay here; older ones roll off unless sent to SafeHouse.</p>
     </section>
   </div>
+
+  <!-- a guest's only (body[data-guest]), under every page: whose PC they're on, and the way to their own (guest.js) -->
+  <p class="guest-foot" id="guest-foot"><span>You're a guest on <b id="guest-foot-pc">this PC</b>.</span><a class="linkbtn" id="guest-foot-go" href="https://goundercover.app/#install" target="_blank" rel="noopener">Get your own UnderCover ›</a></p>
 </div>
 
 <div class="scrim" id="q-scrim" hidden></div>
@@ -976,6 +979,7 @@
 <script src="/static/doubleagent.js"></script>
 <script src="/static/speakeasy.js"></script>
 <script src="/static/ear.js"></script>
+<script src="/static/guest.js"></script>
 <script src="/static/shell.js"></script>
 <script src="/static/whatsnew.js"></script>
 <script src="/static/winamp.js"></script>

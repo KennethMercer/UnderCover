@@ -356,6 +356,13 @@ never the engine's; the file is in the guest's index while the job is known, `gu
 cover or the speech as their own list gives it, looked up as theirs by its id. A new field a page reads from a live event
 has to be added there too, or a guest's page waits for it for ever; `u_guest_live` runs a real reading through the page.
 
+A guest's way to an UnderCover of their own is the page's alone (`web/guest.js`, no route of its own): a line at the foot
+of every page (whose PC they're on, and a link to the site's install section), and one nudge in the card of a finished
+cover or speech once the Library's header counts three of theirs. The nudge hides while work of theirs runs or waits,
+while a real error is up and while the first notice is unread, and its two answers end it for good in that browser. A
+guest's page is Remote's sealed frame, whose saved settings the shell keeps for each PC, so "for good" is for each PC they
+visit; and a link out of the frame goes through the shell, which asks before it opens.
+
 The sentence a guest's job carries is decided the same way (`guest_api._said`). Ended: ours for how it ended (`ENDS`),
 and the end wins over a wait it ended in; of the engine's own sentences only those in `SAID` go out, word for word,
 since a job that ends itself calls its sentence plain even when it names a folder, a drive or the graphics card.

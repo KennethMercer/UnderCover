@@ -24535,6 +24535,122 @@ def u_guest_oneshot_page():
     return got or "the page's source; no Chrome here: the page walk was skipped"
 
 
+@check("a guest's way to their own (web/guest.js): the line at the foot of every page is a guest's only and names the PC as text; the nudge comes in the card of a finished "
+       "cover or speech once the Library's header counts three, never for the owner, never while work of theirs runs or waits, over a real error or before the first "
+       "notice is read; it comes back at the next finished card when it's left alone, and Get your own and Not now both end it for good")
+def u_guest_owner():
+    web = ROOT / "undercover" / "web"
+    page = (web / "index.html").read_text(encoding="utf-8")
+    foot = page[page.index('id="guest-foot"'):page.index('<div class="scrim" id="q-scrim"')]
+    assert page.count('id="guest-foot"') == 1 and page.index('id="view-speakeasy"') < page.index('id="guest-foot"'), "the line isn't after the last page"
+    assert 'href="https://goundercover.app/#install" target="_blank" rel="noopener">Get your own UnderCover' in foot, "the way to their own lost its address"
+    assert '<section id="install">' in (ROOT / "remote" / "web" / "index.html").read_text(encoding="utf-8"), "the site has no #install for the line to open"
+    from undercover.app import guest_api
+    assert ("GET", r"/api/library/(summary|covers|speech|songs|voices)") in [(m, rx) for m, rx, _ in guest_api.ANSWERS], "a guest's page can't count what they made"
+    body = r"""
+    const evil = '<img src=x onerror="document.title=1">', wasApi = api, KEY = "uc-guest-nudged";
+    let counts = { covers: 2, speech: 0, songs: 9 }, asked = 0, broken = false, late = [];
+    api = async p => { if (p !== "/api/library/summary") throw new Error("no server"); asked++; const n = counts; await wait(late.shift() || 0); if (broken) throw new Error("no answer"); return { guest: true, counts: n }; };
+    const nudge = () => $("#guest-nudge"), up = () => !!nudge() && nudge().offsetParent !== null;
+    const fresh = () => { nudge()?.remove(); NUDGE.el = null; NUDGE.over = false; };   // as a page just loaded
+    const cover = i => ({ id: "c" + i, title: "Song " + i, voice: "zed", output: "/files/x.mp3", output_name: "x.mp3", created: "2026-01-01T00:00:00" });
+    const done = async () => { S.result = cover(1); $("#result").hidden = false; await guestDone($("#result")); };
+    const foot = () => getComputedStyle($("#guest-foot")).display !== "none";
+    try { localStorage.clear(); } catch (e) { }
+    $("#err").hidden = true; JF.list = [];
+    // the owner's page: neither
+    showTab("frontman"); guestLook();
+    ok("the owner has no line", !foot());
+    counts.covers = 5; await done();
+    ok("... and no nudge, and nothing is asked for one", !nudge() && asked === 0);
+    // a guest's
+    document.body.dataset.client = "remote"; document.body.toggleAttribute("data-guest", true);
+    GUEST.told = false; guestSaid({ guest: true, pc: evil }); guestLook();
+    for (const t of ["frontman", "doubleagent", "speakeasy", "safehouse"]) { showTab(t); ok("the line is under " + t, foot() && $("#guest-foot").offsetParent !== null); }
+    ok("it names the PC as text", $("#guest-foot span").textContent === "You're a guest on " + evil + "." && !$("#guest-foot img"));
+    ok("its link opens the install section beside this page", $("#guest-foot-go").href === "https://goundercover.app/#install" && $("#guest-foot-go").target === "_blank");
+    showTab("frontman"); await wait(100);
+    $("#err").hidden = true; GUEST.told = false; guestSaid({ guest: true, pc: evil });   // (the tabs, with no server, said errors of their own over it)
+    await done();
+    ok("the first notice comes first", !!nudge() && !up() && $("#err").classList.contains("info") && $("#err-title").textContent === "You're a guest on " + evil);
+    $("#err-action").click(); guestLook();
+    ok("... and once it's read the nudge shows", up() && nudge().closest("#result"));
+    ok("the count in words, the PC as text", $(".gn-h", nudge()).textContent === "Five down on " + evil + "." && !$("img", nudge()));
+    GUEST.told = false; guestSaid({ guest: true, pc: "Den-PC" }); $("#err-action").click();
+    fresh();
+    counts = { covers: 2, speech: 0, songs: 9 }; await done();
+    ok("two is too few (songs don't count)", !nudge());
+    broken = true; counts = { covers: 9, speech: 0 }; await done(); broken = false;
+    ok("a count that can't be read says nothing", !nudge() && $("#err").hidden);
+    counts = { covers: 2, speech: 1 }; await done();
+    ok("the third, a cover or a speech", up() && $(".gn-h", nudge()).textContent === "Three down on Den-PC.");
+    counts = { covers: 7, speech: 4 }; await done();
+    ok("past ten in digits, and only ever one", $(".gn-h", nudge()).textContent === "11 down on Den-PC." && $$(".guest-nudge").length === 1);
+    // never while something of theirs is under way, or over a real error
+    for (const state of ["running", "queued"]) {
+      JF.list = [{ id: "j1", kind: "cover", state }]; guestLook(); ok("not while a job is " + state, !up());
+      JF.list = [{ id: "j1", kind: "cover", state: "done" }]; guestLook(); ok("... back when it's done", up());
+    }
+    S.job = "j2"; guestLook(); ok("not from the moment a cover is asked for", !up()); S.job = null;
+    S.osBusy = true; guestLook(); ok("not while their one-shot looks for the song", !up()); S.osBusy = false;
+    JF.ch.j3 = { id: "j3", done: false, events: [], fns: new Set() }; guestLook(); ok("not while a followed job isn't in the list yet", !up()); delete JF.ch.j3;
+    showError("The disk is full.", "Couldn't save"); guestLook(); ok("not beside a real error", !up());
+    showError("It was read lower.", "Heads up", null, true); guestLook(); ok("a note is no error", up());
+    $("#err").hidden = true;
+    // SpeakEasy's card: only while it shows a finished reading
+    showTab("speakeasy"); $("#se-now").hidden = false; SE.result = { id: "s1" }; await guestDone($("#se-now"));
+    ok("a finished speech carries it too", up() && nudge().closest("#se-now") && $$(".guest-nudge").length === 1);
+    SE.result = null; guestLook(); ok("not in a reading that isn't finished", !up());
+    // left alone it comes back; answered, never again
+    showTab("frontman"); fresh(); await done();
+    ok("left without an answer: the next finished card has it", up() && !localStorage.getItem(KEY));
+    $("button", nudge()).click();
+    ok("Not now ends it", !up() && localStorage.getItem(KEY) === "1");
+    asked = 0; await done(); guestLook();
+    ok("... for good, and nothing more is asked", !up() && asked === 0);
+    fresh(); await done();
+    ok("... after a reload too", !nudge() && asked === 0);
+    localStorage.clear(); fresh(); await done();
+    const go = $("a", nudge()); let went = null;
+    ok("Get your own is the line's own link", go.href === "https://goundercover.app/#install" && go.target === "_blank" && go.rel === "noopener");
+    addEventListener("click", e => { went = e.defaultPrevented; e.preventDefault(); }, { once: true }); go.click();
+    ok("... which opens, and ends it as well", went === false && !up() && localStorage.getItem(KEY) === "1");
+    ok("the line stays", foot());
+    const text = $("#guest-foot-pc").firstChild; guestLook(); ok("... and is written only when the name changes", $("#guest-foot-pc").firstChild === text);
+    // two finished at once: the later card has it
+    localStorage.clear(); fresh(); late = [150, 0];   // (the first one's count comes last)
+    await Promise.all([guestDone($("#result")), guestDone($("#se-now"))]);
+    ok("two at once: the later card has it", $$(".guest-nudge").length === 1 && !!nudge().closest("#se-now"));
+    // a cover's card asks by itself
+    fresh(); showResult(cover(2)).catch(() => {}); await wait(100);
+    ok("a cover's card asks by itself", !!nudge()?.closest("#result"));
+    api = wasApi;
+"""
+    assert 'seKeepShow();\n        if (typeof guestDone === "function") guestDone($("#se-now"));' in (web / "speakeasy.js").read_text(encoding="utf-8"), "a finished reading doesn't offer it"
+    assert 'if (s.guest && typeof guestLook === "function") guestLook();' in (web / "app.js").read_text(encoding="utf-8"), "the status doesn't keep the line and the nudge"
+    got = _page_selftest(body)
+    return got or "the page's markup; no Chrome here: the page walk was skipped"
+
+
+@check("a guest's SafeHouse (web/library.js loadSummary): their summary has counts and nothing of the PC's disk, and the tabs and kinds still show their numbers")
+def u_guest_counts():
+    body = r"""
+    const wasApi = api, seen = {};
+    const theirs = { guest: true, counts: { covers: 3, speech: 1, songs: 2 }, tabs: { kept: { covers: 1, speech: 0, songs: 2 }, recent: { covers: 2, speech: 1 } } };
+    api = async p => { if (p !== "/api/library/summary") throw new Error("no server"); return theirs; };
+    document.body.dataset.client = "remote"; document.body.toggleAttribute("data-guest", true); showTab("safehouse"); await wait(100);
+    L.kf = "recent"; L.cat = "covers"; L.summary = null; let threw = "";
+    couldntRead($("#lib-free"), "the sizes", loadSummary);   // (an earlier read that failed)
+    try { await loadSummary(); } catch (e) { threw = String(e); }
+    ok("it is read to the end " + threw, !threw);
+    ok("the kinds have their numbers", $('#lib-cats [data-cat="covers"] small')?.textContent === "2" && $('#lib-cats [data-cat="speech"] small')?.textContent === "1");
+    ok("no size is left loading, nor an old miss", $("#lib-total").textContent === "" && $("#lib-free").textContent === "" && !$("#lib-stack").children.length);
+    api = wasApi;
+"""
+    got = _page_selftest(body)
+    return got or "no Chrome here: the page walk was skipped"
+
+
 @check("sharing, the PC's card and a guest's notice (web/rooms.js renderRemote, afarSaid, removeGuest; web/app.js guestSaid; app/remote_api.announce; "
        "app/guest_api.status): with sharing on the card has Guests: Invite someone asks a name and shows the one tick, their link is shown once with "
        "its QR and is never taken for the owner's own, invites out have Cancel, each guest has Remove with what it does, and the Off switch says that "
@@ -28171,7 +28287,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_share_marks, u_share_trays, u_guest_reach, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_guest_owner, u_guest_counts, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
                u_fonts_latin):
         fn()
     if not a.unit_only:
