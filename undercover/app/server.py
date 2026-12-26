@@ -1648,10 +1648,14 @@ def _record_origins(every: float = 30.0, give_up: float = 6 * 3600):
     from ..speakeasy import speak as speak_mod
 
     def fill(what, fn):
+        if storage.start_writing():   # a Storage move is under way: the next start fills it (a move waits for this one)
+            return
         try:
             fn()
         except Exception as e:   # noqa: BLE001 - never stops the server; the next start tries again
             print(f"Couldn't record where the {what} came from: {type(e).__name__}: {e}", flush=True)
+        finally:
+            storage.done_writing()
 
     def quiet() -> bool:
         return (not storage.MOVING and jobs.CURRENT[0] is None
