@@ -83,7 +83,7 @@ function plain(err) {
 // ---- the screens
 
 const ui = { frame: null, current: null, saveTimer: null, wait: {},   // wait: pcid -> {at, backoff}, a dark PC not asked again at once
-             mine: null, ask: null,     // mine: {who, at, pcs}, the account's own PCs as the relay listed them; ask: the one ask in hand
+             mine: null, ask: null,     // mine: {who, at, pcs, late}, the account's own PCs as the relay listed them (late: said when it couldn't); ask: the one ask in hand
              look: null, looks: 0 };    // look: the wait before the list is asked for again (lookAgain); looks: how many of those this page has made
 const MINE_MS = 60000;
 const LOOKS = [4, 8, 15, 30, 60];   // seconds before each look while a PC is still being linked; then no more (the relay answers 30 an hour)
@@ -172,6 +172,8 @@ async function renderList() {
   for (const m of others) list.appendChild(notAdded(m));
   document.body.classList.toggle("has-pcs", pcs.length + others.length > 0);
   show("no-pcs", pcs.length + others.length === 0);
+  say($("list-late"), ui.mine.late);
+  show("list-late", !!ui.mine.late);
   show("own-none", pcs.length > 0 && !others.length && !pcs.some(p => p.owner));   // only friends' PCs here
   lookAgain(others);
 }
@@ -179,11 +181,14 @@ async function renderList() {
 // The PCs this account linked, from the relay: asked at most once a minute. A list that can't be had is no list.
 async function myPcs(who) {
   if (ui.mine && ui.mine.who === who.sub && Date.now() - ui.mine.at < MINE_MS) return ui.mine.pcs;
-  let pcs = [];
-  try { const token = await auth.token(); if (token) pcs = await door.pcs(token); } catch { /* the list goes without */ }
-  ui.mine = { who: who.sub, at: Date.now(), pcs };
+  let pcs = [], late = "";
+  try { const token = await auth.token(); if (token) pcs = await door.pcs(token); } catch (e) { late = listLate(e); }   // (the list goes without)
+  ui.mine = { who: who.sub, at: Date.now(), pcs, late };
   return pcs;
 }
+
+const listLate = e => e.kind === "refused" ? e.message : "The relay can't list your other PCs right now. Try again in a while.";
+const SHUT = ["slow", "resting", "sub", "pc"];   // the relay's allowances: asking again soon gets the same answer
 
 // A PC the relay knows only since a moment ago: no key said, and never yet gone offline (the relay notes the day when a PC
 // goes). Its Link is most likely still finishing. An older UnderCover says no key either, but has mostly been offline once.
@@ -199,12 +204,14 @@ function lookAgain(others) {
     if (stale()) return;
     if (document.hidden) return document.addEventListener("visibilitychange", look, { once: true });
     ui.looks++;
-    let pcs = null;
-    try { const token = await auth.token(); if (token) pcs = await door.pcs(token); } catch { /* the list on screen stays */ }
+    let pcs = null, late = "";
+    try { const token = await auth.token(); if (token) pcs = await door.pcs(token); }
+    catch (e) { late = listLate(e); if (SHUT.includes(e.kind)) ui.looks = LOOKS.length; }   // (the list on screen stays)
     if (stale()) return;
     const told = l => JSON.stringify(l.map(m => [m.pcid, m.on, !!m.key, m.seen]));
     const same = !pcs || told(pcs) === told(from.pcs);
-    ui.mine = { ...from, at: Date.now(), pcs: pcs || from.pcs };
+    ui.mine = { ...from, at: Date.now(), pcs: pcs || from.pcs, late };
+    if (!late) show("list-late", false);   // (drawn after a look that failed: answered now, also when nothing else changed)
     if (same && ui.looks < LOOKS.length) lookAgain(others);
     else renderList();
   };
