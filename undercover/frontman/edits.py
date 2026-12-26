@@ -883,7 +883,7 @@ def keep(item: dict) -> dict:
     r = CoverResult(output=out, song=Path(item["song"]), voice=item["voice"], stems=item.get("stems") or {}, converted_vocal=vocal,
                     converted_backing=backing, notes=list(item.get("notes") or []) + ["Edited from a cover: its list came with it."],
                     seconds={}, options=o, created=time.strftime("%Y-%m-%d %H:%M:%S"), title=title)
-    new = _append_history(r, spare=(item["id"],))
+    new = _append_history(r, spare=(item["id"],), parent=item)   # (its record names the cover it was edited from)
     try:   # (past here the new cover stands, so nothing may fail the job and run it twice)
         tmp.rename(folder(new["id"]))
         now = was + [_state(doc)]

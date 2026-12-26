@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from ..core import fsutil, guest, jobs, manifest, platform, trash, tray
+from ..core import fsutil, guest, jobs, manifest, origin, platform, trash, tray
 from ..core.config import CONFIG, path
 from ..core.files import file_url
 from ..core.jobs import Cancelled
@@ -602,6 +602,11 @@ def _save(y: np.ndarray, sr: int, text: str, p: dict, seconds: dict, job_id: str
     by = jobs.mark()   # whose it is: a guest's mark, written with the record
     if by:
         meta["by"] = by
+    try:   # where it came from (core/origin.py); never fails the speech (one without gets one, recorded later, at a start)
+        meta["origin"] = origin.now("speech", item=sid, source=_speech_source(meta), engine=_speech_engine(meta),
+                                    files=[origin.file_fact(wav, "speech")])
+    except Exception as e:   # noqa: BLE001
+        tray.log(f"origin (speech): not recorded now: {type(e).__name__}: {e}")
     with LOCK:
         _claim(sid, meta)   # (its names were free: a description that still names one lost that file)
         fsutil.write_text(d / f"{sid}.json", json.dumps(meta, indent=1))
@@ -610,6 +615,67 @@ def _save(y: np.ndarray, sr: int, text: str, p: dict, seconds: dict, job_id: str
         except Exception as e:   # noqa: BLE001
             tray.log(f"roll-off (speech): failed, nothing removed: {type(e).__name__}: {e}")
     return _item(meta)
+
+
+def _speech_source(m: dict) -> dict:
+    """What a speech was made from, for its record: the voice (and its record's id), the Reader, the text's SHA-256
+    (the text itself stays in the speech's own description)."""
+    import hashlib
+    vo = None
+    try:
+        vo = origin.id_of((get_voice(m.get("voice")).extra or {}).get("origin")) if m.get("voice") else None
+    except Exception:   # noqa: BLE001 - a voice gone: no id
+        vo = None
+    text = m.get("text") if isinstance(m.get("text"), str) else ""
+    return {"voice": m.get("voice"), "voice_origin": vo, "reader": m.get("reader"),
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None}
+
+
+def _speech_engine(m: dict) -> dict:
+    return {"mode": m.get("mode"), "engine": m.get("engine"), "reader": m.get("reader")}
+
+
+def backfill_origin() -> int:
+    """Once per speech: one saved before records were kept gets one, recorded later, from its description alone
+    (core/origin.later): whose it is by its mark, its voice and Reader, when it finished. Only `origin` is added (the
+    rewrite is checked to equal the old description plus the one key, and the file is read again just before it is
+    written, so one that changed meanwhile waits for the next start); a description whose record doesn't read is left as
+    it is. -> how many were given one."""
+    from ..core import remote
+    try:
+        known = remote.guests()
+    except Exception:   # noqa: BLE001 - a guest is then said by their mark only
+        known = {}
+    n = 0
+    for f in sorted(speech_dir().glob("*.json")):
+        if not re.fullmatch(r"[0-9a-f]{10}\.json", f.name):
+            continue
+        with LOCK:
+            try:
+                text = f.read_text(encoding="utf-8")
+                m = json.loads(text)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(m, dict) or m.get("id") != f.stem or "origin" in m:
+                continue
+            new = {**m, "origin": origin.later("speech", by=origin.by_mark(m, known), item=m["id"],
+                                               source=_speech_source(m), engine=_speech_engine(m),
+                                               made=origin.utc_of_epoch(m.get("finished")) or origin.utc_of_local(m.get("created")))}
+            out = json.dumps(new, indent=1)
+            back = json.loads(out)
+            back.pop("origin")
+            if back != m:   # never write anything but the one new key
+                continue
+            try:
+                if f.read_text(encoding="utf-8") != text:
+                    continue
+                fsutil.write_text(f, out)
+            except OSError:
+                continue
+            n += 1
+    if n:
+        tray.log(f"origin (speech): recorded later for {n} speech")
+    return n
 
 
 def _mp3(wav: Path) -> Path | None:
@@ -770,8 +836,11 @@ def list_speech(everything: bool = True) -> list[dict]:
 def list_said(everything: bool = True) -> list[dict]:
     """The same for the owner's page, each with whose it is (core/guest.said)."""
     from ..core import remote
-    known, by = remote.guests(), {m["id"]: tray.whose(m) for m in _finished()}
-    return [{**x, **guest.said([by.get(x["id"], tray.NOBODY)], known)} for x in list_speech(everything)]
+    metas = _finished()
+    known, by = remote.guests(), {m["id"]: tray.whose(m) for m in metas}
+    made = {m["id"]: m.get("origin") for m in metas}   # (where each came from: core/origin.said, the owner's lists only)
+    return [{**x, **guest.said([by.get(x["id"], tray.NOBODY)], known), "made": origin.said(made.get(x["id"]), known)}
+            for x in list_speech(everything)]
 
 
 def list_speech_for(mark, everything: bool = True) -> list[dict]:

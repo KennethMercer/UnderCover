@@ -8,6 +8,10 @@ was the line number, which shifted after a delete, and a new cover with the same
 `kept` / `kept_at` mark a cover sent to SafeHouse. `record()` is the one place a finished cover is added, and where the
 recent tray rolls one cover off (core/tray.py explains the rule and its safety).
 
+`origin` (core/origin.py): where the cover came from, written with its line: who it was made for, on this PC, from which
+song, voice and stem sets, and its file's SHA-256. Covers from before records were kept get one once, recorded later
+(`backfill_origin`, at startup; a copy of the file is kept as history.before-origin.jsonl).
+
 All reads and writes of the file go through LOCK; writes are crash-safe (core/fsutil).
 """
 import json
@@ -19,12 +23,13 @@ import time
 import uuid
 from pathlib import Path
 
-from ..core import fsutil, jobs, trash, tray
+from ..core import fsutil, jobs, origin, trash, tray
 from ..core.config import path
 
 LOCK = threading.RLock()
 ID = re.compile(r"[0-9a-f]{10}")
 BACKUP = "history.before-ids.jsonl"
+BEFORE_ORIGIN = "history.before-origin.jsonl"
 
 
 def _file() -> Path:
@@ -325,13 +330,74 @@ def dirs_of(item: dict) -> list:
     return [d] if d is not None else []
 
 
-def record(rec: dict, spare: tuple = ()) -> dict:
+def _stem_set_ids(stems) -> list:
+    """The records' ids of the stem sets a cover used (each set's origin.json, beside its files), in order, once each."""
+    out = []
+    for p in (stems.values() if isinstance(stems, dict) else []):
+        try:
+            got = origin.id_of(json.loads((Path(p).parent / "origin.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            got = None
+        if got and got not in out:
+            out.append(got)
+    return out
+
+
+def _song_source(song) -> dict:
+    """The song a cover was made from, as its own description names it: its id, and its link when it came from one."""
+    sid = Path(str(song or "")).stem
+    try:
+        m = json.loads((path("uploads_dir") / f"{sid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        m = {}
+    url = m.get("source_url") if isinstance(m, dict) and isinstance(m.get("source_url"), str) else None
+    return {"song": sid, "song_url": url}
+
+
+def _voice_origin(name) -> str | None:
+    from ..core.voices import get_voice
+    try:
+        return origin.id_of((get_voice(name).extra or {}).get("origin"))
+    except Exception:   # noqa: BLE001 - a voice gone or unreadable: no id
+        return None
+
+
+def origin_facts(rec: dict, parent: dict | None = None) -> dict | None:
+    """What a cover's record says, all but its id here (record() adds that): made now, on this PC, for whoever this
+    work is for. parent: the cover it was edited from (frontman/edits.keep). None when it can't be made: the cover is
+    recorded without one and gets one, recorded later, at the next start."""
+    from ..core.config import CONFIG
+    try:
+        opts = rec.get("options") if isinstance(rec.get("options"), dict) else {}
+        par = origin.id_of(parent.get("origin")) if isinstance(parent, dict) else None
+        return {"by": origin.maker(jobs.mark()), "pc": origin.here(), "made": origin.utc(),
+                "source": {**_song_source(rec.get("song")), "voice": rec.get("voice"), "voice_origin": _voice_origin(rec.get("voice")),
+                           "backing_voice": opts.get("backing_voice") or None, "duet_voice": opts.get("duet_voice") or None,
+                           "stems": _stem_set_ids(rec.get("stems")),
+                           **({"edited_from": parent.get("id")} if isinstance(parent, dict) else {})},
+                "engine": {"convert": "rvc", "pitch": Path(str(CONFIG["conversion"].get("rmvpe") or "")).stem,
+                           "quality": opts.get("quality")},
+                "files": [origin.file_fact(rec["output"], "cover")] if rec.get("output") else [],
+                "parents": [par] if par else []}
+    except Exception as e:   # noqa: BLE001 - never fails a cover
+        tray.log(f"origin (covers): not recorded now: {type(e).__name__}: {e}")
+        return None
+
+
+def record(rec: dict, spare: tuple = (), parent: dict | None = None) -> dict:
     """Add a finished cover, then roll the recent tray (never raises: a failed roll-off must not fail the cover).
-    spare: ids that don't roll off this time. Returns the stored item (with its new id)."""
+    spare: ids that don't roll off this time. parent: the cover it was edited from. Returns the stored item (with its
+    new id)."""
+    facts = origin_facts(rec, parent)   # (before the lock: its file's SHA-256 takes a moment)
     with LOCK:
         items = _load()
         by = jobs.mark()   # whose it is: a guest's mark, written with the line (never taken from the record handed in)
-        rec = {**{k: v for k, v in rec.items() if k not in ("by", "lost")}, "id": new_id({i.get("id") for i in items}), **({"by": by} if by else {})}
+        rec = {**{k: v for k, v in rec.items() if k not in ("by", "lost", "origin")}, "id": new_id({i.get("id") for i in items}), **({"by": by} if by else {})}
+        if facts is not None:
+            try:
+                rec["origin"] = origin.make("cover", item=rec["id"], **facts)
+            except Exception as e:   # noqa: BLE001 - never fails a cover
+                tray.log(f"origin (covers): not recorded now: {type(e).__name__}: {e}")
         if rec.get("output"):
             _claim(items, rec["id"], rec["output"])   # (a new cover's name was free: a line that still names it lost its file)
         _write(items + [rec])   # not an append: after a power cut the last line may be half written and would swallow this one
@@ -340,6 +406,54 @@ def record(rec: dict, spare: tuple = ()) -> dict:
         except Exception as e:   # noqa: BLE001
             tray.log(f"roll-off (covers): failed, nothing removed: {type(e).__name__}: {e}")
         return rec
+
+
+def _later_of(line: dict, known: dict) -> dict:
+    """A cover's record from its line alone (core/origin.later)."""
+    opts = line.get("options") if isinstance(line.get("options"), dict) else {}
+    return origin.later("cover", by=origin.by_mark(line, known), item=line["id"], made=origin.utc_of_local(line.get("created")),
+                        source={**_song_source(line.get("song")), "voice": line.get("voice"),
+                                "backing_voice": opts.get("backing_voice") or None, "duet_voice": opts.get("duet_voice") or None,
+                                **({"edited_from": line["edited_from"]} if isinstance(line.get("edited_from"), str) else {})},
+                        engine={"quality": opts.get("quality")})
+
+
+def backfill_origin() -> int:
+    """Once: every line with no record gets one, recorded later, from the line alone: whose it is by its mark, its song,
+    voice and time. A copy of the file is kept first (history.before-origin.jsonl, never written over); each line is
+    checked to come back as the old line plus the one key, or nothing is written; a line with a record, even one that
+    doesn't read, is left as it is. -> how many lines were given one."""
+    from ..core import remote
+    try:
+        known = remote.guests()
+    except Exception:   # noqa: BLE001 - a guest is then said by their mark only
+        known = {}
+    with LOCK:
+        items = _load()
+        if not any("origin" not in i for i in items):
+            return 0
+        out, n = [], 0
+        for i in items:
+            if "origin" in i or not (isinstance(i.get("id"), str) and ID.fullmatch(i["id"])):
+                out.append(i)
+                continue
+            new = {**i, "origin": _later_of(i, known)}
+            back = json.loads(json.dumps(new))
+            back.pop("origin")
+            if back != i:   # never write anything but the one new key
+                return 0
+            out.append(new)
+            n += 1
+        if not n:
+            return 0
+        f = _file()
+        backup = f.with_name(BEFORE_ORIGIN)
+        fsutil.guard(backup)
+        if not backup.exists():
+            shutil.copy2(f, backup)
+        _write(out)
+    tray.log(f"origin (covers): recorded later for {n} covers (a copy of the old file: {BEFORE_ORIGIN})")
+    return n
 
 
 def roll_off(new_id_: str, spare: tuple = ()) -> str | None:

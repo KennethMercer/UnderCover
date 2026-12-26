@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from ..core import addons, guest, jobs, remote, storage, tray
+from ..core import addons, guest, jobs, origin, remote, storage, tray
 from ..core.files import file_url
 from ..core.config import CONFIG, ROOT, path
 from ..core.voices import ModelError
@@ -292,7 +292,8 @@ def _summary() -> dict:
 def covers() -> list[dict]:
     from ..frontman.pipeline import history
     metas, known = _song_metas(), remote.guests()
-    return [{**cover_row(h, metas), **guest.said([tray.whose(h)], known)} for h in history()]
+    return [{**cover_row(h, metas), **guest.said([tray.whose(h)], known), "made": origin.said(h.get("origin"), known)}
+            for h in history()]
 
 
 def cover_row(h: dict, metas: dict) -> dict:
@@ -366,6 +367,25 @@ def _stems_for(song_id: str, stems_root: Path | None = None) -> list[dict]:
     return out
 
 
+def _stem_origins(song_id: str, known: dict, stems_root: Path) -> list[dict]:
+    """What each of a song's stem sets' records says (core/origin.said), the first set first (the shortest folder: the
+    split the others were run on): [{set, line, deep, id, later}]. The owner's lists only."""
+    from ..core.separate import ORIGIN
+    root = stems_root / song_id
+    out = []
+    if not root.is_dir():
+        return out
+    for f in root.rglob(ORIGIN):
+        try:
+            got = origin.said(json.loads(f.read_text(encoding="utf-8")), known)
+        except (OSError, ValueError):
+            got = None
+        if got:
+            out.append({"set": f.parent.relative_to(root).as_posix(), **got})
+    out.sort(key=lambda x: (x["set"].count("/"), x["set"]))
+    return out
+
+
 def songs() -> list[dict]:
     from ..frontman.pipeline import history
     from ..frontman.songs import OWNER, holders
@@ -376,7 +396,8 @@ def songs() -> list[dict]:
         by_song.setdefault(Path(h["song"]).stem, []).append(h)
     cache = path("cache_dir")
     out = [{**song_row(sid, m, by_song.get(sid, []), _stems_for(sid, cache / "stems"), current),
-            **guest.said([None if x == OWNER else x for x in holders(m)] or [tray.NOBODY], known)} for sid, m in _song_metas().items()]
+            **guest.said([None if x == OWNER else x for x in holders(m)] or [tray.NOBODY], known),
+            "stems_made": _stem_origins(sid, known, cache / "stems")} for sid, m in _song_metas().items()]
     out.sort(key=lambda x: -x["last_used"])
     return out
 
@@ -529,6 +550,7 @@ def voices() -> list[dict]:
     from ..frontman.pipeline import history
     hist = history()
     q = _quality()
+    known = remote.guests()
     out = []
     for v in list_voices():   # all of them: a retrained one waiting is listed too (waiting_beside), its storage shown
         ex = v.extra or {}
@@ -552,6 +574,7 @@ def voices() -> list[dict]:
             "f0_range": ex.get("f0_range"), "undertrained": undertrained(v), "score": score, "verdict": verdict,
             "size": _voice_size(v.dir), "covers": len(used), "cover_titles": [h.get("title") or Path(h["output"]).stem for h in used][:5],
             "sample": sample, "cadence": cad, "full_index": _full_index(v.dir),
+            "made": origin.said(ex.get("origin"), known),
         })
     out.sort(key=lambda x: x["name"])
     return out

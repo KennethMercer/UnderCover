@@ -6,7 +6,9 @@ Results are cached in cache/stems/<file sha256>/<model>/ so re-runs skip separat
 """
 import argparse
 import hashlib
+import json
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -234,6 +236,86 @@ def stem_files(d: Path) -> list:
     return [p for p in d.glob("*") if p.suffix.lower() in (".flac", ".wav") and ".part" not in p.name]
 
 
+ORIGIN = "origin.json"   # a stem set's record, beside its files (core/origin.py): a set has no other record
+
+
+def _stems_root() -> Path:
+    return path("cache_dir") / "stems"
+
+
+def _set_of(d: Path) -> str:
+    """A stem set's id here: its folder under cache/stems, with forward slashes ("<song>/<model>/karaoke_<model>")."""
+    try:
+        return Path(d).resolve().relative_to(_stems_root().resolve()).as_posix()
+    except (OSError, ValueError):
+        return Path(d).name
+
+
+def write_origin(d: Path, audio: Path, model: str, overlap: int, files) -> dict | None:
+    """The record of a stem set just made (core/origin.py): made now, on this PC, for whoever the work is for; from the
+    song (its folder) and the audio it was run on (a stem of another set for a karaoke or de-reverb pass, whose record's
+    id it names); the model with its pinned SHA-256; each file's SHA-256. Never fails a separation."""
+    from . import fsutil, origin
+    try:
+        item = _set_of(d)
+        inp = None
+        try:
+            if (Path(audio).parent / ORIGIN).is_file():
+                inp = origin.id_of(json.loads((Path(audio).parent / ORIGIN).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            inp = None
+        o = origin.now("stems", item=item, source={"song": item.split("/")[0], "input": file_hash(audio), "input_origin": inp},
+                       engine={"separator": "audio-separator", "model": model,
+                               "model_sha256": SEPARATOR_SHA256.get(f"separator/{model}"), "overlap": int(overlap)},
+                       files=[origin.file_fact(f, Path(f).stem) for f in sorted(files, key=lambda p: Path(p).name)])
+        fsutil.write_text(Path(d) / ORIGIN, json.dumps(o, indent=1))
+        return o
+    except Exception as e:   # noqa: BLE001 - a set without one gets one, recorded later, at a start
+        print(f"origin (stems): not recorded now: {type(e).__name__}: {e}", flush=True)
+        return None
+
+
+def backfill_origin() -> int:
+    """Once per stem set: a set made before records were kept gets an origin.json, recorded later: its song (the folder
+    it is in) and its folder's name, nothing else (who it was made for and with what aren't in any record). A set is a
+    folder holding two or more stems (one alone is a cut-off pass's leftover); links and junctions aren't followed;
+    a folder with an origin.json, readable or not, is left as it is. -> how many sets were given one."""
+    from . import fsutil, origin
+    root = _stems_root()
+    n = 0
+
+    def walk(d: str):
+        nonlocal n
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            return
+        for e in entries:
+            try:
+                if not e.is_dir(follow_symlinks=False) or e.is_junction():
+                    continue
+            except OSError:
+                continue
+            here = Path(e.path)
+            if len(stem_files(here)) >= 2 and not (here / ORIGIN).exists():
+                item = _set_of(here)
+                o = origin.later("stems", by={"who": "unknown"}, item=item, made=None,
+                                 source={"song": item.split("/")[0]}, engine={"folder": here.name})
+                try:
+                    if not (here / ORIGIN).exists():
+                        fsutil.write_text(here / ORIGIN, json.dumps(o, indent=1))
+                        n += 1
+                except OSError:
+                    pass
+            walk(e.path)
+    if root.is_dir():
+        walk(str(root))
+    if n:
+        print(f"origin (stems): recorded later for {n} stem sets", flush=True)
+    return n
+
+
 def to_flac(wav: Path) -> Path:
     """Re-encode a 24-bit stem as FLAC: the same samples, about half the size (stems were 3.5 GB of 12).
     Float stems (not what audio-separator writes here) are left as they are, since FLAC has no float format."""
@@ -348,6 +430,7 @@ class StemSeparator:
                 dest = cache_dir / f"{stem}.wav"
                 shutil.move(str(out), dest)
                 stems[stem] = to_flac(dest)
+            write_origin(cache_dir, audio, model, overlap, stems.values())
             return stems
         for stem, out in named:
             shutil.move(str(out), cache_dir / f"{stem}.wav")
@@ -356,6 +439,7 @@ class StemSeparator:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=max(1, min(4, len(named)))) as pool:
             done = list(pool.map(to_flac, [cache_dir / f"{stem}.wav" for stem, _ in named]))
+        write_origin(cache_dir, audio, model, overlap, done)   # where the set came from (core/origin.py)
         return {stem: f for (stem, _), f in zip(named, done)}
 
 
