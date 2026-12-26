@@ -311,6 +311,11 @@ def stage(pack: Path, name: str | None = None):
                           "subject": sub, "licence": m.get("licence"), "publisher": m.get("publisher"),
                           "origin": prov.get("origin"), "source": prov.get("source")},
                  "trained": False}
+        from . import origin   # where it came from, as it is opened: a pack; who made it isn't recorded in 1.x packs
+        extra["origin"] = origin.make("voice", by={"who": "unknown"}, made=None,
+                                      source={"how": "pack", "pack": m["pack_id"], "added": origin.utc()},
+                                      engine={"name": "rvc", "version": info["version"], "sr": info["sr"]},
+                                      files=[origin.file_fact(target / "model.pth", "weights")])
         if sub["kind"] != "synthetic" and (sub.get("name") or vi.get("person")):
             extra["person"] = sub.get("name") or vi.get("person")
         if sound_range(eng.get("f0_range")):   # (a stranger's numbers: three in a voice's band, ascending, or none kept)

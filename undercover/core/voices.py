@@ -808,6 +808,7 @@ def install(files: list[Path] | Path, name: str, source: str = "", overwrite: bo
                           version=meta["version"], sr=meta["sr"], f0=meta["f0"], source=source,
                           installed=time.strftime("%Y-%m-%d %H:%M"), display=old_display,
                           extra={"original_pth": pth.name, "original_index": index.name if index else None,
+                                 **({"origin": o} if (o := added_origin(source, target / "model.pth", meta)) else {}),
                                  **({"tts": old_tts} if keep_tts is not None and old_tts else {}),
                                  **({"improved_pending": old_pending} if old_pending else {}), **prev})
             from . import fsutil
@@ -819,6 +820,95 @@ def install(files: list[Path] | Path, name: str, source: str = "", overwrite: bo
         return voice
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def added_origin(source: str, pth: Path, info: dict | None = None) -> dict | None:
+    """Where a voice that came from elsewhere came from (core/origin.py), as it is added: a download or a file. Who made
+    it isn't known, nor when or where: only how it came and when it was added. None for a voice trained here: its export
+    writes its own record once the training's facts are in."""
+    from . import origin
+    s = (source or "").strip()
+    if s.startswith("trained in UnderCover"):
+        return None
+    if re.match(r"https?://", s):
+        src = {"how": "downloaded", "url": s}
+    elif s.startswith("file:") or s == "local":
+        src = {"how": "file", "file": s[5:].strip() if s.startswith("file:") else ""}
+    else:
+        src = {"how": "other", "source": s}
+    info = info or {}
+    return origin.make("voice", by={"who": "unknown"}, source={**src, "added": origin.utc()},
+                       engine={"name": "rvc", "version": info.get("version"), "sr": info.get("sr")}, made=None,
+                       files=[origin.file_fact(pth, "weights")])
+
+
+def _backfill_origin_of(d: dict) -> dict:
+    """The record of a voice from before records were kept, from its meta.json alone (core/origin.later)."""
+    from . import origin
+    ex = d.get("extra") if isinstance(d.get("extra"), dict) else {}
+    s = str(d.get("source") or "").strip()
+    pack = ex.get("pack") if isinstance(ex.get("pack"), dict) else None
+    if ex.get("trained"):
+        how, by = {"how": "trained", "project": ex.get("project"), "person": ex.get("person")}, {"who": "owner"}
+    elif ex.get("demo"):
+        how, by = {"how": "shipped"}, {"who": "unknown"}
+    elif pack is not None:
+        how, by = {"how": "pack", "pack": pack.get("pack_id")}, {"who": "unknown"}
+    elif re.match(r"https?://", s):
+        how, by = {"how": "downloaded", "url": s}, {"who": "unknown"}
+    elif s.startswith("file:") or s == "local":
+        how, by = {"how": "file", "file": s[5:].strip() if s.startswith("file:") else ""}, {"who": "unknown"}
+    else:
+        how, by = {"how": None, "source": s}, {"who": "unknown"}
+    added = origin.utc_of_local(d.get("installed"))
+    if not ex.get("trained"):
+        how["added"] = added
+    return origin.later("voice", by=by, source=how, made=added if ex.get("trained") else None,
+                        engine={"name": "rvc", "version": d.get("version"), "sr": d.get("sr"),
+                                **({"epoch": ex["epoch"]} if isinstance(ex.get("epoch"), int) else {})})
+
+
+def backfill_origin() -> list[str]:
+    """Once per voice: a voice listed before records were kept gets one, recorded later (core/origin.py). Only
+    `extra.origin` is written into meta.json (nothing renamed or moved), after a byte-for-byte copy of the file next to
+    it (`meta.json.before-origin`, kept, as the person's fill does); the rewrite is checked to equal the old content plus
+    the one key, and the file is read again just before it is written, so a meta.json that changed meanwhile is left for
+    the next start. A voice whose record reads is never touched. -> the voices given one."""
+    from . import fsutil, origin
+    done = []
+    for meta in sorted(voices_dir().glob("*/meta.json")):
+        try:
+            text = meta.read_text(encoding="utf-8")
+            d = json.loads(text)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        ex = d.get("extra") if isinstance(d.get("extra"), dict) else None
+        if "extra" in d and ex is None or origin.read((ex or {}).get("origin")) is not None:
+            continue
+        if ex is not None and "origin" in ex:   # (one that doesn't read: left as it is, never written over)
+            continue
+        new = {**d, "extra": {**(ex or {}), "origin": _backfill_origin_of(d)}}
+        out = json.dumps(new, indent=2)
+        back = json.loads(out)
+        back["extra"].pop("origin")
+        if ex is None:
+            back.pop("extra")
+        if back != d:   # never write anything but the one new key
+            continue
+        bak = meta.with_name("meta.json.before-origin")
+        fsutil.guard(bak)
+        try:
+            if meta.read_text(encoding="utf-8") != text:   # changed while this was made: the next start
+                continue
+            if not bak.exists():
+                shutil.copyfile(meta, bak)
+            fsutil.write_text(meta, out)
+        except OSError:
+            continue
+        done.append(meta.parent.name)
+    return done
 
 
 # ---------------------------------------------------------------- candidates being checked (rc-fix7)

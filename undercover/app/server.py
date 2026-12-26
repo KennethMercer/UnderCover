@@ -1636,6 +1636,42 @@ def _say_port_taken(host: str, port: int):
             print(f"The page saying so couldn't be opened: {e}", flush=True)
 
 
+def _record_origins(every: float = 30.0, give_up: float = 6 * 3600):
+    """Where each thing came from (core/origin.py), filled once per start for things from before records were kept,
+    recorded later: covers and speech at once (each under its store's own lock), then voices and stem sets once no
+    work runs or waits and no Storage move is under way (they have no lock of their own). Never in smoke's sandbox
+    (UNDERCOVER_NO_BACKFILL: its checks expect the records they left); unit checks run each fill themselves."""
+    if os.environ.get("UNDERCOVER_NO_BACKFILL"):
+        return
+    from ..core import separate, storage, voices as voices_mod
+    from ..frontman import history as cover_history
+    from ..speakeasy import speak as speak_mod
+
+    def fill(what, fn):
+        try:
+            fn()
+        except Exception as e:   # noqa: BLE001 - never stops the server; the next start tries again
+            print(f"Couldn't record where the {what} came from: {type(e).__name__}: {e}", flush=True)
+
+    def quiet() -> bool:
+        return (not storage.MOVING and jobs.CURRENT[0] is None
+                and not any(not j.finished for j in list(jobs.JOBS.values())))
+
+    def run():
+        fill("covers", cover_history.backfill_origin)
+        fill("speech", speak_mod.backfill_origin)
+        end = time.time() + give_up
+        while not quiet() and time.time() < end:
+            time.sleep(every)
+        if quiet():
+            done = []
+            fill("voices", lambda: done.extend(voices_mod.backfill_origin()))
+            if done:
+                print(f"origin (voices): recorded later for {len(done)} voices", flush=True)
+            fill("stem sets", separate.backfill_origin)
+    threading.Thread(target=run, daemon=True, name="origins").start()
+
+
 def _relaunch(extra_args: list[str]):
     """Hand off to undercover/core/relaunch.py, which waits for THIS process to exit before starting a fresh,
     windowless server (output in logs/server.log). Starting the new server while this one is still releasing
@@ -1722,6 +1758,7 @@ def main():
     from ..doubleagent import service as da_service
     voicepack.PRINT[0] = da_service.person_print   # (a pack's voice print, when the exporter ticks it: DoubleAgent's)
     voicepreview.start()   # voices from before get their preview line, one at a time, only while nothing else runs
+    _record_origins()      # things from before records were kept get one, recorded later (core/origin.py)
     speak_mod.start_warm_up()   # the speech engine ready before the first speech, once idle (1.0.1)
     worklist.start()
     vault.start()   # Vaulting: quiet backups when the GPU queue is idle (off until a vault folder is picked)
