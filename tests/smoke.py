@@ -8474,7 +8474,9 @@ def u_uninstall_kept_paths():
     iss = (ROOT / "installer" / "UnderCover.iss").read_text(encoding="utf-8-sig")
     fn = iss[iss.index("function KeptPath("):iss.index("// the folder holds at least one file or folder")]
     fn = fn.replace("ExpandConstant('{app}\\config.toml')", "AppDir + '\\config.toml'").replace("ExpandConstant('{app}\\')", "AppDir + '\\'")
-    with tempfile.TemporaryDirectory(prefix="uc-keptpath-") as td:
+    # the probe.exe Inno just ran can stay locked by Windows a moment after it exits (WinError 32 on cleanup); a leftover
+    # temp folder is harmless, a red run isn't
+    with tempfile.TemporaryDirectory(prefix="uc-keptpath-", ignore_cleanup_errors=True) as td:
         t = Path(td)
         app = t / "app"
         app.mkdir()
