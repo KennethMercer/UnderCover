@@ -1128,7 +1128,8 @@ sharing with friends.
   "Your PC (online). This browser isn't added yet". Never a friend's. That key is the relay's word and so only a hint:
   it is held in memory for one ask and kept with the browser's PCs only after the ask below has ended well. While a
   listed PC has said no key and never yet been offline (its Link is still finishing), the list is asked for again by
-  itself, five times over two minutes, so its button appears without a reload.
+  itself, five times over two minutes, so its button appears without a reload; it stops when the relay says an
+  allowance is used up. A list that can't be had is said, with "Try again in a while".
 - **The session protocol** (`remote/web/session.js`): after the handshake, every sealed message is one frame
   (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one),
   then HTTP-shaped streams (request, body, end, answer, cancel, credit) with a window each way, so neither end holds

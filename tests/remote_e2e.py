@@ -177,6 +177,7 @@ class World:
         self.hold_hello = 0.0    # (--shots) seconds the PC waits before its HELLO
         self.mine: dict | None = None   # this account's PC as /relay/pcs lists it ({on, key, seen}); None: it lists none
         self.listed = 0          # how many times that list was asked for
+        self.list_shut = False   # the relay answers no more lists this hour
         self.takes_asks = True   # HELLO offers an ask to a browser the PC doesn't know
         self.drop_asks = 0       # the next asks the relay drops before the PC's answer
         self.asks: list[tuple[bytes, str]] = []   # (device key, the number the PC waits for)
@@ -761,6 +762,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(403, {"error": "refused"})
         if path == "/relay/pcs":
             w.listed += 1
+            if w.list_shut:
+                return self._json(503, {"error": "slow", "until": int(time.time() * 1000) + 600000})
             return self._json(200, {"pcs": [] if w.mine is None else [{"pcid": w.pcid, "on": True, "seen": 0, "key": b64u(w.pc_pub), **w.mine}]})
         if b.get("pcid") != w.pcid:
             return self._json(400, {"error": "bad"})
@@ -1316,6 +1319,25 @@ def new_browser(run: Run, page: Page, w: World):
     held = w.listed
     time.sleep(5.0)
     run.ok(page.js("window.stayed") == 1 and w.listed == held and page.js(row)[1] == "This browser isn't added yet.", "... and then the list isn't asked for again", w.listed - held)
+    # the hour's lists used up: said, the rows on screen stay, and a page that was looking stops
+    late = "document.getElementById('list-late').textContent"
+    run.ok(page.js(SHOWN.format("list-late")) is False, "a list that was answered says nothing of waiting")
+    w.mine = {"on": False, "key": None}
+    home()
+    page.until(f"!!{row}", "the account's own PC is listed")
+    w.list_shut = True
+    page.until(SHOWN.format("list-late"), "a look the relay refuses is said")
+    held = w.listed
+    time.sleep(9.0)   # (the next look would come after 8 s)
+    run.ok(w.listed == held and page.js(late).endswith("Try again in a while.") and "Start UnderCover on that PC" in page.js(row)[1], "... and that page asks no more, its row still there", [w.listed - held, page.js(row)])
+    w.mine = {}
+    home()
+    page.until(SHOWN.format("list-late"), "a page that gets no list says so")
+    run.ok(page.js(row) is None and page.js(late).endswith("Try again in a while."), "... with no PC to ask", page.js(late))
+    w.list_shut = False
+    home()
+    page.until(f"{row}[2]", "the list again")
+    run.ok(page.js(SHOWN.format("list-late")) is False, "answered again: the line is gone")
     run.ok(len(w.sessions) == n and not w.asks, "listing it connects to nothing and asks nothing")
     # the PC says it knows this browser: the key is only a hint, so that opens nothing and keeps nothing
     page.js(press)
