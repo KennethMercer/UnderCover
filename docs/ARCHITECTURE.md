@@ -1126,7 +1126,9 @@ sharing with friends.
 - **The account's own PCs.** The list also asks the relay (`POST /relay/pcs`, at most once a minute) which PCs this
   login linked, with whether each is online and its public key, and shows the ones this browser isn't added to as
   "Your PC (online). This browser isn't added yet". Never a friend's. That key is the relay's word and so only a hint:
-  it is held in memory for one ask and kept with the browser's PCs only after the ask below has ended well.
+  it is held in memory for one ask and kept with the browser's PCs only after the ask below has ended well. While a
+  listed PC has said no key and never yet been offline (its Link is still finishing), the list is asked for again by
+  itself, five times over two minutes, so its button appears without a reload.
 - **The session protocol** (`remote/web/session.js`): after the handshake, every sealed message is one frame
   (type, stream, payload): the PC's hello, then either one enrolment (a new device) or a ready frame (a known one),
   then HTTP-shaped streams (request, body, end, answer, cancel, credit) with a window each way, so neither end holds

@@ -28440,6 +28440,8 @@ def u_remote_card():
     const field = () => $('#newbrowser-list [data-ask-number="a1"]'), add = () => $('#newbrowser-list [data-ask="a1"]');
     ok("an ask is said in any room, as text", !gone($("#newbrowser")) && !$("#newbrowser img") && $("#newbrowser-list").textContent.includes("It calls itself <img src=x") && gone($("#newbrowser-two")) && field().value === "");
     field().value = "123"; newBrowsers([waiting, second]);
+    const look = getComputedStyle(field()), want = document.createElement("div"); want.style.cssText = "background:var(--panel-2);color:var(--fg)"; document.body.append(want);
+    ok("its number field has the theme's look", look.backgroundColor === getComputedStyle(want).backgroundColor && look.color === getComputedStyle(want).color && look.fontFamily === getComputedStyle(document.body).fontFamily && look.borderTopWidth === "1px"); want.remove();
     ok("two asks say so, and what was typed stays", !gone($("#newbrowser-two")) && field().value === "123" && $$("#newbrowser-list input").length === 2);
     newBrowsers([waiting]);
     field().value = "000 000";
