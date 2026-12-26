@@ -295,6 +295,35 @@ the same way. The file is parsed once per change (kept by its size and mtime und
 write, so another process's write is seen too); readers get deep copies of the rows, and the per-cover "is its file there"
 check still runs on every read. A hash-named song's title (its sidecar JSON) is remembered by the sidecar's mtime.
 
+### Origin (where a thing came from)
+
+Every voice, cover, stem set and speech records where it came from (`core/origin.py`): who made it, on
+which PC, from what, with which engine and version, and when. It is kept with the thing it describes: a voice's
+`meta.json` `extra.origin`, a cover's history line `origin`, a speech's `<id>.json` `origin`, and a stem set's
+`origin.json` beside its files (`cache/stems/<song>/<folder>/`). The record:
+`{v: 1, kind, item, by: {who: owner | guest | unknown, mark, name, sub}, pc: {name, key} | null, from, engine: {app, ...},
+made, recorded: made | later, parents, files: [{role, bytes, sha256}], id}`. `item` is the thing's own id here (a
+cover's or speech's id, a stem set's folder; empty for a voice, whose folder can be renamed). `pc.key` is this PC's
+public key from Remote, or null before the first Link. `from` and `engine` are the kind's own: a trained voice names
+its project, person and source links (a file the user added is said as "file", never by its path) and its weights'
+SHA-256; a downloaded voice its link; a cover its song (and the song's link), voice, the ids of the stem sets it used,
+and its file's SHA-256; an edited cover names the cover it came from in `parents`; a speech its voice, Reader and the
+text's SHA-256; a stem set its song, the audio it was run on (and that set's id for a karaoke or de-reverb pass), the
+model and the model's pinned SHA-256.
+
+The `id` is the SHA-256 of the record's canonical bytes (sorted keys, no whitespace, UTF-8, as a voice pack's
+manifest) without `id` and `sig`, so the same facts give the same id on any PC and a signature added later changes
+none. Nothing signs, shares or sends a record yet: `sig` is left for sharing between invited friends (2.0), which also
+fills `parents` for forks. A record is read back as data (`origin.read`): a wrong shape, more than 16 KB, or an id that
+doesn't match the contents reads as no record. Things from before records were kept get one once, at startup in the
+background (`_record_origins`): `recorded: "later"`, filled only from the thing's own record (its mark, time, song,
+voice), with `pc`, `files` and the app version left null. Covers and speech are filled under their store's lock; voices
+and stem sets once no work runs. Only the one key is written, each rewrite is checked to equal the old record plus that
+key, a voice's `meta.json` is copied first (`meta.json.before-origin`) and the history file too
+(`history.before-origin.jsonl`); a thing with a record, readable or not, is never written over. SafeHouse shows one
+line ("Made by you on <PC>, with UnderCover <version>.") and Deep Cover the record's id and engine; only the owner's lists
+carry it.
+
 ### Recent tray
 
 Each module (covers, speech) has a recent tray: its latest 15 finished tracks, newest first, kept or not. "Send to

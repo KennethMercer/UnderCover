@@ -284,6 +284,8 @@ def said(o, known: dict | None = None) -> dict | None:
         line = "Opened from a voice pack. Who made it isn't recorded."
     elif kind == "voice" and how == "shipped":
         line = "Comes with UnderCover."
+    elif kind == "voice" and how != "trained":
+        line = "Added to UnderCover. Who made it isn't recorded."
     elif not person:
         line = "Made before UnderCover recorded who made things." if later else f"{verb}{on}{with_}."
     else:

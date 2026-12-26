@@ -830,16 +830,23 @@ def added_origin(source: str, pth: Path, info: dict | None = None) -> dict | Non
     s = (source or "").strip()
     if s.startswith("trained in UnderCover"):
         return None
-    if re.match(r"https?://", s):
-        src = {"how": "downloaded", "url": s}
-    elif s.startswith("file:") or s == "local":
-        src = {"how": "file", "file": s[5:].strip() if s.startswith("file:") else ""}
-    else:
-        src = {"how": "other", "source": s}
+    src = _how_it_came(s)
     info = info or {}
     return origin.make("voice", by={"who": "unknown"}, source={**src, "added": origin.utc()},
                        engine={"name": "rvc", "version": info.get("version"), "sr": info.get("sr")}, made=None,
                        files=[origin.file_fact(pth, "weights")])
+
+
+def _how_it_came(s: str) -> dict:
+    """How a voice that wasn't trained here came, from its `source`: a link it was downloaded from, or a file, said by
+    its name only (a path names the user's folders, and a moved app folder would rewrite it: core/relocate)."""
+    if re.match(r"https?://", s):
+        return {"how": "downloaded", "url": s}
+    if s.startswith("file:") or s == "local":
+        return {"how": "file", "file": Path(s[5:].strip()).name if s.startswith("file:") else ""}
+    if re.match(r"([A-Za-z]:)?[\\/]", s) or "\\" in s:
+        return {"how": "file", "file": Path(s).name}
+    return {"how": "other", "source": s}
 
 
 def _backfill_origin_of(d: dict) -> dict:
@@ -854,12 +861,8 @@ def _backfill_origin_of(d: dict) -> dict:
         how, by = {"how": "shipped"}, {"who": "unknown"}
     elif pack is not None:
         how, by = {"how": "pack", "pack": pack.get("pack_id")}, {"who": "unknown"}
-    elif re.match(r"https?://", s):
-        how, by = {"how": "downloaded", "url": s}, {"who": "unknown"}
-    elif s.startswith("file:") or s == "local":
-        how, by = {"how": "file", "file": s[5:].strip() if s.startswith("file:") else ""}, {"who": "unknown"}
     else:
-        how, by = {"how": None, "source": s}, {"who": "unknown"}
+        how, by = _how_it_came(s), {"who": "unknown"}
     added = origin.utc_of_local(d.get("installed"))
     if not ex.get("trained"):
         how["added"] = added
