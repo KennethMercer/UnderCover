@@ -172,15 +172,16 @@ $("#err-x").onclick = () => { $("#err").hidden = true; };
 
 // A guest's notice (app/guest_api.status says guest and the PC's name): once per browser and PC, kept up until read.
 // It never covers a real error; it is said at the next look instead.
-const GUEST = { told: false };
+const GUEST = { told: false, pc: "this PC", notice: "" };   // (pc, notice: guest.js reads them too)
 function guestSaid(s) {
-  const pc = typeof s.pc === "string" && s.pc ? s.pc : "this PC", key = `uc-guest-told:${pc}`;
+  const pc = GUEST.pc = typeof s.pc === "string" && s.pc ? s.pc : "this PC", key = `uc-guest-told:${pc}`;
+  GUEST.notice = `You're a guest on ${pc}`;
   if (GUEST.told) return;
   try { if (localStorage.getItem(key)) { GUEST.told = true; return; } } catch (e) { /* no storage here: once a visit */ }
   if (!$("#err").hidden && !$("#err").classList.contains("info")) return;
   GUEST.told = true;
   showError("You can use every voice here. What you make is yours to hear and download. The owner can see and hear everything you make here, the text of your speech included.",
-    `You're a guest on ${pc}`, { label: "Got it", run: () => { $("#err").hidden = true; try { localStorage.setItem(key, "1"); } catch (e) { /* as above */ } } }, true);
+    GUEST.notice, { label: "Got it", run: () => { $("#err").hidden = true; try { localStorage.setItem(key, "1"); } catch (e) { /* as above */ } } }, true);
 }
 
 const fmtTime = s => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
@@ -249,6 +250,7 @@ async function pollStatus() {
     document.body.toggleAttribute("data-guest", !!s.guest);   // (what isn't open to guests hides: [data-noguest], app.css)
     if (s.guest && typeof osgIdle === "function" && !S.osBusy && $("#os-plan").textContent === PLAN_IDLE) osgIdle();   // (their one-shot's line names a voice that's here)
     if (s.guest) guestSaid(s);   // a guest on someone's PC (UnderCover Remote, sharing): told once where they are and who sees what
+    if (s.guest && typeof guestLook === "function") guestLook();   // the line at the foot, and the one nudge (guest.js)
     if (typeof phoneApp === "function") phoneApp(s);   // 1.2: the away app's service worker and its alerts (phonealerts.js)
     $("#ph-move").hidden = !s.move;   // 1.2.1: a phone from before, on the home Wi-Fi ("ready": Switch; "waiting": the PC's step)
     if (s.move) { $("#ph-move-say").textContent = s.move === "ready" ? "UnderCover has a new link for this phone." : "On the PC, set up Your phone in SafeHouse's Settings to keep this phone connected."; $("#ph-move-go").hidden = s.move !== "ready"; }
@@ -256,6 +258,7 @@ async function pollStatus() {
     sysStatus(s);
     if (s.launcher && document.body.dataset.launcher !== s.launcher) { document.body.dataset.launcher = s.launcher; sayStartAgain(); }
     if (typeof afarSaid === "function") afarSaid(s.from_afar);   // UnderCover Remote: what was just done from afar (rooms.js)
+    if (typeof newBrowsers === "function") newBrowsers(s.new_browsers);   // ... and new browsers that ask to be added
     if (typeof renderLowProfile === "function") renderLowProfile(s.low_profile, s);
     if (typeof tourStatus === "function") tourStatus(s.tour);   // the First assignment's tour: a fresh install's first visit to FrontMan (firstrun.js)   // the top bar's Low profile (lowprofile.js; hidden until the backend has it)
     if (typeof firstReady === "function") firstReady(s);   // the first start's download in the one-shot card (oneshot.js)
@@ -1023,6 +1026,7 @@ async function showResult(item, seconds) {
   S.result = item; playingHist = item.id;
   $("#result").hidden = false;
   if (typeof earShow === "function") earShow($("#ear-cover"), "cover", item);   // How did it come out? (ear.js)
+  if (typeof guestDone === "function") guestDone($("#result"));   // a guest's: an UnderCover of their own, said once (guest.js)
   $("#result-h").textContent = coverName(item);
   renderKeep();
   stopAll();
