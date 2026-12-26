@@ -2,6 +2,15 @@
   "about": "What's new: newest first. Whoever merges a change the user will notice adds one entry at the top: a new id, the date, a short title, 1 to 4 plain lines. The page shows the entries newer than the last one this browser saw (whatsnew.js); SafeHouse's System room lists them all.",
   "entries": [
     {
+      "id": "2026-12-26-v132",
+      "date": "2026-12-26",
+      "title": "UnderCover 1.3.2",
+      "lines": [
+        "Every voice, cover, stem set and speech now says who made it, on which PC and with what. SafeHouse shows it in one line.",
+        "Adding a browser is smoother: a PC still being linked offers Ask without a reload, and Forget says how to add it again."
+      ]
+    },
+    {
       "id": "2026-12-26-v131",
       "date": "2026-12-26",
       "title": "UnderCover 1.3.1",

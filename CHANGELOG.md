@@ -3,6 +3,18 @@
 What changed in UnderCover, by release. The headings summarise; the detail is in the git history, under the names
 in brackets.
 
+## 1.3.2 (2026-12-26)
+
+**Who made it** (origtags)
+- Every new voice, cover, stem set and speech records where it came from: who made it, on which PC, from what, with
+  which engine and version, and when. SafeHouse shows it in one line; Deep Cover shows the detail.
+- Older items get the same record once, from what UnderCover already knew about them, marked as recorded later.
+
+**Adding a browser** (newbrowser2, listwait)
+- A PC that's still being linked offers Ask without a reload, and the number field takes the theme's look.
+- Forget says how to add the browser again. When the list of PCs can't be had for a while, the page says so and stops
+  asking until it can.
+
 ## 1.3.1 (2026-12-26)
 
 **From guest to owner** (guestowner)

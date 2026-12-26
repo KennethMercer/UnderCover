@@ -32,7 +32,7 @@ which you switch on from the top bar.
 
 ## Installing
 
-1. Run `UnderCover-Setup-1.3.1.exe`. It installs for your Windows user only, in `%LOCALAPPDATA%\UnderCover`, and does
+1. Run `UnderCover-Setup-1.3.2.exe`. It installs for your Windows user only, in `%LOCALAPPDATA%\UnderCover`, and does
    not need administrator rights. The installer doesn't carry a Windows publisher signature yet, so Windows may show a
    warning; choose More info and then Run anyway. Updates from inside UnderCover are different: the app installs one
    only if it's signed with UnderCover's own release key.
