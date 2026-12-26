@@ -175,7 +175,8 @@ class World:
         self.verbose = False
         self.offline = 0         # (--shots) the next sockets the relay closes with 4001, the PC offline
         self.hold_hello = 0.0    # (--shots) seconds the PC waits before its HELLO
-        self.mine: dict | None = None   # this account's PC as /relay/pcs lists it ({on, key}); None: it lists none
+        self.mine: dict | None = None   # this account's PC as /relay/pcs lists it ({on, key, seen}); None: it lists none
+        self.listed = 0          # how many times that list was asked for
         self.takes_asks = True   # HELLO offers an ask to a browser the PC doesn't know
         self.drop_asks = 0       # the next asks the relay drops before the PC's answer
         self.asks: list[tuple[bytes, str]] = []   # (device key, the number the PC waits for)
@@ -759,6 +760,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not known:
             return self._json(403, {"error": "refused"})
         if path == "/relay/pcs":
+            w.listed += 1
             return self._json(200, {"pcs": [] if w.mine is None else [{"pcid": w.pcid, "on": True, "seen": 0, "key": b64u(w.pc_pub), **w.mine}]})
         if b.get("pcid") != w.pcid:
             return self._json(400, {"error": "bad"})
@@ -1287,7 +1289,7 @@ def new_browser(run: Run, page: Page, w: World):
     home = lambda: page.cdp.call("Page.navigate", {"url": SITE + "/"}, session=page.s)
     press = "document.querySelector('#pcs .not-added button').click()"
     n = len(w.sessions)
-    for mine, want, button in (({"on": False}, "Start UnderCover on that PC", False), ({"key": None}, "Update UnderCover on that PC", False), ({}, "isn't added yet", True)):
+    for mine, want, button in (({"on": False}, "Start UnderCover on that PC", False), ({"key": None, "seen": 86400000}, "Update UnderCover on that PC", False), ({}, "isn't added yet", True)):
         w.mine = mine
         home()
         page.until(f"!!{row}", "the account's own PC is listed")
@@ -1295,6 +1297,25 @@ def new_browser(run: Run, page: Page, w: World):
         run.ok(got[0] == ("Your PC (online)" if mine.get("on", True) else "Your PC (offline)") and want in got[1] and got[2] is button,
                f"the PC that isn't added is listed ({'online' if mine.get('on', True) else 'offline'}{', no key' if 'key' in mine else ''})", got)
         run.ok(page.js(SHOWN.format("no-pcs")) is False, "... and nothing says there are no PCs")
+    # looked at while the PC is still being linked: its button comes by itself, and an older app's PC isn't asked after again
+    w.mine = {"key": None, "seen": 86400000}
+    home()
+    page.until(f"!!{row}", "the account's own PC is listed")
+    old = w.listed
+    time.sleep(5.0)
+    run.ok(w.listed == old and "Update UnderCover on that PC" in page.js(row)[1], "a PC with an older UnderCover: said, and the list isn't asked for again", w.listed - old)
+    w.mine = {"on": False, "key": None}
+    home()
+    page.until(f"!!{row}", "the account's own PC is listed")
+    page.js("window.stayed = 1")
+    run.ok("Linking that PC right now?" in page.js(row)[1] and page.js(row)[1].endswith("start UnderCover on it."), "a PC being linked is said as that", page.js(row))
+    w.mine = {"key": None}
+    page.until(f"{row}[1].endsWith('update UnderCover on it.')", "the PC came online, seen without a reload")
+    w.mine = {}
+    page.until(f"{row}[2]", "its button comes without a reload", timeout=20)
+    held = w.listed
+    time.sleep(5.0)
+    run.ok(page.js("window.stayed") == 1 and w.listed == held and page.js(row)[1] == "This browser isn't added yet.", "... and then the list isn't asked for again", w.listed - held)
     run.ok(len(w.sessions) == n and not w.asks, "listing it connects to nothing and asks nothing")
     # the PC says it knows this browser: the key is only a hint, so that opens nothing and keeps nothing
     page.js(press)
@@ -1355,6 +1376,11 @@ def new_browser(run: Run, page: Page, w: World):
     page.until("document.querySelectorAll('#pcs .pc').length === 1", "the list")
     got = page.js("[document.querySelector('#pcs .pc b').textContent, document.querySelector('#pcs .pc .pc-meta').textContent, document.querySelectorAll('#pcs .not-added').length]")
     run.ok(got[0] == "\u201cTESTPC\u201d" and "Yours" in got[1] and got[2] == 0, "from now on it is one of this browser's PCs", got)
+    page.js("window.asked = []; window.confirm = t => { window.asked.push(t); return false; }; document.querySelector('#pcs .pc .pc-more').open = true; "
+            "[...document.querySelectorAll('#pcs .pc .pc-more button')].find(b => b.textContent === 'Forget on this browser').click()")
+    said = page.js("window.asked")
+    run.ok(len(said) == 1 and "remove it at the PC first" in said[0] and "then ask from here" in said[0] and "new link" not in said[0] and page.js("document.querySelectorAll('#pcs .pc').length") == 1,
+           "Forget says the owner can ask again from here; Cancel keeps the PC", said)
 
 
 def second_visit(run: Run, page: Page, w: World):

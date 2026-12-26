@@ -529,7 +529,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .alert.info::before { background: var(--accent); }
 /* a new browser asks to be added (UnderCover Remote): its name for itself, and the number it shows typed here */
 #newbrowser .sys { margin: 8px 0; flex-wrap: wrap; }
-#newbrowser input { width: 9.5em; font-variant-numeric: tabular-nums; letter-spacing: .08em; }
+#newbrowser input { width: 9.5em; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; color: var(--fg); font: inherit; font-variant-numeric: tabular-nums; letter-spacing: .08em; }
 #newbrowser #newbrowser-wrong { color: var(--err); }
 .alert p { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
 /* on a phone the message takes the full width and its actions go under it (a one-sentence error ran to six lines beside them) */
