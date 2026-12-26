@@ -211,6 +211,7 @@ function lookAgain(others) {
     const told = l => JSON.stringify(l.map(m => [m.pcid, m.on, !!m.key, m.seen]));
     const same = !pcs || told(pcs) === told(from.pcs);
     ui.mine = { ...from, at: Date.now(), pcs: pcs || from.pcs, late };
+    if (!late) show("list-late", false);   // (drawn after a look that failed: answered now, also when nothing else changed)
     if (same && ui.looks < LOOKS.length) lookAgain(others);
     else renderList();
   };

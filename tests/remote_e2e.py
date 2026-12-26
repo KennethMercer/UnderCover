@@ -178,6 +178,7 @@ class World:
         self.mine: dict | None = None   # this account's PC as /relay/pcs lists it ({on, key, seen}); None: it lists none
         self.listed = 0          # how many times that list was asked for
         self.list_shut = False   # the relay answers no more lists this hour
+        self.list_down = False   # ... or is out of order for a moment
         self.takes_asks = True   # HELLO offers an ask to a browser the PC doesn't know
         self.drop_asks = 0       # the next asks the relay drops before the PC's answer
         self.asks: list[tuple[bytes, str]] = []   # (device key, the number the PC waits for)
@@ -762,6 +763,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(403, {"error": "refused"})
         if path == "/relay/pcs":
             w.listed += 1
+            if w.list_down:
+                return self._json(500, {"error": "down"})
             if w.list_shut:
                 return self._json(503, {"error": "slow", "until": int(time.time() * 1000) + 600000})
             return self._json(200, {"pcs": [] if w.mine is None else [{"pcid": w.pcid, "on": True, "seen": 0, "key": b64u(w.pc_pub), **w.mine}]})
@@ -1325,8 +1328,20 @@ def new_browser(run: Run, page: Page, w: World):
     w.mine = {"on": False, "key": None}
     home()
     page.until(f"!!{row}", "the account's own PC is listed")
+    # one look fails, the list is drawn again meanwhile (here: the way back from a PC), and the next look is answered
+    w.list_down, held = True, w.listed
+    page.until(f"{row}[1].includes('Linking that PC')", "a PC being linked")
+    end = time.monotonic() + 10
+    while w.listed == held and time.monotonic() < end:
+        time.sleep(0.1)
+    time.sleep(0.5)
+    page.js("document.getElementById('pc-back').click()")
+    page.until(SHOWN.format("list-late"), "a list that can't be had is said when it is drawn")
+    w.list_down = False
+    page.until("document.getElementById('list-late').hidden", "a good answer takes the line down, the same list or not", timeout=15)
+    run.ok("Linking that PC right now?" in page.js(row)[1], "... and it goes on looking", page.js(row))
     w.list_shut = True
-    page.until(SHOWN.format("list-late"), "a look the relay refuses is said")
+    page.until(SHOWN.format("list-late"), "a look the relay refuses is said", timeout=25)
     held = w.listed
     time.sleep(9.0)   # (the next look would come after 8 s)
     run.ok(w.listed == held and page.js(late).endswith("Try again in a while.") and "Start UnderCover on that PC" in page.js(row)[1], "... and that page asks no more, its row still there", [w.listed - held, page.js(row)])
