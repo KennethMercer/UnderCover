@@ -839,6 +839,25 @@ def _speed_record(sr, bs, sec_per_step: float):
     fsutil.write_text(f, json.dumps(d))
 
 
+def trained_origin(v, proj: Project, epoch: int, mins) -> dict:
+    """A voice trained here, as its record says it (core/origin.py): made now, on this PC, for whoever the training is
+    for; from its project, the person and the links of the sources it used (a file the user added is said as a file,
+    never by its path); its weights' SHA-256 (the index is left out: Make smaller rebuilds it)."""
+    from ..core import origin
+    links = []
+    for s in proj.sources or []:
+        get = (lambda k, s=s: s.get(k)) if isinstance(s, dict) else (lambda k, s=s: getattr(s, k, None))
+        if get("selected") is False:
+            continue
+        url = str(get("url") or "")
+        links.append(url if url.startswith(("https://", "http://")) else "file")
+    return origin.now("voice", source={"how": "trained", "project": proj.name, "person": (proj.person or "").strip(),
+                                       "sources": links},
+                      engine={"name": "rvc", "version": v.version, "sr": v.sr, "epoch": int(epoch),
+                              "minutes": float(mins or 0)},
+                      files=[origin.file_fact(v.pth, "weights")])
+
+
 def export_voice(proj: Project, epoch: int | None = None, name: str | None = None, overwrite: bool = False,
                  replace: str | None = None, confirmed: bool = False):
     """Install a saved epoch (default: best) plus a freshly built index as a normal UnderCover voice.
@@ -891,6 +910,7 @@ def export_voice(proj: Project, epoch: int | None = None, name: str | None = Non
                    f0_median=f0_median(data), f0_range=f0_range(data), from_speech=proj.from_speech())
     if (proj.person or "").strip():   # who it is for, whatever the source text looks like ("Earth, Wind & Fire")
         v.extra["person"] = proj.person.strip()
+    v.extra["origin"] = trained_origin(v, proj, epoch, mins)   # who made it, here, from what (core/origin.py)
     fsutil.write_text(v.dir / "meta.json", json.dumps(v.to_json(), indent=2))
     idx.unlink(missing_ok=True)
     fsutil.link_duplicate(v.pth, pth)   # the exported save is the voice's own model.pth: one copy on disk (phase 24)

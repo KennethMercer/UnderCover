@@ -339,6 +339,10 @@ function renderDetail() {
   return trainingDetail(d, x);
 }
 
+// where a thing came from (its origin record, said by the server): one plain line, and the record's id and engine in Deep Cover
+const madeRows = x => x.made ? `<dt>Made</dt><dd class="lib-made">${esc(x.made.line)}</dd>
+      <dt data-deep>Origin</dt><dd data-deep><span class="mono" title="${esc(x.made.id)}">${esc(x.made.id.slice(0, 12))}</span>${x.made.deep ? ` · ${esc(x.made.deep)}` : ""}</dd>` : "";
+const setWord = set => /(^|\/)karaoke_[^/]*$/.test(set) ? "Lead / backing" : /(^|\/)dereverb_[^/]*$/.test(set) ? "De-reverb" : "Vocals / instrumental";
 function coverDetail(d, c) {
   const o = c.options || {};
   const settings = [o.octave ? `voice octave ${o.octave > 0 ? "+" : ""}${o.octave}` : "same octave", o.key ? `key ${o.key > 0 ? "+" : ""}${o.key}` : "key unchanged",
@@ -350,6 +354,7 @@ function coverDetail(d, c) {
     <dl class="kv"><dt data-deep>Settings</dt><dd data-deep>${esc(settings)}</dd>
       ${c.seconds?.total ? `<dt data-deep>Made in</dt><dd data-deep>${c.seconds.total.toFixed(1)} s</dd>` : ""}
       ${c.notes?.length ? `<dt>Notes</dt><dd>${esc(c.notes.join(" "))}</dd>` : ""}
+      ${madeRows(c)}
       <dt data-deep>File</dt><dd class="mono" data-deep>${esc(c.file)} · ${gb(c.size)}</dd></dl>
     <div class="ear" id="lib-ear" hidden></div>
     <p class="meta" id="lib-keepline">${esc(keepLine(c))}</p>
@@ -382,6 +387,7 @@ function speechDetail(d, x) {
     <dl class="kv"><dt>Text</dt><dd class="lib-speech-text">${esc(x.text.length > 1200 ? x.text.slice(0, 1200) + "…" : x.text)}</dd>
       <dt data-deep>Settings</dt><dd data-deep>${esc([`${paceWord(x)} pace`, x.mode === "cadence" ? `their own cadence (${x.engine})` : `Reader ${x.reader}${x.reader_auto ? " (auto)" : ""}`, `pitch ${x.pitch > 0 ? "+" : ""}${x.pitch} st`].join(" · "))}</dd>
       ${x.seconds?.total ? `<dt data-deep>Made in</dt><dd data-deep>${x.seconds.total.toFixed(1)} s for ${fmtTime(x.duration)}</dd>` : ""}
+      ${madeRows(x)}
       <dt data-deep>Files</dt><dd class="mono" data-deep>${esc([x.file, x.mp3].filter(Boolean).join(" · "))} · ${gb(x.size)}</dd></dl>
     <div class="ear" id="lib-ear" hidden></div>
     <p class="meta" id="lib-keepline">${esc(keepLine(x))}</p>
@@ -424,6 +430,7 @@ function songDetail(d, s) {
     <p class="meta">${!has ? "Not separated yet. The next cover of this song does that first." : s.stems_old_model ? "Made with an older separation model; deleting them means the next cover separates again with the current one." : "Separated already, so a new cover of it skips that step."}</p>
     ${has ? `<details class="stems-box" data-deep><summary>Stems · ${s.stems.length} file${s.stems.length === 1 ? "" : "s"} · ${gb(s.stems_size || 0)} <span class="deepmark">Deep Cover</span></summary>
       <div class="stems">${s.stems.map((t, i) => `<div class="stem"><button class="tplay" data-i="${i}" aria-label="Play ${esc(t.label)}" aria-pressed="false">▶</button><span>${esc(t.label)}${t.quality !== "high" ? ` <span class="meta">(${t.quality})</span>` : ""}</span><span class="meta mono">${gb(t.size)}</span><a class="linkbtn" href="${t.url}?download">Download</a></div>`).join("")}</div>
+      ${(s.stems_made || []).map(m => `<p class="meta lib-made" data-set="${esc(m.set)}">${esc(setWord(m.set))}: ${esc(m.line)} <span class="mono" title="${esc(m.id)}">${esc(m.id.slice(0, 12))}</span>${m.deep ? ` · ${esc(m.deep)}` : ""}</p>`).join("")}
       <div class="row"><button class="btn" id="lib-del-stems" data-pc>Delete stems only…</button></div></details>` : ""}
     <div class="lactions"><button class="btn primary" id="lib-make">Make a cover</button><button class="btn danger" id="lib-del" data-pc>Delete song…</button></div>`;
   if (s.url) wirePlayer(s.url);
@@ -457,6 +464,7 @@ function voiceDetail(d, v) {
     ${v.sample ? `${playerHtml()}<p class="meta">A held-out phrase rebuilt by this voice</p>` : ""}
     <dl class="kv"><dt data-deep>Likeness</dt><dd data-deep><span class="tag ${cls}">${word}</span>${v.score != null ? ` <span class="meta">${v.score.toFixed(2)} (pass 0.45)</span>` : ""}</dd>
       <dt data-deep>From</dt><dd data-deep>${src}</dd>
+      ${madeRows(v)}
       ${v.trained ? `<dt data-deep>Training</dt><dd data-deep>${v.train_minutes ? `${v.train_minutes} min of ${v.from_speech ? "speech" : "audio"}` : ""}${v.epoch ? ` · epoch ${v.epoch}` : ""}${v.f0_range ? ` · range ${Math.round(v.f0_range[0])}–${Math.round(v.f0_range[2])} Hz` : ""}</dd>` : ""}
       <dt>Used in</dt><dd>${v.covers ? v.cover_titles.map(esc).join("<br>") : "no covers yet"}</dd>
       <dt>Speaks</dt><dd>${v.cadence ? `yes, in SpeakEasy · ${gb(v.cadence.size)} <span class="meta" data-deep>· ${esc(v.cadence.engine || "")} · from ${v.cadence.data_minutes ?? "?"} min · made ${esc(when(v.cadence.made))}</span>

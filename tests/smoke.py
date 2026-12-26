@@ -14938,6 +14938,197 @@ def u_remote_e2e():
 FONT_LATIN_GAPS = set()
 
 
+@check("where each thing came from (core/origin.py): a record's id is the SHA-256 of its canonical bytes (the same facts give the same "
+       "id, any change another, a signature added later none); a record changed, too big or the wrong shape reads as none; a cover, an "
+       "edited cover, a speech, a stem set and a voice made now carry one (who for, this PC, from what, the files' SHA-256); the one-time "
+       "fill gives each older cover, speech, voice and stem set one, recorded later, from its own record only (a copy kept, nothing but "
+       "the one key written, a thing with one never touched, a second fill writes nothing, refused outside the test's folders); "
+       "SafeHouse says it in one line and Deep Cover the detail, in the owner's lists only")
+def u_origin():
+    import hashlib
+    from types import SimpleNamespace
+    import numpy as np
+    from undercover.core import origin, remote, separate, storage
+    from undercover.core import voices as V
+    from undercover.core.config import path
+    from undercover.doubleagent import trainer
+    from undercover.frontman import history as H
+    from undercover.safehouse import library
+    from undercover.speakeasy import speak
+    ROBIN = "cd" * 8
+    sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    real_guests = remote.guests
+    remote.guests = lambda: {ROBIN: {"label": "Robin", "here": True}}
+    try:
+        with isolated_data() as t:
+            # the id and reading one back
+            facts = dict(by={"who": "owner"}, source={"song": "s1"}, engine={"x": 1.23456}, made="2026-12-25T10:00:00Z", item="a1b2c3d4e5")
+            o = origin.make("cover", **facts)
+            assert o["id"] == hashlib.sha256(origin.canonical({k: v for k, v in o.items() if k != "id"})).hexdigest(), o
+            assert origin.make("cover", **facts)["id"] == o["id"] and origin.read(o) == o and o["engine"]["x"] == 1.23, o
+            assert origin.read({**o, "sig": "a signature"}) is not None, "a signature changes no id"
+            assert origin.read({**o, "item": "f0f0f0f0f0"}) is None, "a record changed after its id was taken reads as none"
+            for bad in ({"by": {"who": "guest"}}, {"by": {"who": "someone"}}, {"made": "yesterday"}, {"parents": ["x"]},
+                        {"files": [{"role": "cover", "bytes": 1, "sha256": "nope"}]}, {"from": {f"k{i}": "a" * 300 for i in range(60)}}):
+                x = {**o, **bad}
+                x["id"] = origin.ident(x)
+                assert origin.read(x) is None, bad
+            assert origin.read(None) is None and origin.read("x") is None and origin.read([o]) is None
+            # what SafeHouse says
+            ver = o["engine"]["app"]
+            assert origin.said(o)["line"] == f"Made by you, with UnderCover {ver}.", origin.said(o)
+            g = origin.make("speech", by={"who": "guest", "mark": ROBIN, "name": "Rob"}, source={}, engine={"mode": "reader", "reader": "af"},
+                            made=None, pc={"name": "Prometheus", "key": "A" * 43})
+            s = origin.said(g, remote.guests())
+            assert s["line"] == f"Made by Robin on Prometheus, with UnderCover {ver}." and "PC key AAAAAAAA" in s["deep"] and "Reader af" in s["deep"], s
+            assert origin.said(g, {})["line"].startswith("Made by Rob on"), "a removed guest: the name recorded then"
+            assert origin.said(origin.later("stems", by={"who": "unknown"}, source={}, engine={"folder": "m"}, made=None))["line"] == \
+                "Made before UnderCover recorded who made things."
+            assert origin.said(origin.later("cover", by={"who": "owner"}, source={}, engine={}, made=None))["line"] == "Made by you (recorded later)."
+            dl = V.added_origin("https://huggingface.co/someone/voice.zip", t / "nothing.pth", {"version": "v2", "sr": 40000})
+            assert dl["from"]["how"] == "downloaded" and dl["by"] == {"who": "unknown"} and dl["made"] is None and dl["files"] == [], dl
+            assert origin.said(dl)["line"] == "Downloaded from huggingface.co. Who made it isn't recorded.", origin.said(dl)
+            assert V.added_origin("trained in UnderCover: X, 3.0 min, epoch 9", t / "nothing.pth") is None
+
+            # made now: a stem set, a cover (and one edited from it), a speech, a trained voice
+            out, up = path("output_dir"), path("uploads_dir")
+            out.mkdir(parents=True, exist_ok=True)
+            up.mkdir(parents=True, exist_ok=True)
+            song = up / "0123456789abcdef.flac"
+            song.write_bytes(b"song")
+            (up / "0123456789abcdef.json").write_text(json.dumps({"id": "0123456789abcdef", "source_url": "https://youtu.be/abc"}), encoding="utf-8")
+            sets = path("cache_dir") / "stems" / "0123456789abcdef"
+            main = sets / "mel_band_roformer_kim_ft_unwa"
+            main.mkdir(parents=True)
+            for n in ("vocals", "instrumental"):
+                (main / f"{n}.flac").write_bytes(n.encode())
+            so = separate.write_origin(main, song, "mel_band_roformer_kim_ft_unwa.ckpt", 4, [main / "vocals.flac", main / "instrumental.flac"])
+            assert json.loads((main / "origin.json").read_text(encoding="utf-8")) == so and origin.read(so) == so, so
+            assert so["item"] == "0123456789abcdef/mel_band_roformer_kim_ft_unwa" and so["from"]["song"] == "0123456789abcdef", so
+            assert so["engine"]["model_sha256"] == separate.SEPARATOR_SHA256["separator/mel_band_roformer_kim_ft_unwa.ckpt"], so
+            assert [f["sha256"] for f in so["files"]] == [sha(main / "instrumental.flac"), sha(main / "vocals.flac")], so
+            assert so["by"]["who"] == "owner" and so["pc"]["name"] == remote.pc_name() and so["recorded"] == "made", so
+            kar = main / "karaoke_x"
+            kar.mkdir()
+            (kar / "vocals.flac").write_bytes(b"lead")
+            ko = separate.write_origin(kar, main / "vocals.flac", "x.ckpt", 4, [kar / "vocals.flac"])
+            assert ko["from"]["input_origin"] == so["id"] and ko["engine"]["model_sha256"] is None, ko
+            cov = out / "Song (voice).flac"
+            cov.write_bytes(b"cover")
+            stored = H.record({"output": str(cov), "song": str(song), "voice": "nobody", "stems": {"vocals": str(main / "vocals.flac")},
+                               "options": {"quality": "high"}, "created": "2026-12-25 10:00:00"})
+            co = stored["origin"]
+            assert origin.read(co) == co and co["kind"] == "cover" and co["item"] == stored["id"] and co["by"] == {"who": "owner"}, co
+            assert co["from"]["song"] == "0123456789abcdef" and co["from"]["song_url"] == "https://youtu.be/abc" and co["from"]["stems"] == [so["id"]], co
+            assert co["files"] == [{"role": "cover", "bytes": 5, "sha256": sha(cov)}] and co["parents"] == [], co
+            assert H.get(stored["id"])["origin"] == co, "the record is written with its line"
+            ed = out / "Song (voice) (edited).flac"
+            ed.write_bytes(b"edited")
+            e2 = H.record({"output": str(ed), "song": str(song), "voice": "nobody", "stems": {}, "options": {}, "origin": {"made": "up"}},
+                          parent=H.get(stored["id"]))
+            assert e2["origin"]["parents"] == [co["id"]] and e2["origin"]["from"]["edited_from"] == stored["id"], e2["origin"]
+            assert origin.said(e2["origin"])["line"].startswith("Edited by you"), origin.said(e2["origin"])
+            p = {"voice": "nobody", "reader": "af_bella", "auto": False, "speed": 1.0, "pitch": 0, "mode": "reader", "engine": None}
+            said = speak._save(np.zeros(2400, dtype=np.float32), 24000, "A line of speech.", p, {}, "job1")
+            sm = json.loads((speak.speech_dir() / f"{said['id']}.json").read_text(encoding="utf-8"))["origin"]
+            assert origin.read(sm) == sm and sm["kind"] == "speech" and sm["item"] == said["id"], sm
+            assert sm["from"]["text_sha256"] == hashlib.sha256(b"A line of speech.").hexdigest() and sm["files"][0]["role"] == "speech", sm
+            pth = t / "w.pth"
+            pth.write_bytes(b"weights")
+            proj = SimpleNamespace(name="robin-proj", person=" Robin ", sources=[{"url": "https://youtu.be/x", "selected": True},
+                                   {"url": "C:/Users/someone/clip.wav", "selected": True}, SimpleNamespace(url="https://y", selected=False)])
+            vo = trainer.trained_origin(SimpleNamespace(version="v2", sr=40000, pth=pth), proj, 120, 4.5)
+            assert vo["from"] == {"how": "trained", "project": "robin-proj", "person": "Robin", "sources": ["https://youtu.be/x", "file"]}, vo
+            assert vo["engine"]["epoch"] == 120 and vo["files"] == [{"role": "weights", "bytes": 7, "sha256": sha(pth)}], vo
+            assert origin.said(vo)["line"].startswith("Trained by you on ") and "epoch 120" in origin.said(vo)["deep"], origin.said(vo)
+
+            # the one-time fill: covers
+            f = H._file()
+            cur = H._lines()
+            (out / "older.flac").write_bytes(b"older")
+            older = [{"id": "aaaaaaaaaa", "output": str(out / "older.flac"), "song": str(song), "voice": "v1", "options": {"duet_voice": "v2"}, "created": "2026-12-01 10:00:00"},
+                     {"id": "bbbbbbbbbb", "output": str(out / "gone.flac"), "song": "x.flac", "voice": "v1", "by": ROBIN, "created": "2026-12-02 10:00:00"},
+                     {"id": "cccccccccc", "output": "x", "song": "x", "voice": "v1", "origin": o},
+                     {"id": "dddddddddd", "output": "x", "song": "x", "voice": "v1", "origin": {"not": "one"}}]
+            text = "".join(json.dumps(i) + "\n" for i in cur + older)
+            f.write_text(text, encoding="utf-8")
+            keep = storage.ALLOWED_ROOTS
+            storage.ALLOWED_ROOTS = [t / "elsewhere"]
+            try:
+                H.backfill_origin()
+                raise AssertionError("the fill wrote outside the test's folders")
+            except PermissionError:
+                pass
+            finally:
+                storage.ALLOWED_ROOTS = keep
+            assert f.read_text(encoding="utf-8") == text and not f.with_name(H.BEFORE_ORIGIN).exists(), "a refused fill changed nothing"
+            assert H.backfill_origin() == 2
+            assert f.with_name(H.BEFORE_ORIGIN).read_text(encoding="utf-8") == text, "the copy is the old file, byte for byte"
+            got = H._lines()[len(cur):]
+            assert [{k: v for k, v in i.items() if k != "origin" or n >= 2} for n, i in enumerate(got)] == older, "nothing but the one key"
+            a, b = got[0]["origin"], got[1]["origin"]
+            assert origin.read(a) == a and a["recorded"] == "later" and a["by"] == {"who": "owner"} and a["pc"] is None and a["files"] == [], a
+            assert a["made"] == origin.utc_of_local("2026-12-01 10:00:00") and a["engine"]["app"] is None and a["from"]["duet_voice"] == "v2", a
+            assert a["from"]["song_url"] == "https://youtu.be/abc", a
+            assert b["by"] == {"who": "guest", "mark": ROBIN, "name": "Robin"}, b
+            mt = f.stat().st_mtime_ns
+            assert H.backfill_origin() == 0 and f.stat().st_mtime_ns == mt and f.read_text(encoding="utf-8").count('"origin"') == len(cur) + 4
+            # speech
+            sd = speak.speech_dir()
+            m1 = {"id": "1111111111", "file": "a.flac", "text": "Hello.", "voice": "v1", "reader": "af", "mode": "reader", "finished": 1766656800.5, "by": ROBIN}
+            (sd / "1111111111.json").write_text(json.dumps(m1, indent=1), encoding="utf-8")
+            (sd / "2222222222.json").write_text(json.dumps({"id": "2222222222", "file": "b.flac", "origin": {"x": 1}}), encoding="utf-8")
+            (sd / "notes.json").write_text("{}", encoding="utf-8")
+            assert speak.backfill_origin() == 1 and speak.backfill_origin() == 0
+            s1 = json.loads((sd / "1111111111.json").read_text(encoding="utf-8"))
+            assert {k: v for k, v in s1.items() if k != "origin"} == m1 and s1["origin"]["made"] == origin.utc_of_epoch(1766656800.5), s1
+            assert s1["origin"]["by"]["mark"] == ROBIN and s1["origin"]["recorded"] == "later", s1
+            assert json.loads((sd / "2222222222.json").read_text(encoding="utf-8"))["origin"] == {"x": 1} and (sd / "notes.json").read_text() == "{}"
+            # voices
+            vd = V.voices_dir()
+            metas = {"v1": {"name": "v1", "version": "v2", "sr": 40000, "source": "trained in UnderCover: Robin, 3.0 min, epoch 9",
+                            "installed": "2026-11-30 09:15", "extra": {"trained": True, "project": "p1", "person": "Robin", "epoch": 9}},
+                     "v2": {"name": "v2", "version": "v2", "sr": 40000, "source": "https://huggingface.co/x/y.zip", "installed": "2026-11-29 08:00", "extra": {}},
+                     "v3": {"name": "v3", "version": "v2", "source": "", "extra": {"origin": vo}},
+                     "v4": {"name": "v4", "version": "v2", "source": "", "extra": {"origin": "broken"}}}
+            for n, m in metas.items():
+                (vd / n).mkdir(parents=True)
+                (vd / n / "meta.json").write_text(json.dumps(m, indent=2), encoding="utf-8")
+            assert V.backfill_origin() == ["v1", "v2"] and V.backfill_origin() == []
+            for n in ("v1", "v2"):
+                now = json.loads((vd / n / "meta.json").read_text(encoding="utf-8"))
+                assert json.loads((vd / n / "meta.json.before-origin").read_text(encoding="utf-8")) == metas[n]
+                assert {**now, "extra": {k: v for k, v in now["extra"].items() if k != "origin"}} == metas[n], now
+            v1 = json.loads((vd / "v1" / "meta.json").read_text(encoding="utf-8"))["extra"]["origin"]
+            v2 = json.loads((vd / "v2" / "meta.json").read_text(encoding="utf-8"))["extra"]["origin"]
+            assert v1["by"] == {"who": "owner"} and v1["from"]["how"] == "trained" and v1["made"] == origin.utc_of_local("2026-11-30 09:15"), v1
+            assert v2["by"] == {"who": "unknown"} and v2["from"] == {"how": "downloaded", "url": "https://huggingface.co/x/y.zip",
+                                                                     "added": origin.utc_of_local("2026-11-29 08:00")} and v2["made"] is None, v2
+            assert not (vd / "v3" / "meta.json.before-origin").exists() and not (vd / "v4" / "meta.json.before-origin").exists()
+            # stem sets
+            (main / "origin.json").unlink()
+            (kar / "instrumental.flac").write_bytes(b"backing")
+            (kar / "origin.json").unlink()
+            lone = sets / "other_model"
+            lone.mkdir()
+            (lone / "vocals.flac").write_bytes(b"half")
+            assert separate.backfill_origin() == 2 and separate.backfill_origin() == 0 and not (lone / "origin.json").exists()
+            mo = json.loads((main / "origin.json").read_text(encoding="utf-8"))
+            assert mo["recorded"] == "later" and mo["by"] == {"who": "unknown"} and mo["from"] == {"song": "0123456789abcdef"} and \
+                mo["engine"] == {"app": None, "folder": "mel_band_roformer_kim_ft_unwa"}, mo
+
+            # SafeHouse: the owner's lists say it; a guest's rows (cover_row, song_row) carry nothing of it
+            rows = {r["id"]: r for r in library.covers()}
+            assert rows[stored["id"]]["made"]["line"] == f"Made by you on {remote.pc_name()}, with UnderCover {ver}.", rows[stored["id"]]
+            assert rows[stored["id"]]["made"]["id"] == co["id"] and "made" not in library.cover_row({**H.get(stored["id"]), "kept": False, "recent": True}, {})
+            assert next(r for r in library.speech() if r["id"] == said["id"])["made"]["id"] == sm["id"]
+            song_rows = {r["id"]: r for r in library.songs()}
+            assert [m["set"] for m in song_rows["0123456789abcdef"]["stems_made"]] == ["mel_band_roformer_kim_ft_unwa", "mel_band_roformer_kim_ft_unwa/karaoke_x"]
+    finally:
+        remote.guests = real_guests
+    return "id, reading back, said; made now x5; filled later x4; SafeHouse rows"
+
+
 @check("bundled fonts: every face's latin file draws 0-9, a-z and A-Z itself, not a fallback (1.2.2: the look phase bundled only other "
        "scripts' halves of three faces, so the headings drew in Segoe UI); the known gaps are named (headless Chrome; skipped without it)")
 def u_fonts_latin():
@@ -28667,7 +28858,7 @@ def main():
                u_doctor_fast, u_doctor_models, u_doctor_startup, u_doctor_resume, u_doctor_stale, u_doctor_packages,
                u_doctor_interrupted, u_doctor_bundle, u_qr, u_plain_error, u_phone_pairing, u_phone_listen, u_phone_jobs, u_phone_card, u_phone_stream, u_phone_records, u_phone_ci64, u_pc_listener, u_phone_routes, u_body_close, u_link_offered, u_phone_doctor, u_themes, u_themes_shipped, u_shape_page, u_shape_bands, u_ytdlp_heal, u_firstrun, u_no_assignment, u_desk_plan, u_page_rules, u_page_syntax, u_landing_page, u_remote_shim, u_remote_page_release, u_remote_e2e, u_away_sw, u_platform, u_ffmpeg_resolver, u_tray, u_phone_jobs_burst, u_phone_open, u_quiet_drops, u_updater, u_strip_update, u_plain_error2, u_drill_in, u_doctor_fixed, u_rvc_units, u_restart,
                u_roots_follow, u_token_ratios, u_perf_load16k, u_perf_code_stamp, u_stamp_settings, u_restart_guard, u_defer_rest, u_work_space, u_upload_moving, u_perf_history, u_perf_library, u_find_setting, u_first_walk, u_fresh_keys, u_pick_silent, u_split_tags, u_rename_held, u_pause_forms, u_crash_no_resume, u_start_race, u_read_ahead_stop, u_history_cut, u_lead_pause, u_not_english, u_perf_voices, u_speak_voices_once, u_perf_static, u_paths_before_disk, u_perf_voicecheck, u_perf_duet_feats, u_perf_validate, u_perf_stems_flac,
-               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_remote_ask, u_share_marks, u_share_trays, u_guest_reach, u_guest_spellings, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_guest_owner, u_guest_counts, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card,
+               u_noise, u_relaywire, u_wsclient, u_wsclient_bounds, u_remote_js, u_remote_cnf, u_remote_store, u_remote_invite, u_remote_ask, u_share_marks, u_share_trays, u_guest_reach, u_guest_spellings, u_guest_views, u_guest_bounds, u_guest_gate, u_guest_reads, u_guest_make, u_guest_fetch, u_guest_speech, u_guest_live, u_guest_names, u_whose, u_guest_oneshot, u_guest_oneshot_page, u_guest_owner, u_guest_counts, u_share_page, u_remote_shares, u_share_remove, u_remote_sites, u_remote_staging, u_remote_link, u_remote_gate, u_trash, u_trash_afar, u_trash_walkers, u_trash_page, u_remote_card, u_origin,
                u_fonts_latin):
         fn()
     if not a.unit_only:

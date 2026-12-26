@@ -576,6 +576,20 @@ def guests() -> dict:
                 **{p["pid"]: {"label": p["label"], "here": True} for p in st["people"] if p.get("pid")}}
 
 
+def account_of(mark=None) -> dict:
+    """Who a thing's maker is to this PC, for its record (core/origin.py): for None the owner ({"sub"} once linked);
+    for a guest's mark {"sub", "name"} while they are a person here, {"name"} once removed (the owner's name for them is
+    kept with the mark); nothing for a mark this PC doesn't know."""
+    with _LOCK:
+        st = _load()
+        if mark is None:
+            return {"sub": st["owner"]} if isinstance(st["owner"], str) and st["owner"] else {}
+        p = next((p for p in st["people"] if p.get("pid") == mark), None)
+        if p is not None:
+            return {"sub": p["sub"], "name": p["label"]}
+        return {"name": st["names"][mark]} if mark in st["names"] else {}
+
+
 def invite_code(label, groups=("make",), by: str = "pc") -> dict:
     """Invite someone: a link that makes whoever opens it and signs in a guest on this PC, with these groups and the
     owner's name for them -> {url, until, id}. Single use, a day. by: "pc", or the owner's device that asked. Three an
