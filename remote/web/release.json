@@ -1,12 +1,12 @@
 {
  "v": 1,
  "app": "UnderCover",
- "version": "1.3.0",
- "date": "2026-12-24",
- "exe": "UnderCover-Setup-1.3.0.exe",
- "size": 75756025,
- "sha256": "687762366fb9cfcedd858d23890db51f0e6bc56919ce9d20bfdd9c8eb21ba738",
- "url": "https://github.com/KennethMercer/UnderCover/releases/download/v1.3.0/UnderCover-Setup-1.3.0.exe",
- "notes": "https://github.com/KennethMercer/UnderCover/releases/tag/v1.3.0",
+ "version": "1.3.1",
+ "date": "2026-12-25",
+ "exe": "UnderCover-Setup-1.3.1.exe",
+ "size": 75762431,
+ "sha256": "f048b5e919f46a08f756a1734ef44dca8e298bdca99964f6997157ddfa1ac281",
+ "url": "https://github.com/KennethMercer/UnderCover/releases/download/v1.3.1/UnderCover-Setup-1.3.1.exe",
+ "notes": "https://github.com/KennethMercer/UnderCover/releases/tag/v1.3.1",
  "min_from": "1.3.0"
 }
